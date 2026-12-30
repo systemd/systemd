@@ -44,7 +44,6 @@ void password_cache_load_keyring(UserRecord *h, PasswordCache *cache) {
 
         log_info("Successfully acquired home volume key from kernel keyring.");
 
-        erase_and_free(cache->volume_key);
-        cache->volume_key = TAKE_PTR(vk);
+        free_and_replace_full(cache->volume_key, vk, erase_and_free);
         cache->volume_key_size = vks;
 }

@@ -1490,8 +1490,7 @@ int pull_job_set_http_headers(PullJob *j, char * const *headers, const char *ori
                                 if (!t)
                                         return -ENOMEM;
 
-                                erase_and_free(*d);
-                                *d = t;
+                                free_and_replace_full(*d, t, erase_and_free);
 
                                 found = true;
                                 break;

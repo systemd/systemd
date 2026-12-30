@@ -1001,8 +1001,7 @@ static int get_password(
                         return log_oom();
 
                 strncpy(c, *p, arg_key_size);
-                erase_and_free(*p);
-                *p = TAKE_PTR(c);
+                free_and_replace_full(*p, c, erase_and_free);
         }
 
         *ret = TAKE_PTR(passwords);

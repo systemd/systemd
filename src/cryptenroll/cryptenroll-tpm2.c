@@ -543,8 +543,7 @@ int enroll_tpm2(const EnrollContext *c,
                                 return log_error_errno(r, "Failed to perform Argon2id: %m");
 
                         /* Key2 = last 32 bytes, used as TPM PIN */
-                        pin_str = erase_and_free(pin_str);
-                        pin_str = TAKE_PTR(b64_tpm_pin);
+                        free_and_replace_full(pin_str, b64_tpm_pin, erase_and_free);
 
                         flags |= TPM2_FLAGS_USE_ARGON2ID;
                 } else {

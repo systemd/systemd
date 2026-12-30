@@ -555,11 +555,7 @@ int bpf_program_deserialize_attachment(const char *v, FDSet *fds, BPFProgram **b
                 .attached_type = at,
         };
 
-        if (*bpfp)
-                bpf_program_free(*bpfp);
-
-        *bpfp = TAKE_PTR(p);
-        return 0;
+        return free_and_replace_full(*bpfp, p, bpf_program_free);
 }
 
 int bpf_program_deserialize_attachment_set(const char *v, FDSet *fds, Set **bpfsetp) {

@@ -1535,8 +1535,7 @@ int home_setup_luks(
         setup->partition_size = size;
 
         if (volume_key) {
-                erase_and_free(setup->volume_key);
-                setup->volume_key = TAKE_PTR(volume_key);
+                free_and_replace_full(setup->volume_key, volume_key, erase_and_free);
                 setup->volume_key_size = volume_key_size;
         }
 

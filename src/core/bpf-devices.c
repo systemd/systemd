@@ -248,10 +248,9 @@ int bpf_devices_apply_policy(
 
  finish:
         /* Unref the old BPF program (which will implicitly detach it) right after attaching the new program. */
-        if (prog_installed) {
-                bpf_program_free(*prog_installed);
-                *prog_installed = TAKE_PTR(*prog);
-        }
+        if (prog_installed)
+                free_and_replace_full(*prog_installed, *prog, bpf_program_free);
+
         return 0;
 }
 

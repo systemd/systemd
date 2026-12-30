@@ -1161,7 +1161,5 @@ int json_dispatch_image_policy(const char *name, sd_json_variant *variant, sd_js
         if (r < 0)
                 return json_log(variant, flags, r, "JSON field '%s' is not a valid image policy.", strna(name));
 
-        image_policy_free(*p);
-        *p = TAKE_PTR(q);
-        return 0;
+        return free_and_replace_full(*p, q, image_policy_free);
 }

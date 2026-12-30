@@ -174,13 +174,9 @@ static int manager_static_records_read(Manager *m) {
         FOREACH_ARRAY(f, files, n_files)
                 (void) load_static_record_file(*f, &records, &stats);
 
-        hashmap_free(m->static_records);
-        m->static_records = TAKE_PTR(records);
+        hashmap_free_and_replace(m->static_records, records);
 
-        set_free(m->static_records_stat);
-        m->static_records_stat = TAKE_PTR(stats);
-
-        return 0;
+        return set_free_and_replace(m->static_records_stat, stats);
 }
 
 /* RFC 6672 requires an authoritative server to include a synthesized CNAME alongside the DNAME, unless the

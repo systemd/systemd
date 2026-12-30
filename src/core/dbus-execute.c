@@ -4345,8 +4345,7 @@ int bus_exec_context_set_transient_property(
                         if (r < 0)
                                 return r;
 
-                        image_policy_free(*pp);
-                        *pp = TAKE_PTR(p);
+                        free_and_replace_full(*pp, p, image_policy_free);
 
                         unit_write_settingf(
                                         u, flags, name,
