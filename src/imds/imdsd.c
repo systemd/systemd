@@ -23,6 +23,7 @@
 #include "device-private.h"
 #include "dlopen-note.h"
 #include "dns-rr.h"
+#include "env-util.h"
 #include "errno-util.h"
 #include "escape.h"
 #include "event-util.h"
@@ -129,6 +130,7 @@ static char *arg_token_header_name = NULL;
 static char **arg_extra_header = NULL;
 static struct in_addr arg_address_ipv4 = {};
 static struct in6_addr arg_address_ipv6 = {};
+static int arg_privileged_source_port = -1; /* < 0: not configured, i.e. off */
 static char *arg_well_known_key[_IMDS_WELL_KNOWN_MAX] = {};
 
 static void imds_well_known_key_free(typeof(arg_well_known_key) *array) {
@@ -403,6 +405,14 @@ static int setsockopt_callback(void *userdata, curl_socket_t curlfd, curlsocktyp
         if (c->fwmark_set &&
             setsockopt(curlfd, SOL_SOCKET, SO_MARK, &c->fwmark, sizeof(c->fwmark)) < 0) {
                 context_log_errno(c, LOG_ERR, errno, "Failed to set firewall mark on HTTP socket: %m");
+                return CURL_SOCKOPT_ERROR;
+        }
+
+        /* A connection from a privileged port would keep the port in TIME-WAIT for a minute after it is
+         * closed, so that a burst of lookups would keep services from binding ports such as 22.*/
+        if (arg_privileged_source_port > 0 &&
+            setsockopt(curlfd, SOL_SOCKET, SO_LINGER, &(struct linger) { .l_onoff = 1 }, sizeof(struct linger)) < 0) {
+                context_log_errno(c, LOG_ERR, errno, "Failed to turn off lingering on HTTP socket: %m");
                 return CURL_SOCKOPT_ERROR;
         }
 
@@ -1157,11 +1167,13 @@ static int context_acquire_data(Context *c) {
         if (sym_curl_easy_setopt(easy, CURLOPT_SOCKOPTDATA, c) != CURLE_OK)
                 return context_log_errno(c, LOG_ERR, SYNTHETIC_ERRNO(EIO), "Failed to set CURL setsockopt function userdata.");
 
-        if (sym_curl_easy_setopt(easy, CURLOPT_LOCALPORT, 1L) != CURLE_OK)
-                return context_log_errno(c, LOG_ERR, SYNTHETIC_ERRNO(EIO), "Failed to set CURL setsockopt local port");
+        if (arg_privileged_source_port > 0) {
+                if (sym_curl_easy_setopt(easy, CURLOPT_LOCALPORT, 1L) != CURLE_OK)
+                        return context_log_errno(c, LOG_ERR, SYNTHETIC_ERRNO(EIO), "Failed to set CURL setsockopt local port");
 
-        if (sym_curl_easy_setopt(easy, CURLOPT_LOCALPORTRANGE, 1023L) != CURLE_OK)
-                return context_log_errno(c, LOG_ERR, SYNTHETIC_ERRNO(EIO), "Failed to set CURL setsockopt local port range");
+                if (sym_curl_easy_setopt(easy, CURLOPT_LOCALPORTRANGE, 1023L) != CURLE_OK)
+                        return context_log_errno(c, LOG_ERR, SYNTHETIC_ERRNO(EIO), "Failed to set CURL setsockopt local port range");
+        }
 
         r = curl_glue_perform_async(c->glue, easy, curl_on_finished, c, &c->slot_data);
         if (r < 0)
@@ -1434,6 +1446,7 @@ static int context_spawn_child(Context *c, int ifindex, sd_varlink **ret) {
                         "--token-header-name", strempty(arg_token_header_name),
                         "--address-ipv4", in4_addr_is_null(&arg_address_ipv4) ? "" : IN4_ADDR_TO_STRING(&arg_address_ipv4),
                         "--address-ipv6", in6_addr_is_null(&arg_address_ipv6) ? "" : IN6_ADDR_TO_STRING(&arg_address_ipv6),
+                        "--privileged-source-port", yes_no(arg_privileged_source_port > 0),
                         /* We already checked whether we may access IMDS, the children need not do so again
                          * (which might take a while, and come to a different conclusion). */
                         "--force");
@@ -2665,6 +2678,13 @@ static int parse_argv(int argc, char *argv[]) {
                         break;
                 }
 
+                OPTION_LONG("privileged-source-port", "BOOL", "Send data requests from a privileged port"):
+                        r = parse_boolean_argument("--privileged-source-port", opts.arg, NULL);
+                        if (r < 0)
+                                return r;
+                        arg_privileged_source_port = r;
+                        break;
+
                 OPTION_LONG("well-known-key", "NAME:KEY", "Configure the location of well-known keys"): {
                         if (isempty(opts.arg)) {
                                 for (ImdsWellKnown wk = 0; wk < _IMDS_WELL_KNOWN_MAX; wk++)
@@ -2860,6 +2880,14 @@ static int smbios_server_info(void) {
         else if (r >= 0)
                 arg_address_ipv6 = u.in6;
 
+        if (arg_privileged_source_port < 0) {
+                r = device_get_property_bool(d, "IMDS_PRIVILEGED_SOURCE_PORT");
+                if (r < 0 && r != -ENOENT)
+                        return log_error_errno(r, "Failed to read property 'IMDS_PRIVILEGED_SOURCE_PORT' of DMI: %m");
+                else if (r >= 0)
+                        arg_privileged_source_port = r;
+        }
+
         for (ImdsWellKnown k = 0; k < _IMDS_WELL_KNOWN_MAX; k++) {
                 const char *p = imds_well_known_udev_to_string(k);
                 if (!p)
@@ -2974,6 +3002,14 @@ static int environment_server_info(void) {
         if (r >= 0) {
                 arg_address_ipv6 = u.in6;
                 arg_endpoint_source = ENDPOINT_ENVIRONMENT;
+        }
+
+        if (arg_privileged_source_port < 0) {
+                r = secure_getenv_bool("SYSTEMD_IMDS_PRIVILEGED_SOURCE_PORT");
+                if (r < 0 && r != -ENXIO)
+                        return log_error_errno(r, "Failed to parse environment variable 'SYSTEMD_IMDS_PRIVILEGED_SOURCE_PORT': %m");
+                if (r >= 0)
+                        arg_privileged_source_port = r;
         }
 
         for (ImdsWellKnown k = 0; k < _IMDS_WELL_KNOWN_MAX; k++) {
@@ -3109,6 +3145,20 @@ static int credential_server_info(void) {
                 arg_endpoint_source = ENDPOINT_CREDENTIALS;
         }
 
+        if (arg_privileged_source_port < 0) {
+                _cleanup_free_ char *s = NULL;
+                r = read_credential("imds.privileged_source_port", (void**) &s, /* ret_size= */ NULL);
+                if (r < 0 && !IN_SET(r, -ENOENT, -ENXIO))
+                        log_warning_errno(r, "Failed to read credential 'imds.privileged_source_port', ignoring: %m");
+                if (r >= 0) {
+                        r = parse_boolean(s);
+                        if (r < 0)
+                                log_warning_errno(r, "Failed to parse credential 'imds.privileged_source_port', ignoring: %s", s);
+                        else
+                                arg_privileged_source_port = r;
+                }
+        }
+
         for (ImdsWellKnown k = 0; k < _IMDS_WELL_KNOWN_MAX; k++) {
                 const char *n = imds_well_known_credential_to_string(k);
                 if (!n)
@@ -3240,6 +3290,21 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
 
                 arg_address_ipv6 = u.in6;
                 arg_endpoint_source = ENDPOINT_PROC_CMDLINE;
+                return 0;
+        }
+
+        if (proc_cmdline_key_streq(key, "systemd.imds.privileged_source_port")) {
+                /* Command line options and environment variables take precedence */
+                if (arg_privileged_source_port >= 0 || proc_cmdline_value_missing(key, value))
+                        return 0;
+
+                r = parse_boolean(value);
+                if (r < 0) {
+                        log_warning_errno(r, "Failed to parse systemd.imds.privileged_source_port= value '%s', ignoring: %m", value);
+                        return 0;
+                }
+
+                arg_privileged_source_port = r;
                 return 0;
         }
 

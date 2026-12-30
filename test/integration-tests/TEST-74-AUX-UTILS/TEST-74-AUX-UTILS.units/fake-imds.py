@@ -72,6 +72,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', len(body))
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == '/source-port':
+            self.send_text(str(self.client_address[1]).encode())
         elif self.path == '/flaky':
             # Not found for requests with this header, temporarily unavailable for all others. Leave a
             # marker for the test that a request is now waiting for its retry.
