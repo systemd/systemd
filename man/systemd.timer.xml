@@ -225,13 +225,14 @@
         <para>Note that if a timer unit is updated so that its <varname>OnCalendar=</varname> expression
         specifies a time that falls between the timer's last execution and the current real time, reloading
         the configuration (e.g., via <command>systemctl daemon-reload</command>) will cause the timer to
-        trigger immediately. Such triggering is nonetheless subject to the delay imposed by
-        <varname>RandomizedDelaySec=</varname>. This is expected catch-up behavior as systemd recalculates
-        the next elapse time based on the last trigger time (or, when <varname>DeferReactivation=</varname>
-        is used, the later of the last trigger time and the time the trigger unit entered inactivity) rather
-        than the current time. If the timer has never triggered, the timer's start time is used as the
-        fallback.</para>
-
+        trigger immediately. This is expected catch-up behavior as systemd recalculates the next elapse time
+        based on the last trigger time (or, when <varname>DeferReactivation=</varname> is used, the later of
+        the last trigger time and the time the trigger unit entered inactivity) rather than the current time.
+        If neither time is known (it survives reboot only with <varname>Persistent=</varname>), the timer's
+        start time is used as the fallback. Note that <varname>RandomizedDelaySec=</varname> does not prevent
+        this: the delay is added to the missed elapse time, which already lies in the past, so the timer will
+        still trigger immediately unless the missed elapse time plus the delay is still in the future.</para>
+ 
         <xi:include href="version-info.xml" xpointer="v197"/></listitem>
       </varlistentry>
 
