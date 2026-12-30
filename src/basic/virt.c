@@ -3,6 +3,9 @@
 #if defined(__i386__) || defined(__x86_64__)
 #include <cpuid.h>
 #endif
+#if defined(__arm__) || defined(__aarch64__)
+#include <endian.h>
+#endif
 #if defined(__aarch64__)
 #include <sys/auxv.h>
 #endif
@@ -100,6 +103,35 @@ static Virtualization detect_vm_cpuid(void) {
         return VIRTUALIZATION_NONE;
 }
 
+#if defined(__arm__) || defined(__aarch64__)
+#define QCOM_SCM_VMID_HLOS 0x3 /* include/dt-bindings/firmware/qcom,scm.h */
+
+/* Returns -errno, or 0 for secondary guest VM, or 1 for primary HLOS domain */
+static int is_gunyah_primary_domain(void) {
+        _cleanup_free_ char *vmid_buf = NULL;
+        size_t size = 0;
+        int r;
+
+        /* Qualcomm SoCs booting under EL2 Gunyah firmware run the primary HLOS (host) OS in VMID 3
+         * (QCOM_SCM_VMID_HLOS), analogous to Xen Dom0. Secondary Gunyah VMs use different VMIDs and
+         * should continue to be classified as VMs. */
+        r = read_full_virtual_file("/proc/device-tree/hypervisor/qcom,gunyah-vm/qcom,vmid", &vmid_buf, &size);
+        if (r == -ENOENT)
+                return 0;
+        if (r < 0)
+                return log_debug_errno(r, "Failed to read Gunyah VMID: %m");
+
+        if (size != sizeof(uint32_t)) {
+                log_debug("Unexpected Gunyah VMID size (%zu bytes), assuming guest VM", size);
+                return 0;
+        }
+
+        uint32_t vmid = be32toh(*(const uint32_t*) vmid_buf);
+        log_debug("Qualcomm Gunyah domain VMID=%" PRIu32, vmid);
+        return vmid == QCOM_SCM_VMID_HLOS;
+}
+#endif
+
 static Virtualization detect_vm_device_tree(void) {
 #if defined(__arm__) || defined(__aarch64__) || defined(__powerpc__) || defined(__powerpc64__) || defined(__riscv)
         _cleanup_free_ char *hvtype = NULL;
@@ -155,8 +187,22 @@ static Virtualization detect_vm_device_tree(void) {
                 return VIRTUALIZATION_XEN;
         else if (strstr(hvtype, "vmware"))
                 return VIRTUALIZATION_VMWARE;
-        else
+        else {
+#if defined(__arm__) || defined(__aarch64__)
+                if (startswith(hvtype, "gunyah-hypervisor") ||
+                    startswith(hvtype, "qcom,gunyah-hypervisor")) {
+                        r = is_gunyah_primary_domain();
+                        if (r < 0)
+                                return r;
+                        if (r > 0) {
+                                log_debug("Qualcomm Gunyah primary HLOS domain detected, "
+                                          "treating as bare-metal");
+                                return VIRTUALIZATION_NONE;
+                        }
+                }
+#endif
                 return VIRTUALIZATION_VM_OTHER;
+        }
 #else
         log_debug("This platform does not support /proc/device-tree");
         return VIRTUALIZATION_NONE;
