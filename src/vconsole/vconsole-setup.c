@@ -800,7 +800,8 @@ static int setup_vcs(int fd, const char *vc, unsigned idx, Context *c, bool utf8
         assert(c);
 
         /* Returns 1 on success, negative errno (already logged) on failure, or 0 if the source VC got hung up
-         * while we were at it, in which case the caller should retry with a freshly opened fd. */
+         * or became busy while we were at it, in which case the caller should retry with a freshly opened
+         * fd. */
 
         /* Take lock around the remaining operation to avoid being interrupted by a tty reset operation
          * performed for services with TTYVHangup=yes. */
@@ -809,6 +810,12 @@ static int setup_vcs(int fd, const char *vc, unsigned idx, Context *c, bool utf8
                 log_debug_errno(lock_fd, "Device /dev/console does not exist, proceeding without lock: %m");
         else if (lock_fd < 0)
                 log_warning_errno(lock_fd, "Failed to lock /dev/console, proceeding without lock: %m");
+
+        int r = verify_vc_kbmode(fd);
+        if (r == -EBUSY)
+                return 0;
+        if (r < 0)
+                return log_error_errno(r, "Failed to check keyboard mode of %s: %m", vc);
 
         (void) toggle_utf8_vc(vc, fd, utf8);
 
@@ -888,10 +895,10 @@ static int run(int argc, char **argv) {
 
                 if (attempt >= VC_SETUP_ATTEMPTS_MAX)
                         return log_error_errno(SYNTHETIC_ERRNO(EIO),
-                                               "Virtual console %s was hung up while being configured, giving up after %u attempts.",
+                                               "Virtual console %s was hung up or became busy while being configured, giving up after %u attempts.",
                                                vc, attempt);
 
-                log_notice("Virtual console %s was hung up while being configured, retrying (attempt %u/%u).",
+                log_notice("Virtual console %s was hung up or became busy while being configured, retrying (attempt %u/%u).",
                            vc, attempt + 1, VC_SETUP_ATTEMPTS_MAX);
 
                 fd = safe_close(fd);
