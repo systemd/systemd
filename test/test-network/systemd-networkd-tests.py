@@ -8619,6 +8619,28 @@ class NetworkdDHCPServerTests(unittest.TestCase, Utilities):
         self.assertIn('DNS: 192.168.5.1', output)
         self.assertIn('NTP: 192.168.5.1', output)
 
+    def test_dhcp_server_with_onlink_auto_uplink(self):
+        copy_network_unit('12-dummy.netdev', '25-dhcp-server-uplink-onlink.network')
+        start_networkd()
+        self.wait_online('dummy98:routable', ipv4=True, ipv6=True)
+
+        copy_network_unit(
+            '25-veth.netdev',
+            '25-dhcp-client.network',
+            '25-dhcp-server-downstream-auto.network',
+        )
+        networkctl_reload()
+        self.wait_online('veth-peer:routable')
+        self.wait_online('veth99:routable', ipv4=True, ipv6=True)
+
+        output = networkctl_status('veth99')
+        print(output)
+        self.assertRegex(output, r'Address: 192.168.5.[0-9]* \(DHCPv4 via 192.168.5.1\)')
+        self.assertIn('Gateway: 192.168.5.3', output)
+        self.assertIn('192.0.2.53', output)
+        self.assertIn('2001:db8:1::53', output)
+        self.assertIn('NTP: 192.0.2.123', output)
+
     def test_emit_router_timezone(self):
         copy_network_unit(
             '25-veth.netdev',
