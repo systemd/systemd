@@ -509,6 +509,11 @@ executables += [
                 'conditions' : ['ENABLE_NSS'],
         },
         test_template + {
+                'sources' : files('test-pcre2-util.c'),
+                'conditions' : ['HAVE_PCRE2'],
+                'dependencies' : libpcre2_cflags,
+        },
+        test_template + {
                 'sources' : files('test-pe-binary.c'),
                 'export' : files('pe-test-util.c'),
                 'dependencies' : libopenssl_cflags,

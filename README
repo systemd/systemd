@@ -255,7 +255,7 @@ REQUIREMENTS:
         libzstd >= 1.4.0 (optional)
         libarchive >= 3.0 (optional)
         libxkbcommon >= 0.3.0 (optional)
-        libpcre2 (optional)
+        libpcre2 >= 10.34 (optional)
         libqrencode >= 3 (optional)
         libmicrohttpd >= 0.9.33 (optional)
         libcurl >= 7.32.0 (optional)
