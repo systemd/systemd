@@ -120,8 +120,7 @@ static int on_brightness_writer_exit(sd_event_source *s, const siginfo_t *si, vo
                 /* Another request to change the brightness has been queued. Act on it, but make the pending
                  * messages the current ones. */
                 w->again = false;
-                set_free(w->current_messages);
-                w->current_messages = TAKE_PTR(w->pending_messages);
+                set_free_and_replace(w->current_messages, w->pending_messages);
 
                 r = brightness_writer_fork(w);
                 if (r >= 0)

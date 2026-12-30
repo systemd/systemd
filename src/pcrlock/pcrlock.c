@@ -554,7 +554,7 @@ static int event_log_record_parse_variable_data(
         if (rec->firmware_payload_size != m)
                 return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "EFI variable data has wrong size.");
 
-        p16 = memdup(vdata->unicodeName, vdata->unicodeNameLength * 2); /* Copy out, to align properly */
+        p16 = newdup(char16_t, vdata->unicodeName, vdata->unicodeNameLength); /* Copy out, to align properly */
         if (!p16)
                 return log_oom_debug();
 

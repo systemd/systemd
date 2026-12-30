@@ -29,8 +29,7 @@ static void prefix_random(const char *name, char **ret) {
                 ASSERT_OK_ERRNO(asprintf(&b, "x%" PRIu64 "x", random_u64()));
                 x = ASSERT_NOT_NULL(strjoin(b, ".", name));
 
-                free(m);
-                m = x;
+                free_and_replace(m, x);
         }
 
         *ret = m;

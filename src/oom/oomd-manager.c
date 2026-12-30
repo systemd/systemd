@@ -368,10 +368,7 @@ static int update_monitored_cgroup_contexts(Hashmap **monitored_cgroups) {
                         log_debug_errno(r, "Failed to insert context for %s, ignoring: %m", ctx->path);
         }
 
-        hashmap_free(*monitored_cgroups);
-        *monitored_cgroups = TAKE_PTR(new_base);
-
-        return 0;
+        return hashmap_free_and_replace(*monitored_cgroups, new_base);
 }
 
 static int get_monitored_cgroup_contexts_candidates(Hashmap *monitored_cgroups, Hashmap **ret_candidates) {
@@ -413,10 +410,7 @@ static int update_monitored_cgroup_contexts_candidates(Hashmap *monitored_cgroup
 
         oomd_update_cgroup_contexts_between_hashmaps(*candidates, new_candidates);
 
-        hashmap_free(*candidates);
-        *candidates = TAKE_PTR(new_candidates);
-
-        return 0;
+        return hashmap_free_and_replace(*candidates, new_candidates);
 }
 
 static int acquire_managed_oom_connect(Manager *m) {

@@ -1034,11 +1034,8 @@ static int json_stream_format_json(JsonStream *s, sd_json_variant *m) {
                 s->output_buffer_index = 0;
 
         } else if (!FLAGS_SET(s->flags, JSON_STREAM_OUTPUT_BUFFER_SENSITIVE) && s->output_buffer_index == 0) {
-                if (!GREEDY_REALLOC(s->output_buffer, s->output_buffer_size + sz + dsz))
+                if (!GREEDY_REALLOC_APPEND(s->output_buffer, s->output_buffer_size, text, sz + dsz))
                         return -ENOMEM;
-
-                memcpy(s->output_buffer + s->output_buffer_size, text, sz + dsz);
-                s->output_buffer_size += sz + dsz;
         } else {
                 const size_t new_size = s->output_buffer_size + sz + dsz;
 

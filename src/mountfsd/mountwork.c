@@ -106,9 +106,7 @@ static int json_dispatch_image_options(const char *name, sd_json_variant *varian
                         return json_log_oom(variant, flags);
         }
 
-        mount_options_free_all(*p);
-        *p = TAKE_PTR(options);
-        return 0;
+        return free_and_replace_full(*p, options, mount_options_free_all);
 }
 
 typedef struct MountImageParameters {

@@ -555,8 +555,7 @@ static int verb_cat(int argc, char *argv[], uintptr_t _data, void *userdata) {
                         if (r < 0)
                                 return r;
 
-                        erase_and_free(content);
-                        content = TAKE_PTR(plaintext.iov_base);
+                        free_and_replace_full(content, plaintext.iov_base, erase_and_free);
                         size = plaintext.iov_len;
                 }
 

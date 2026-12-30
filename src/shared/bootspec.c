@@ -764,7 +764,7 @@ static int boot_entry_compare(const BootEntry *a, const BootEntry *b) {
 }
 
 static int config_check_inode_relevant_and_unseen(BootConfig *config, int fd, const char *fname) {
-        _cleanup_free_ char *d = NULL;
+        _cleanup_free_ struct stat *d = NULL;
         struct stat st;
 
         assert(config);
@@ -789,7 +789,7 @@ static int config_check_inode_relevant_and_unseen(BootConfig *config, int fd, co
                 return false;
         }
 
-        d = memdup(&st, sizeof(st));
+        d = newdup(struct stat, &st, 1);
         if (!d)
                 return log_oom();
 

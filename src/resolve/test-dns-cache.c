@@ -1529,8 +1529,7 @@ static void check_dump_contents(FILE *f, const char **expected, size_t n) {
         for (size_t i = 0; i < n; i++)
                 ASSERT_STREQ(actual[i], expected[i]);
 
-        for (size_t i = 0; i < n; i++)
-                free(actual[i]);
+        free_many_charp(actual, n);
 }
 
 TEST(dns_cache_dump_single_a) {
