@@ -20,6 +20,7 @@ on:
       - "units/systemd-report-sign-tsm*"
       - "src/boot/proto/cc-measurement.h"
       - "src/imds/**"
+      - "mkosi/mkosi.profiles/coco/**"
       - "test/integration-tests/TEST-94-COCO/**"
       - "test/units/TEST-94-COCO*"
       - "test/units/TEST-94-COCO/**"
@@ -40,6 +41,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - distro: fedora
+            release: "45"
+            runner: amd-sev-snp
           - distro: fedora
             release: rawhide
             runner: amd-sev-snp

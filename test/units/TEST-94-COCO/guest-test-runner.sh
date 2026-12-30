@@ -44,6 +44,11 @@ _coco_run_tests() {
     fi
     testcases=("${testcases[@]/#/testcase_coco_}")
 
+    # The checks inspect devices whose drivers udev loads during coldplug, e.g. sev-guest, which
+    # provides configfs-tsm, or the TPM drivers. The unit only runs after basic.target, so wait. Fail on
+    # timeout, as checks for the absence of a device would otherwise pass without proving anything.
+    udevadm settle --timeout=60
+
     for testcase in "${testcases[@]}"; do
         if ! declare -F "$testcase" >/dev/null; then
             echo >&2 "Requested coco testcase '$testcase' is not defined"
