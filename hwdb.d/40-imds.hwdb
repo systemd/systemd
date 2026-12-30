@@ -72,6 +72,17 @@ dmi:*:pnGoogleComputeEngine:*
  IMDS_KEY_IPV4_PUBLIC=/instance/network-interfaces/0/access-configs/0/external-ip
  IMDS_KEY_USERDATA_BASE=/instance/attributes
 
+# https://community.exoscale.com/product/compute/instances/how-to/cloud-init-user-data
+dmi:*:svnExoscale:*
+ IMDS_VENDOR=exoscale
+ IMDS_DATA_URL=http://169.254.169.254/latest
+ IMDS_ADDRESS_IPV4=169.254.169.254
+ IMDS_KEY_HOSTNAME=/meta-data/public-hostname
+ IMDS_KEY_ZONE=/meta-data/availability-zone
+ IMDS_KEY_IPV4_PUBLIC=/meta-data/public-ipv4
+ IMDS_KEY_SSH_KEY=/meta-data/public-keys
+ IMDS_KEY_USERDATA=/user-data
+
 # https://docs.hetzner.cloud/reference/cloud#description/server-metadata
 dmi:bvnHetzner:*
  IMDS_VENDOR=hetzner-cloud
