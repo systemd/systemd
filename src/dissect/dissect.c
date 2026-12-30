@@ -398,8 +398,7 @@ static int parse_argv(int argc, char *argv[]) {
                         if (r < 0)
                                 return log_error_errno(r, "Failed to parse image filter expression: %s", opts.arg);
 
-                        image_filter_free(arg_image_filter);
-                        arg_image_filter = TAKE_PTR(f);
+                        free_and_replace_full(arg_image_filter, f, image_filter_free);
                         break;
                 }
 
