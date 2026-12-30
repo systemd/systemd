@@ -275,9 +275,7 @@ Table* table_unref(Table *t) {
         free(t->sort_map);
         free(t->reverse_map);
 
-        for (size_t i = 0; i < t->n_json_fields; i++)
-                free(t->json_fields[i]);
-
+        free_many_charp(t->json_fields, t->n_json_fields);
         free(t->json_fields);
 
         return mfree(t);

@@ -1814,8 +1814,7 @@ Manager* manager_free(Manager *m) {
         hashmap_free(m->uid_refs);
         hashmap_free(m->gid_refs);
 
-        FOREACH_ARRAY(i, m->prefix, _EXEC_DIRECTORY_TYPE_MAX)
-                free(*i);
+        free_many_charp(m->prefix, _EXEC_DIRECTORY_TYPE_MAX);
 
         free(m->received_credentials_directory);
         free(m->received_encrypted_credentials_directory);

@@ -2667,8 +2667,7 @@ static int parse_argv(int argc, char *argv[]) {
 
                 OPTION_LONG("well-known-key", "NAME:KEY", "Configure the location of well-known keys"): {
                         if (isempty(opts.arg)) {
-                                for (ImdsWellKnown wk = 0; wk < _IMDS_WELL_KNOWN_MAX; wk++)
-                                        arg_well_known_key[wk] = mfree(arg_well_known_key[wk]);
+                                free_many_charp(arg_well_known_key, _IMDS_WELL_KNOWN_MAX);
                                 break;
                         }
 
