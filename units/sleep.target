@@ -12,4 +12,7 @@ Description=Sleep
 Documentation=man:systemd.special(7)
 DefaultDependencies=no
 RefuseManualStart=yes
+# Never go to sleep before the system is fully booted up. Among other things this ensures that all boot phases
+# are measured before we hibernate.
+After=default.target graphical.target multi-user.target
 StopWhenUnneeded=yes
