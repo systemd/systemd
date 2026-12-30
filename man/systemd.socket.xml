@@ -267,7 +267,22 @@
         <listitem><para>Specifies a file system FIFO (see <citerefentry
         project='man-pages'><refentrytitle>fifo</refentrytitle><manvolnum>7</manvolnum></citerefentry> for
         details) to listen on.  This expects an absolute file system path as argument.  Behavior otherwise is
-        very similar to the <varname>ListenDatagram=</varname> directive above.</para></listitem>
+        very similar to the <varname>ListenDatagram=</varname> directive above.</para>
+
+        <para>By default, the FIFO remains in the file system when the socket unit is stopped. Unlike file
+        system <constant>AF_UNIX</constant> sockets, an existing FIFO is not removed when the unit is started
+        again. The existing path is reused only if it is a FIFO (not a symbolic link) with the access mode
+        specified by <varname>SocketMode=</varname> (masked by the umask of the service manager) and is owned
+        by the user and group the service manager runs as. Otherwise, for example if
+        <varname>SocketUser=</varname> or <varname>SocketGroup=</varname> changed the ownership of the FIFO,
+        starting the unit fails. Set <varname>RemoveOnStop=yes</varname> to remove the FIFO when the socket
+        unit stops. This option only removes FIFOs that the socket unit had open. If starting the unit failed
+        because of an existing FIFO, remove that FIFO manually once before starting the unit again. A FIFO
+        placed in a temporary file system such as <filename>/run/</filename> is removed on a full reboot, but
+        remains when the socket unit itself is stopped and started again. A FIFO in
+        <filename>/run/</filename> also remains across a soft reboot (see
+        <citerefentry><refentrytitle>systemd-soft-reboot.service</refentrytitle>
+        <manvolnum>8</manvolnum></citerefentry>).</para></listitem>
       </varlistentry>
 
       <varlistentry>
@@ -300,7 +315,20 @@
         for details). This expects a valid message queue name (i.e. beginning with
         <literal>/</literal>). Behavior otherwise is very similar to the <varname>ListenFIFO=</varname>
         directive above. On Linux message queue descriptors are actually file descriptors and can be
-        inherited between processes.</para></listitem>
+        inherited between processes.</para>
+
+        <para>By default, the message queue remains when the socket unit is stopped. An existing message
+        queue is reused only if it has the access mode specified by <varname>SocketMode=</varname> (masked by
+        the umask of the service manager) and is owned by the user and group the service manager runs as.
+        Otherwise, for example if <varname>SocketUser=</varname> or <varname>SocketGroup=</varname> changed
+        the ownership of the message queue, starting the unit fails. A reused message queue keeps its
+        existing limits on the number and size of messages. Changes to
+        <varname>MessageQueueMaxMessages=</varname> or <varname>MessageQueueMessageSize=</varname> take
+        effect only when a new message queue is created. Set <varname>RemoveOnStop=yes</varname> to remove
+        the message queue when the socket unit stops. This option only removes message queues that the socket
+        unit had open. If starting the unit failed because of an existing message queue, remove that message
+        queue manually once (usually from <filename>/dev/mqueue/</filename>) before starting the unit
+        again.</para></listitem>
       </varlistentry>
 
       <varlistentry>
@@ -917,8 +945,9 @@
         POSIX message queues, FIFOs, as well as any symlinks to them configured with
         <varname>Symlinks=</varname>. Normally, it should not be necessary to use this option, and is not
         recommended as services might continue to run after the socket unit has been terminated and it should
-        still be possible to communicate with them via their file system node. Defaults to
-        off.</para>
+        still be possible to communicate with them via their file system node. For FIFOs and POSIX message
+        queues, this option may be needed to start the socket unit again; see <varname>ListenFIFO=</varname>
+        and <varname>ListenMessageQueue=</varname> above. Defaults to off.</para>
 
         <xi:include href="version-info.xml" xpointer="v214"/></listitem>
       </varlistentry>
