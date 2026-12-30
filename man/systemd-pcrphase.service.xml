@@ -148,6 +148,20 @@
     <literal>enter-initrd</literal>, <literal>leave-initrd</literal>, <literal>sysinit</literal>,
     <literal>ready</literal>, <literal>shutdown</literal>, and <literal>final</literal>.</para>
 
+    <para>If a hibernation image is found on the resume device, PCR 11 is additionally extended with the string
+    <literal>hibernate-thaw</literal>, after <literal>enter-initrd</literal>. (This extension is made by
+    <citerefentry><refentrytitle>systemd-hibernate-resume.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>,
+    immediately before it asks the kernel to resume.) If the resume succeeds, the initrd is replaced by the
+    hibernated system, which continues where it left off. Hence <literal>leave-initrd</literal>,
+    <literal>sysinit</literal> and <literal>ready</literal> are not measured in that case, and the phase path
+    for the resumed system is <literal>enter-initrd:hibernate-thaw</literal>.</para>
+
+    <para>If measuring <literal>hibernate-thaw</literal> or the subsequent resume fails, the system is
+    rebooted. Hence, <literal>hibernate-thaw</literal> is never followed by <literal>leave-initrd</literal>.
+    If there is no hibernation image to resume from, for example because <varname>resume=</varname> is set on
+    the kernel command line, but the system was powered off regularly, <literal>hibernate-thaw</literal> is
+    not measured, and the boot process continues with the usual phases.</para>
+
     <para>Specific phases of the boot process may be referenced via the series of strings measured, separated
     by colons (the "phase path"). For example, the phase path for the regular system runtime is
     <literal>enter-initrd:leave-initrd:sysinit:ready</literal>, while the one for the initrd is just

@@ -29,6 +29,24 @@ integration_tests += [
                 'priority' : 10,
         },
         tpm2_test_template + {
+                'name' : '@0@-HIBERNATE'.format(name),
+                # The test hibernates and reboots, so keep storage around.
+                'storage' : 'persistent',
+                # The phases are only measured if booted via systemd-stub.
+                'firmware' : 'uefi',
+                # Prevent systemd-boot from treating the VM as safe for automatic Secure Boot key enrollment, as
+                # distribution kernels lock down hibernation if Secure Boot is on.
+                'hide-hypervisor' : true,
+                # The swap device to hibernate to
+                'qemu-args' : tpm2_test_template['qemu-args'] + [
+                        '-device', 'virtio-blk-pci,drive=hibernate,serial=hibernate',
+                ],
+                'mkosi-args' : tpm2_test_template['mkosi-args'] + [
+                        '--drive=hibernate:4G::',
+                ],
+                'priority' : 10,
+        },
+        tpm2_test_template + {
                 'name' : '@0@-UDEV'.format(name),
                 # Checks that systemd-tpm2-setup.service waits for udev to process the TPM2 device. Uses the
                 # default configuration, as the TPM2 one makes the test unit pull in tpm2.target, which would

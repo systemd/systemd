@@ -19,6 +19,8 @@ static inline int find_suitable_hibernation_device(HibernationDevice *ret) {
 
 int hibernation_is_safe(void);
 
+int hibernation_image_present(int fd, uint64_t offset);
+
 int write_resume_config(dev_t devno, uint64_t offset, const char *device);
 
 int clear_efi_hibernate_location_and_warn(void);
