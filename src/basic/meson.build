@@ -29,6 +29,7 @@ basic_sources = files(
         'dirent-util.c',
         'dlfcn-util.c',
         'efivars.c',
+        'elf-build-id.c',
         'env-file.c',
         'env-util.c',
         'errno-list.c',

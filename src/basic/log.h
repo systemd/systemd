@@ -90,6 +90,7 @@ int log_dispatch_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const char *object_field,
                 const char *object,
                 const char *extra_field,
@@ -102,7 +103,8 @@ int log_internal(
                 const char *file,
                 int line,
                 const char *func,
-                const char *format, ...) _printf_(6,7);
+                const BuildIdRef *build_id,
+                const char *format, ...) _printf_(7,8);
 
 int log_internalv(
                 int level,
@@ -110,8 +112,9 @@ int log_internalv(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const char *format,
-                va_list ap) _printf_(6,0);
+                va_list ap) _printf_(7,0);
 
 int log_object_internalv(
                 int level,
@@ -119,12 +122,13 @@ int log_object_internalv(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const char *object_field,
                 const char *object,
                 const char *extra_field,
                 const char *extra,
                 const char *format,
-                va_list ap) _printf_(10,0);
+                va_list ap) _printf_(11,0);
 
 int log_object_internal(
                 int level,
@@ -132,11 +136,12 @@ int log_object_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const char *object_field,
                 const char *object,
                 const char *extra_field,
                 const char *extra,
-                const char *format, ...) _printf_(10,11);
+                const char *format, ...) _printf_(11,12);
 
 int log_struct_internal(
                 int level,
@@ -144,13 +149,15 @@ int log_struct_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const char *format, ...) _sentinel_;
 
 int log_oom_internal(
                 int level,
                 const char *file,
                 int line,
-                const char *func);
+                const char *func,
+                const BuildIdRef *build_id);
 
 int log_format_iovec(
                 struct iovec *iovec,
@@ -167,6 +174,7 @@ int log_struct_iovec_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const struct iovec *input_iovec,
                 size_t n_input_iovec);
 
@@ -177,17 +185,18 @@ int log_dump_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 char *buffer);
 
 #define log_dispatch(level, error, buffer)                              \
-        log_dispatch_internal(level, error, PROJECT_FILE, __LINE__, __func__, NULL, NULL, NULL, NULL, buffer)
+        log_dispatch_internal(level, error, PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF, NULL, NULL, NULL, NULL, buffer)
 
 /* Logging with level */
 #define log_full_errno_zerook(level, error, ...)                        \
         ({                                                              \
                 int _level = (level), _e = (error);                     \
                 _e = (log_get_max_level() >= LOG_PRI(_level))           \
-                        ? log_internal(_level, _e, PROJECT_FILE, __LINE__, __func__, __VA_ARGS__) \
+                        ? log_internal(_level, _e, PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF, __VA_ARGS__) \
                         : -ERRNO_VALUE(_e);                             \
                 _e < 0 ? _e : -ESTRPIPE;                                \
         })
@@ -276,11 +285,11 @@ int log_emergency_level(void);
 
 /* Structured logging */
 #define log_struct_errno(level, error, ...)                             \
-        log_struct_internal(level, error, PROJECT_FILE, __LINE__, __func__, __VA_ARGS__, NULL)
+        log_struct_internal(level, error, PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF, __VA_ARGS__, NULL)
 #define log_struct(level, ...) log_struct_errno(level, 0, __VA_ARGS__)
 
 #define log_struct_iovec_errno(level, error, iovec, n_iovec)            \
-        log_struct_iovec_internal(level, error, PROJECT_FILE, __LINE__, __func__, iovec, n_iovec)
+        log_struct_iovec_internal(level, error, PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF, iovec, n_iovec)
 #define log_struct_iovec(level, iovec, n_iovec) log_struct_iovec_errno(level, 0, iovec, n_iovec)
 
 /* Like log_struct(), but with log_once() semantics */
@@ -295,9 +304,9 @@ int log_emergency_level(void);
 
 /* This modifies the buffer passed! */
 #define log_dump(level, buffer)                                         \
-        log_dump_internal(level, 0, PROJECT_FILE, __LINE__, __func__, buffer)
+        log_dump_internal(level, 0, PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF, buffer)
 
-#define log_oom_full(level) log_oom_internal(level, PROJECT_FILE, __LINE__, __func__)
+#define log_oom_full(level) log_oom_internal(level, PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF)
 #define log_oom()           log_oom_full(LOG_ERR)
 #define log_oom_debug()     log_oom_full(LOG_DEBUG)
 #define log_oom_warning()   log_oom_full(LOG_WARNING)
@@ -349,7 +358,8 @@ int log_syntax_internal(
                 const char *file,
                 int line,
                 const char *func,
-                const char *format, ...) _printf_(9, 10);
+                const BuildIdRef *build_id,
+                const char *format, ...) _printf_(10, 11);
 
 int log_syntax_invalid_utf8_internal(
                 const char *unit,
@@ -359,6 +369,7 @@ int log_syntax_invalid_utf8_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const char *rvalue);
 
 int log_syntax_parse_error_internal(
@@ -370,6 +381,7 @@ int log_syntax_parse_error_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const char *lvalue,
                 const char *rvalue);
 
@@ -377,7 +389,7 @@ int log_syntax_parse_error_internal(
         ({                                                              \
                 int _level = (level), _e = (error);                     \
                 (log_get_max_level() >= LOG_PRI(_level))                \
-                        ? log_syntax_internal(unit, _level, config_file, config_line, _e, PROJECT_FILE, __LINE__, __func__, __VA_ARGS__) \
+                        ? log_syntax_internal(unit, _level, config_file, config_line, _e, PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF, __VA_ARGS__) \
                         : -ERRNO_VALUE(_e);                             \
         })
 
@@ -385,12 +397,12 @@ int log_syntax_parse_error_internal(
         ({                                                              \
                 int _level = (level);                                   \
                 (log_get_max_level() >= LOG_PRI(_level))                \
-                        ? log_syntax_invalid_utf8_internal(unit, _level, config_file, config_line, PROJECT_FILE, __LINE__, __func__, rvalue) \
+                        ? log_syntax_invalid_utf8_internal(unit, _level, config_file, config_line, PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF, rvalue) \
                         : -EINVAL;                                      \
         })
 
 #define log_syntax_parse_error_full(unit, config_file, config_line, error, critical, lvalue, rvalue) \
-        log_syntax_parse_error_internal(unit, config_file, config_line, error, critical, PROJECT_FILE, __LINE__, __func__, lvalue, rvalue)
+        log_syntax_parse_error_internal(unit, config_file, config_line, error, critical, PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF, lvalue, rvalue)
 
 #define log_syntax_parse_error(unit, config_file, config_line, error, lvalue, rvalue) \
         log_syntax_parse_error_full(unit, config_file, config_line, error, /* critical= */ false, lvalue, rvalue)

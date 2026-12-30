@@ -20,6 +20,7 @@ int memstream_dump_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 MemStream *m);
 #define memstream_dump(level, m)                                        \
-        memstream_dump_internal(level, 0, PROJECT_FILE, __LINE__, __func__, m)
+        memstream_dump_internal(level, 0, PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF, m)

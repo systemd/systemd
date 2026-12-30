@@ -10,6 +10,8 @@
 #include "sd-messages.h"
 
 #include "alloc-util.h"
+#include "debuginfod-util.h"
+#include "env-util.h"
 #include "format-util.h"
 #include "glyph-util.h"
 #include "hashmap.h"
@@ -568,6 +570,8 @@ static void parse_display_timestamps(
                 *ret_boot_id = boot_id;
 }
 
+DEFINE_PRIVATE_GETENV_BOOL_CACHED(source_links_enabled, "SYSTEMD_JOURNAL_SOURCE_LINKS", /* default_value= */ false);
+
 static int output_short(
                 FILE *f,
                 sd_journal *j,
@@ -585,10 +589,12 @@ static int output_short(
         _cleanup_free_ char *hostname = NULL, *identifier = NULL, *comm = NULL, *pid = NULL, *fake_pid = NULL,
                 *message = NULL, *priority = NULL, *transport = NULL,
                 *config_file = NULL, *unit = NULL, *user_unit = NULL, *documentation_url = NULL,
-                *realtime = NULL, *monotonic = NULL, *boottime = NULL;
+                *realtime = NULL, *monotonic = NULL, *boottime = NULL,
+                *build_id = NULL, *code_file = NULL, *code_line = NULL;
         size_t hostname_len = 0, identifier_len = 0, comm_len = 0, pid_len = 0, fake_pid_len = 0, message_len = 0,
                 priority_len = 0, transport_len = 0, config_file_len = 0,
-                unit_len = 0, user_unit_len = 0, documentation_url_len = 0;
+                unit_len = 0, user_unit_len = 0, documentation_url_len = 0,
+                build_id_len = 0, code_file_len = 0, code_line_len = 0;
         triple_timestamp ts;
         dual_timestamp display_ts;
         sd_id128_t boot_id;
@@ -611,6 +617,11 @@ static int output_short(
                 PARSE_FIELD_VEC_ENTRY("_SOURCE_MONOTONIC_TIMESTAMP=", &monotonic,         NULL                  ),
                 PARSE_FIELD_VEC_ENTRY("_SOURCE_BOOTTIME_TIMESTAMP=",  &boottime,          NULL                  ),
         };
+        const ParseFieldVec source_fields[] = {
+                PARSE_FIELD_VEC_ENTRY("CODE_BUILD_ID=", &build_id,  &build_id_len ),
+                PARSE_FIELD_VEC_ENTRY("CODE_FILE=",     &code_file, &code_file_len),
+                PARSE_FIELD_VEC_ENTRY("CODE_LINE=",     &code_line, &code_line_len),
+        };
         size_t highlight_shifted[] = {highlight ? highlight[0] : 0, highlight ? highlight[1] : 0};
 
         assert(f);
@@ -618,10 +629,19 @@ static int output_short(
         assert(previous_display_ts);
         assert(previous_boot_id);
 
+        /* Only collect the fields we need for source links if we are going to show them */
+        bool show_source_links = urlify_enabled() && source_links_enabled();
+
         JOURNAL_FOREACH_DATA_RETVAL(j, data, length, r) {
                 r = parse_fieldv(data, length, fields, ELEMENTSOF(fields));
                 if (r < 0)
                         return r;
+
+                if (show_source_links) {
+                        r = parse_fieldv(data, length, source_fields, ELEMENTSOF(source_fields));
+                        if (r < 0)
+                                return r;
+                }
         }
         if (ERRNO_IS_NEG_JOURNAL_CORRUPTION(r)) {
                 log_debug_errno(r, "Skipping message we can't read: %m");
@@ -736,6 +756,28 @@ static int output_short(
                         if (terminal_urlify(c, glyph(GLYPH_EXTERNAL_LINK), &urlified) >= 0) {
                                 fputs(urlified, f);
                                 fputc(' ', f);
+                        }
+                }
+
+                if (show_source_links &&
+                    strlen_ptr(build_id) == build_id_len && /* Refuse embedded NUL bytes */
+                    strlen_ptr(code_file) == code_file_len &&
+                    strlen_ptr(code_line) == code_line_len) {
+                        _cleanup_free_ char *source_url = NULL, *urlified = NULL;
+
+                        r = debuginfod_make_source_url(build_id, code_file, code_line, &source_url);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to generate source code link: %m");
+                        if (r > 0) {
+                                const char *text = strjoina("[", glyph(GLYPH_LIGHT_BULB), "]");
+
+                                /* If the URL is not suitable for a link we'd get the plain text back, show
+                                 * nothing in that case. */
+                                if (terminal_urlify(source_url, text, &urlified) >= 0 && !streq(urlified, text)) {
+                                        fputs(urlified, f);
+                                        fputc(' ', f);
+                                        n += utf8_console_width(text) + 1;
+                                }
                         }
                 }
         }

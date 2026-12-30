@@ -60,6 +60,7 @@ int memstream_dump_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 MemStream *m) {
 
         _cleanup_free_ char *buf = NULL;
@@ -71,5 +72,5 @@ int memstream_dump_internal(
         if (r < 0)
                 return log_full_errno(level, r, "Failed to flush memstream: %m");
 
-        return log_dump_internal(level, error, file, line, func, buf);
+        return log_dump_internal(level, error, file, line, func, build_id, buf);
 }

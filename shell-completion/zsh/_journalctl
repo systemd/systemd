@@ -4,7 +4,7 @@
 (( $+functions[_journalctl_fields] )) ||
 _journalctl_fields() {
     local -a journal_fields
-    journal_fields=(MESSAGE{,_ID} PRIORITY CODE_{FILE,LINE,FUNC}
+    journal_fields=(MESSAGE{,_ID} PRIORITY CODE_{FILE,LINE,FUNC,BUILD_ID}
                     ERRNO SYSLOG_{FACILITY,IDENTIFIER,PID}
                     _{P,U,G}ID _COMM _EXE _CMDLINE
                     _AUDIT_{SESSION,LOGINUID}

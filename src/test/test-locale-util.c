@@ -79,7 +79,7 @@ TEST(keymaps) {
 
 #define dump_glyph(x) log_info(STRINGIFY(x) ": %s", glyph(x))
 TEST(dump_glyphs) {
-        assert_cc(GLYPH_SHELL + 1 == _GLYPH_MAX);
+        assert_cc(GLYPH_LIGHT_BULB + 1 == _GLYPH_MAX);
 
         log_info("is_locale_utf8: %s", yes_no(is_locale_utf8()));
 
@@ -139,6 +139,7 @@ TEST(dump_glyphs) {
         dump_glyph(GLYPH_CLOCK);
         dump_glyph(GLYPH_LABEL);
         dump_glyph(GLYPH_SHELL);
+        dump_glyph(GLYPH_LIGHT_BULB);
 }
 
 DEFINE_TEST_MAIN(LOG_INFO);

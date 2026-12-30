@@ -9,7 +9,7 @@ use core::ptr::{self, NonNull};
 
 use crate::cstr::{self, OwnedCStr};
 use crate::errno::{check, Errno, Result};
-use crate::log::{Location, LOG_DEBUG};
+use crate::log::{build_id_ref_self, Location, LOG_DEBUG};
 use crate::sys;
 
 /// A function libcrypto exports, as `crypto-util.c` resolved it. Reading the pointer is unsafe: they are
@@ -218,6 +218,7 @@ pub fn __log_openssl_errors(level: c_int, location: &Location<'_>, args: fmt::Ar
             location.file.as_ptr(),
             location.line as c_int,
             location.func.as_ptr(),
+            build_id_ref_self(),
             c"%s".as_ptr(),
             message.as_ptr(),
         )

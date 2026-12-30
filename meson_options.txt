@@ -86,6 +86,8 @@ option('debug-shell', type : 'string', value : '/bin/sh',
        description : 'path to debug shell binary')
 option('debug-tty', type : 'string', value : '/dev/tty9',
        description : 'specify the tty device for debug shell')
+option('default-debuginfod-url', type : 'string', value : 'https://debuginfod.elfutils.org/',
+       description : 'default debuginfod server to link to for source code when showing logs, if $DEBUGINFOD_URLS is not set')
 option('default-keymap', type : 'string', value : 'us',
        description : 'default keymap used when populating /etc/vconsole.conf')
 option('default-kill-user-processes', type : 'boolean',

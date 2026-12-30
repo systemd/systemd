@@ -51,5 +51,3 @@ int oci_make_manifest_url(const char *protocol, const char *repository, const ch
 int oci_make_blob_url(const char *protocol, const char *repository, const char *image, const struct iovec *digest, char **ret);
 
 Architecture go_arch_from_string(const char *s);
-
-char* urlescape(const char *s);

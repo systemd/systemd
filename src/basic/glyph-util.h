@@ -64,6 +64,7 @@ typedef enum Glyph {
         GLYPH_CLOCK,
         GLYPH_LABEL,
         GLYPH_SHELL,
+        GLYPH_LIGHT_BULB,
         _GLYPH_MAX,
         _GLYPH_INVALID = -EINVAL,
 } Glyph;
