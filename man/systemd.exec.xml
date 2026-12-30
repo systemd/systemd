@@ -3903,6 +3903,10 @@ StandardInputData=V2XigLJyZSBubyBzdHJhbmdlcnMgdG8gbG92ZQpZb3Uga25vdyB0aGUgcnVsZX
         against none of the allowed pattern are discarded. If no allowed patterns are defined, then all
         messages are processed directly after going through denied filters.</para>
 
+        <para>Patterns and messages are processed as UTF-8, and the <literal>\C</literal> escape sequence is
+        not supported. The size of the patterns, and the CPU time and memory used for matching them against each
+        message are limited. If a limit is hit while matching a message, the message is not filtered.</para>
+
         <para>Filtering is based on the unit for which <varname>LogFilterPatterns=</varname> is defined, meaning log
         messages coming from
         <citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry> about the
