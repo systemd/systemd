@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <linux/rtnetlink.h>
 #include <net/if.h>
 
 #include "sd-netlink.h"
@@ -10,12 +11,14 @@
 #include "hostname-setup.h"
 #include "netlink-util.h"
 #include "network-internal.h"
+#include "networkd-link.h"
 #include "networkd-manager.h"
 #include "networkd-queue.h"
 #include "networkd-route.h"
 #include "networkd-route-metric.h"
 #include "networkd-route-util.h"
 #include "ordered-set.h"
+#include "set.h"
 #include "strv.h"
 #include "tests.h"
 #include "vrf.h"
@@ -311,6 +314,159 @@ TEST(dhcp_hostname_shorten_overlong) {
         /* overlong fqdn, cut to first dot, empty result error */
         ASSERT_ERROR(shorten_overlong(".test-dhcp-this-one-here-is-a-very-very-long-hostname.example.com", &s), EDOM);
         ASSERT_NULL(s);
+}
+
+typedef struct TestRouteSpec {
+        unsigned link_flags;
+        int family;
+        int gw_family;
+        const char *gw;
+        uint8_t scope;
+        uint32_t priority;
+        unsigned char dst_prefixlen;
+        unsigned char src_prefixlen;
+        uint32_t table;
+        unsigned char type;
+        bool unconfigured;
+        bool expected;
+} TestRouteSpec;
+
+static Route* test_add_route(Manager *manager, int ifindex, const TestRouteSpec *spec) {
+        _cleanup_(route_unrefp) Route *route = NULL;
+
+        ASSERT_OK(route_new(&route));
+        route->family = spec->family;
+        route->scope = spec->scope;
+        route->priority = spec->priority;
+        route->dst_prefixlen = spec->dst_prefixlen;
+        route->src_prefixlen = spec->src_prefixlen;
+        route->table = spec->table ?: RT_TABLE_MAIN;
+        route->type = spec->type ?: RTN_UNICAST;
+        route->nexthop.ifindex = ifindex;
+        route->state = spec->unconfigured ? 0 : NETWORK_CONFIG_STATE_CONFIGURED;
+
+        if (spec->gw) {
+                int gw_family = spec->gw_family ?: spec->family;
+
+                route->nexthop.family = gw_family;
+                ASSERT_OK(in_addr_from_string(gw_family, spec->gw, &route->nexthop.gw));
+        }
+
+        ASSERT_OK_POSITIVE(set_ensure_put(&manager->routes, &route_hash_ops_unref, route));
+        return TAKE_PTR(route);
+}
+
+TEST(link_find_default_gateway) {
+        static const TestRouteSpec cases[] = {
+                /* Loopback links must never be treated as having a default gateway. */
+                { .link_flags = IFF_LOOPBACK, .family = AF_INET,  .scope = RT_SCOPE_LINK,                         .expected = false },
+                { .link_flags = IFF_LOOPBACK, .family = AF_INET6, .scope = RT_SCOPE_UNIVERSE,                     .expected = false },
+                { .link_flags = IFF_LOOPBACK, .family = AF_INET,  .gw = "192.0.2.1", .scope = RT_SCOPE_UNIVERSE,  .expected = false },
+
+                /* Invalid scopes, non-default prefixes, non-main tables, non-unicast, and unconfigured routes. */
+                { .family = AF_INET,  .scope = RT_SCOPE_HOST,                                                     .expected = false },
+                { .family = AF_INET,  .scope = RT_SCOPE_NOWHERE,                                                  .expected = false },
+                { .family = AF_INET,  .scope = RT_SCOPE_SITE,                                                     .expected = false },
+                { .family = AF_INET,  .gw = "192.0.2.1", .scope = RT_SCOPE_SITE,                                  .expected = false },
+                { .family = AF_INET,  .gw = "192.0.2.1", .scope = RT_SCOPE_LINK,                                  .expected = false },
+                { .family = AF_INET,  .gw_family = AF_INET6, .gw = "fe80::1", .scope = RT_SCOPE_LINK,             .expected = false },
+                { .family = AF_INET,  .scope = RT_SCOPE_LINK,     .dst_prefixlen = 24,                            .expected = false },
+                { .family = AF_INET6, .scope = RT_SCOPE_UNIVERSE, .src_prefixlen = 64,                            .expected = false },
+                { .family = AF_INET,  .scope = RT_SCOPE_LINK,     .table = 100,                                   .expected = false },
+                { .family = AF_INET,  .scope = RT_SCOPE_UNIVERSE, .type = RTN_BLACKHOLE,                          .expected = false },
+                { .family = AF_INET6, .scope = RT_SCOPE_UNIVERSE, .type = RTN_UNREACHABLE,                        .expected = false },
+                { .family = AF_INET,  .scope = RT_SCOPE_LINK,     .type = RTN_MULTICAST,                          .expected = false },
+                { .family = AF_INET,  .scope = RT_SCOPE_LINK,     .unconfigured = true,                           .expected = false },
+
+                /* Accepted gatewayed (including RFC 5549 IPv4-via-IPv6) and on-link default routes. */
+                { .family = AF_INET,  .gw = "192.0.2.1", .scope = RT_SCOPE_UNIVERSE,                              .expected = true  },
+                { .family = AF_INET6, .gw = "fe80::1",   .scope = RT_SCOPE_UNIVERSE,                              .expected = true  },
+                { .family = AF_INET,  .gw_family = AF_INET6, .gw = "fe80::1", .scope = RT_SCOPE_UNIVERSE,         .expected = true  },
+                { .family = AF_INET,  .scope = RT_SCOPE_LINK,                                                     .expected = true  },
+                { .family = AF_INET,  .scope = RT_SCOPE_UNIVERSE,                                                 .expected = true  },
+                { .family = AF_INET6, .scope = RT_SCOPE_UNIVERSE,                                                 .expected = true  },
+                { .link_flags = IFF_POINTOPOINT, .family = AF_INET,  .scope = RT_SCOPE_LINK,                      .expected = true  },
+                { .link_flags = IFF_POINTOPOINT, .family = AF_INET6, .scope = RT_SCOPE_UNIVERSE,                  .expected = true  },
+                { .link_flags = IFF_NOARP,       .family = AF_INET,  .scope = RT_SCOPE_LINK,                      .expected = true  },
+                { .link_flags = IFF_NOARP,       .family = AF_INET6, .scope = RT_SCOPE_UNIVERSE,                  .expected = true  },
+                { .link_flags = IFF_BROADCAST,   .family = AF_INET,  .scope = RT_SCOPE_LINK,                      .expected = true  },
+        };
+
+        _cleanup_(manager_freep) Manager *manager = NULL;
+
+        ASSERT_OK(manager_new(&manager, /* test_mode= */ true));
+
+        Link link = {
+                .manager = manager,
+                .ifindex = 2,
+                .flags = IFF_UP,
+                .state = LINK_STATE_CONFIGURED,
+        };
+
+        FOREACH_ELEMENT(c, cases) {
+                Route *r, *found = NULL;
+
+                set_clear(manager->routes);
+                link.flags = IFF_UP | c->link_flags;
+                r = test_add_route(manager, link.ifindex, c);
+
+                ASSERT_EQ(link_find_default_gateway(&link, c->family, &found), c->expected);
+                ASSERT_PTR_EQ(found, c->expected ? r : NULL);
+        }
+}
+
+TEST(manager_find_uplink) {
+        _cleanup_(manager_freep) Manager *manager = NULL;
+        Link *uplink = NULL;
+
+        ASSERT_OK(manager_new(&manager, /* test_mode= */ true));
+
+        Link lo = {
+                .manager = manager,
+                .ifindex = 1,
+                .flags = IFF_UP | IFF_LOOPBACK,
+                .state = LINK_STATE_CONFIGURED,
+        };
+        Link eth = {
+                .manager = manager,
+                .ifindex = 2,
+                .flags = IFF_UP,
+                .state = LINK_STATE_CONFIGURED,
+        };
+        Link p2p = {
+                .manager = manager,
+                .ifindex = 3,
+                .flags = IFF_UP | IFF_POINTOPOINT,
+                .state = LINK_STATE_CONFIGURED,
+        };
+
+        ASSERT_OK_POSITIVE(hashmap_ensure_put(&manager->links_by_index, &trivial_hash_ops, INT_TO_PTR(lo.ifindex), &lo));
+        ASSERT_OK_POSITIVE(hashmap_ensure_put(&manager->links_by_index, &trivial_hash_ops, INT_TO_PTR(eth.ifindex), &eth));
+        ASSERT_OK_POSITIVE(hashmap_ensure_put(&manager->links_by_index, &trivial_hash_ops, INT_TO_PTR(p2p.ifindex), &p2p));
+
+        /* Loopback routes must never be selected. */
+        test_add_route(manager, lo.ifindex, &(TestRouteSpec) { .family = AF_INET, .scope = RT_SCOPE_LINK, .priority = 0 });
+        test_add_route(manager, lo.ifindex, &(TestRouteSpec) { .family = AF_INET6, .scope = RT_SCOPE_UNIVERSE, .priority = 0 });
+        ASSERT_ERROR(manager_find_uplink(manager, AF_INET, /* exclude= */ NULL, &uplink), ENOENT);
+        ASSERT_ERROR(manager_find_uplink(manager, AF_INET6, /* exclude= */ NULL, &uplink), ENOENT);
+
+        /* Priority comparison and exclusion across gatewayed and on-link default routes. */
+        test_add_route(manager, eth.ifindex, &(TestRouteSpec) { .family = AF_INET, .gw = "192.0.2.1", .scope = RT_SCOPE_UNIVERSE, .priority = 1024 });
+        test_add_route(manager, p2p.ifindex, &(TestRouteSpec) { .family = AF_INET, .scope = RT_SCOPE_LINK, .priority = 500 });
+        ASSERT_OK(manager_find_uplink(manager, AF_INET, /* exclude= */ NULL, &uplink));
+        ASSERT_PTR_EQ(uplink, &p2p);
+        ASSERT_OK(manager_find_uplink(manager, AF_INET, /* exclude= */ &p2p, &uplink));
+        ASSERT_PTR_EQ(uplink, &eth);
+
+        /* Lower priority (higher precedence) route on eth wins over p2p. */
+        test_add_route(manager, eth.ifindex, &(TestRouteSpec) { .family = AF_INET, .gw = "192.0.2.2", .scope = RT_SCOPE_UNIVERSE, .priority = 100 });
+        ASSERT_OK(manager_find_uplink(manager, AF_INET, /* exclude= */ NULL, &uplink));
+        ASSERT_PTR_EQ(uplink, &eth);
+
+        /* IPv6 on-link default route selects p2p for AF_INET6. */
+        test_add_route(manager, p2p.ifindex, &(TestRouteSpec) { .family = AF_INET6, .scope = RT_SCOPE_UNIVERSE, .priority = 1024 });
+        ASSERT_OK(manager_find_uplink(manager, AF_INET6, /* exclude= */ NULL, &uplink));
+        ASSERT_PTR_EQ(uplink, &p2p);
 }
 
 DEFINE_TEST_MAIN(LOG_INFO);

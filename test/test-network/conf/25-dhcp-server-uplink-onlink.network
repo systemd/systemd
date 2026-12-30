@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+[Match]
+Name=dummy98
+
+[Network]
+IPv6AcceptRA=no
+Address=198.51.100.2/32
+Address=2001:db8:1::2/128
+DNS=192.0.2.53
+DNS=2001:db8:1::53
+NTP=192.0.2.123
+DefaultRouteOnDevice=yes
+
+[Route]
+Destination=::/0
