@@ -4814,7 +4814,7 @@ const char* unit_escape_setting(const char *s, UnitWriteFlags flags, char **buf)
                         free_and_replace(t, t2);
                 }
 
-                t2 = shell_escape(t ?: s, "\"");
+                t2 = shell_escape(t ?: s, UNIT_NEED_ESCAPE);
                 if (!t2)
                         return NULL;
                 free_and_replace(t, t2);

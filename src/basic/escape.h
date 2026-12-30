@@ -21,6 +21,9 @@
  */
 #define SHELL_NEED_ESCAPE_POSIX "\\\'"
 
+/* What must be escaped inside double quotes in unit files? */
+#define UNIT_NEED_ESCAPE "\"\\"
+
 typedef enum UnescapeFlags {
         UNESCAPE_RELAX      = 1 << 0,
         UNESCAPE_ACCEPT_NUL = 1 << 1,
@@ -32,6 +35,9 @@ typedef enum ShellEscapeFlags {
 
         SHELL_ESCAPE_POSIX = 1 << 1, /* Use POSIX shell escape syntax (a string enclosed in $'') instead of plain quotes. */
         SHELL_ESCAPE_EMPTY = 1 << 2, /* Format empty arguments as "". */
+        SHELL_ESCAPE_UNIT  = 1 << 3, /* Format for use in a unit file: like the default, but leave $ and ` alone, as the
+                                      * unit file parser does not know \$ and \`. Does not prevent expansion of
+                                      * environment variables or specifiers. */
 } ShellEscapeFlags;
 
 int cescape_char(char c, char *buf);

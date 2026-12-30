@@ -205,6 +205,11 @@ TEST(shell_maybe_quote) {
         test_shell_maybe_quote_one("foo$bar", SHELL_ESCAPE_POSIX, "$'foo$bar'");
         test_shell_maybe_quote_one("foo$bar", SHELL_ESCAPE_POSIX | SHELL_ESCAPE_EMPTY, "$'foo$bar'");
 
+        /* The unit file parser does not know \$ and \`. */
+        test_shell_maybe_quote_one("foo$bar", SHELL_ESCAPE_UNIT, "\"foo$bar\"");
+        test_shell_maybe_quote_one("`foo` \"bar\" \\", SHELL_ESCAPE_UNIT, "\"`foo` \\\"bar\\\" \\\\\"");
+        test_shell_maybe_quote_one("", SHELL_ESCAPE_UNIT | SHELL_ESCAPE_EMPTY, "\"\"");
+
         /* Exclamation mark is special in the interactive shell, but we don't treat it so. */
         test_shell_maybe_quote_one("foo!bar", /* flags= */ 0, "\"foo!bar\"");
         test_shell_maybe_quote_one("foo!bar", SHELL_ESCAPE_POSIX, "$'foo!bar'");
