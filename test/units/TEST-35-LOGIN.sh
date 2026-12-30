@@ -389,6 +389,80 @@ EOF
     assert_eq "$(systemctl show systemd-logind.service -p ExecMainPID --value)" "$pid"
 }
 
+teardown_sleep_during_boot() (
+    set +eux
+
+    # Cancel sleep jobs that are still queued first, so that they aren't released before we removed the drop-ins
+    systemctl stop systemd-{suspend,hibernate,hybrid-sleep,suspend-then-hibernate}.service
+
+    touch /run/boot-blocker.flag
+    systemctl stop graphical.target test-boot-blocker.service
+
+    rm -f /run/systemd/system/test-boot-blocker.service
+    rm -rf /run/systemd/system/graphical.target.wants
+    rm -rf /run/systemd/system/systemd-{suspend,hibernate,hybrid-sleep,suspend-then-hibernate}.service.d
+    systemctl daemon-reload
+    rm -f /run/boot-blocker.flag /run/sleep.flag
+
+    return 0
+)
+
+testcase_sleep_during_boot() {
+    local op unit
+
+    # The system must not go to sleep before it is fully booted up. graphical.target is not part of the initial
+    # transaction in our test environment, hence use it to pretend that we are still booting.
+
+    if systemctl is-active graphical.target; then
+        echo "graphical.target is already active, skipping"
+        return
+    fi
+
+    trap teardown_sleep_during_boot RETURN
+
+    mkdir -p /run/systemd/system/graphical.target.wants
+    cat >/run/systemd/system/test-boot-blocker.service <<EOF
+[Service]
+Type=oneshot
+ExecStart=bash -c 'until test -e /run/boot-blocker.flag; do sleep .1; done'
+EOF
+    ln -s ../test-boot-blocker.service /run/systemd/system/graphical.target.wants/
+
+    for op in suspend hibernate hybrid-sleep suspend-then-hibernate; do
+        unit="systemd-$op.service"
+        if [[ ! -e "/usr/lib/systemd/system/$unit" ]]; then
+            echo "$unit is not installed, skipping"
+            continue
+        fi
+
+        # Do not actually go to sleep
+        mkdir -p "/run/systemd/system/$unit.d"
+        cat >"/run/systemd/system/$unit.d/override.conf" <<EOF
+[Service]
+ExecStart=
+ExecStart=touch /run/sleep.flag
+EOF
+        systemctl daemon-reload
+
+        rm -f /run/boot-blocker.flag /run/sleep.flag
+        systemctl start --no-block graphical.target
+        timeout 30 bash -c 'until systemctl show -P ActiveState test-boot-blocker.service | grep "^activating$" >/dev/null; do sleep .1; done'
+
+        systemctl start --no-block "$op.target"
+        sleep 2
+        test ! -e /run/sleep.flag
+        # The job must be queued still
+        assert_neq "$(systemctl show -P Job "$unit")" ""
+
+        # Once we are booted up the operation must proceed
+        touch /run/boot-blocker.flag
+        timeout 30 bash -c 'until test -e /run/sleep.flag; do sleep .1; done'
+        assert_eq "$(systemctl is-active graphical.target)" "active"
+
+        systemctl stop graphical.target
+    done
+}
+
 testcase_shutdown() {
     local pid
 

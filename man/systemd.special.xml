@@ -733,6 +733,11 @@
             <filename>hybrid-sleep.target</filename> and may be used to hook units into the sleep state
             logic.</para>
 
+            <para>This target is ordered after <filename>default.target</filename>,
+            <filename>graphical.target</filename> and <filename>multi-user.target</filename>, so that a sleep
+            operation requested while the system is still booting is delayed until boot-up is
+            complete.</para>
+
             <para>In order to hook external programs <emphasis>before</emphasis> the actual system sleep
             operation, place their command line in a service unit file's <varname>ExecStart=</varname> line
             (use <varname>Type=oneshot</varname>), and ensure the unit is pulled in by
