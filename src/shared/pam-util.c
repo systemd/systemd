@@ -216,6 +216,11 @@ static int pam_open_system_bus(sd_bus **ret) {
         if (r < 0)
                 return r;
 
+        /* Set the default timeout explicitly, so that $SYSTEMD_BUS_TIMEOUT is not consulted. */
+        r = sd_bus_set_method_call_timeout(bus, BUS_DEFAULT_TIMEOUT);
+        if (r < 0)
+                return r;
+
         r = sd_bus_start(bus);
         if (r < 0)
                 return r;
