@@ -1593,7 +1593,7 @@ static int parse_argv(int argc, char *argv[], char ***remaining_args) {
         assert(remaining_args);
 
         /* We are going to update this environment variable with our own, hence let's first read what is already set */
-        e = getenv("SYSTEMD_ONLY_USERDB");
+        e = secure_getenv("SYSTEMD_ONLY_USERDB");
         if (e) {
                 char **l;
 

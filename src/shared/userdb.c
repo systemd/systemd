@@ -667,7 +667,7 @@ static int userdb_start_query(
         iterator->query = sd_json_variant_ref(query);
         iterator->more = more;
 
-        e = getenv("SYSTEMD_BYPASS_USERDB");
+        e = secure_getenv("SYSTEMD_BYPASS_USERDB");
         if (e) {
                 r = parse_boolean(e);
                 if (r > 0)
@@ -679,7 +679,7 @@ static int userdb_start_query(
                 }
         }
 
-        e = getenv("SYSTEMD_ONLY_USERDB");
+        e = secure_getenv("SYSTEMD_ONLY_USERDB");
         if (e) {
                 only = strv_split(e, ":");
                 if (!only)
