@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <linux/rtnetlink.h>
+#include <net/if.h>
 #include <threads.h>
 
 #include "alloc-util.h"
@@ -67,6 +68,9 @@ bool link_find_default_gateway(Link *link, int family, Route **gw) {
         assert(link);
         assert(link->manager);
 
+        if (FLAGS_SET(link->flags, IFF_LOOPBACK))
+                return false;
+
         SET_FOREACH(route, link->manager->routes) {
                 if (route->nexthop.ifindex != link->ifindex)
                         continue;
@@ -82,9 +86,10 @@ bool link_find_default_gateway(Link *link, int family, Route **gw) {
                         continue;
                 if (route->type != RTN_UNICAST)
                         continue;
-                if (route->scope != RT_SCOPE_UNIVERSE)
-                        continue;
-                if (!in_addr_is_set(route->nexthop.family, &route->nexthop.gw))
+                if (in_addr_is_set(route->nexthop.family, &route->nexthop.gw)) {
+                        if (route->scope != RT_SCOPE_UNIVERSE)
+                                continue;
+                } else if (!IN_SET(route->scope, RT_SCOPE_UNIVERSE, RT_SCOPE_LINK))
                         continue;
 
                 /* Found a default gateway. */
