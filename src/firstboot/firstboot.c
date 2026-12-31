@@ -1374,7 +1374,7 @@ static int process_root_account(Context *c, int rfd, sd_varlink **mute_console_l
 
                 r = getpwnam_malloc("root", &p);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to find passwd entry for root: %m");
+                        return log_error_errno(r, "Failed to find passwd entry for root: %s", STRERROR_USER(r));
 
                 r = free_and_strdup(&c->root_shell, p->pw_shell);
                 if (r < 0)

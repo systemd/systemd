@@ -1194,7 +1194,7 @@ static int verb_show_user(int argc, char *argv[], uintptr_t _data, void *userdat
 
                 r = get_user_creds(argv[i], /* flags= */ 0, /* ret_username= */ NULL, &uid, /* ret_gid= */ NULL, /* ret_home= */ NULL, /* ret_shell= */ NULL);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to look up user %s: %m", argv[i]);
+                        return log_error_errno(r, "Failed to look up user %s: %s", argv[i], STRERROR_USER(r));
 
                 r = bus_call_method(bus, bus_login_mgr, "GetUser", &error, &reply, "u", (uint32_t) uid);
                 if (r < 0)
@@ -1254,7 +1254,7 @@ static int verb_enable_linger(int argc, char *argv[], uintptr_t _data, void *use
                 else {
                         r = get_user_creds(argv[i], /* flags= */ 0, /* ret_username= */ NULL, &uid, /* ret_gid= */ NULL, /* ret_home= */ NULL, /* ret_shell= */ NULL);
                         if (r < 0)
-                                return log_error_errno(r, "Failed to look up user %s: %m", argv[i]);
+                                return log_error_errno(r, "Failed to look up user %s: %s", argv[i], STRERROR_USER(r));
                 }
 
                 r = bus_call_method(
@@ -1289,7 +1289,7 @@ static int verb_terminate_user(int argc, char *argv[], uintptr_t _data, void *us
                 else {
                         r = get_user_creds(argv[i], /* flags= */ 0, /* ret_username= */ NULL, &uid, /* ret_gid= */ NULL, /* ret_home= */ NULL, /* ret_shell= */ NULL);
                         if (r < 0)
-                                return log_error_errno(r, "Failed to look up user %s: %m", argv[i]);
+                                return log_error_errno(r, "Failed to look up user %s: %s", argv[i], STRERROR_USER(r));
                 }
 
                 r = bus_call_method(bus, bus_login_mgr, "TerminateUser", &error, /* ret_reply= */ NULL, "u", (uint32_t) uid);
@@ -1322,7 +1322,7 @@ static int verb_kill_user(int argc, char *argv[], uintptr_t _data, void *userdat
                 else {
                         r = get_user_creds(argv[i], /* flags= */ 0, /* ret_username= */ NULL, &uid, /* ret_gid= */ NULL, /* ret_home= */ NULL, /* ret_shell= */ NULL);
                         if (r < 0)
-                                return log_error_errno(r, "Failed to look up user %s: %m", argv[i]);
+                                return log_error_errno(r, "Failed to look up user %s: %s", argv[i], STRERROR_USER(r));
                 }
 
                 r = bus_call_method(

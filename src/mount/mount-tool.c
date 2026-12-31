@@ -247,11 +247,10 @@ static int parse_argv(int argc, char *argv[], char ***remaining_args) {
 
                 OPTION_LONG("owner", "USER", "Add uid= and gid= options for USER"):
                         r = get_user_creds(opts.arg, /* flags= */ 0, /* ret_username= */ NULL, &arg_uid, &arg_gid, /* ret_home= */ NULL, /* ret_shell= */ NULL);
+                        if (r == -EBADMSG)
+                                return log_error_errno(r, "UID or GID of user %s are invalid.", opts.arg);
                         if (r < 0)
-                                return log_error_errno(r,
-                                                       r == -EBADMSG ? "UID or GID of user %s are invalid."
-                                                                     : "Cannot use \"%s\" as owner: %m",
-                                                       opts.arg);
+                                return log_error_errno(r, "Cannot use \"%s\" as owner: %s", opts.arg, STRERROR_USER(r));
                         break;
 
                 OPTION_LONG("fsck", "BOOL", "Run a file system check before mount"):

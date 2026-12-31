@@ -650,7 +650,7 @@ static int change_uid_gid(const CoredumpContext *context, bool allow_user) {
         if (!allow_user) {
                 r = get_user_creds("systemd-coredump", /* flags= */ 0, /* ret_username= */ NULL, &uid, &gid, /* ret_home= */ NULL, /* ret_shell= */ NULL);
                 if (r < 0) {
-                        log_warning_errno(r, "Cannot resolve systemd-coredump user. Proceeding to dump core as root: %m");
+                        log_warning_errno(r, "Cannot resolve systemd-coredump user. Proceeding to dump core as root: %s", STRERROR_USER(r));
                         uid = gid = 0;
                 }
         }
