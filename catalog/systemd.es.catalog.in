@@ -1095,7 +1095,7 @@ watchdog, el sistema no estará protegido por este mecanismo.
 
 # Subject: Unit ordering cycle found
 -- f27a3f94406a4783b946a9bc849e9452
-Subject: Se ha encontrado un ciclo en el orden de las unidades
+Subject: Se ha encontrado un ciclo de ordenación entre unidades
 Defined-By: systemd
 Support: %SUPPORT_URL%
 Documentation: man:systemd(1)
