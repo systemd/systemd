@@ -878,8 +878,19 @@ SPDX-License-Identifier: LGPL-2.1-or-later
   and so on, as well as `size_t`, but nothing else. Do not use kernel types
   like `u32` and so on, leave that to the kernel.
 
-- Stay uniform. For example, always use `usec_t` for time values. Do not mix
-  `usec` and `msec`, and `usec` and whatnot.
+- Stay uniform. For example, always use `usec_t` for time values, and do not mix
+  `usec` with `msec`, seconds or other units. Never store or pass around time
+  values in a granularity coarser than `usec`. Use a finer granularity (i.e.
+  `nsec_t`) only where the extra precision is actually needed, for example when
+  inode timestamps must be preserved or reproduced exactly.
+
+- If an API or protocol requires a different time unit, convert from `usec_t` only
+  right before invoking it. When converting to a coarser unit, consciously decide
+  whether to round up or down: timeouts should typically be rounded up (use
+  `DIV_ROUND_UP()`), so that we never wake up too early, or accidentally turn a
+  short timeout into zero, which might mean "don't wait" or "no timeout". Also
+  make sure `USEC_INFINITY` and values out of range for the target type are
+  handled correctly.
 
 - Never use the `off_t` type, and particularly avoid it in public APIs. It's
   really weirdly defined, as it usually is 64-bit and we don't support it any
