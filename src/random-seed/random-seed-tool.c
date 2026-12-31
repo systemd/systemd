@@ -246,15 +246,18 @@ static int save_seed_file(
                 return log_oom();
 
         k = getrandom(buf, seed_size, GRND_NONBLOCK);
-        if (k < 0 && errno == EAGAIN && synchronous) {
+        if (k < 0)
+                k = -errno;
+        if (k == -EAGAIN && synchronous) {
                 /* If we're asked to make ourselves a barrier for proper initialization of the random pool
-                 * make this whole job synchronous by asking getrandom() to wait until the requested number
-                 * of random bytes is available. */
+                 * make this whole job synchronous by waiting until the requested number of random bytes is
+                 * available. */
                 log_notice("Kernel entropy pool is not initialized yet, waiting until it is.");
-                k = getrandom(buf, seed_size, 0);
+                r = crypto_random_bytes(buf, seed_size);
+                k = r < 0 ? r : (ssize_t) seed_size;
         }
         if (k < 0)
-                log_debug_errno(errno, "Failed to read random data with getrandom(), falling back to /dev/urandom: %m");
+                log_debug_errno(k, "Failed to read random data with getrandom(), falling back to /dev/urandom: %m");
         else if ((size_t) k < seed_size)
                 log_debug("Short read from getrandom(), falling back to /dev/urandom.");
         else
