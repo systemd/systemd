@@ -312,27 +312,19 @@ static int run(int argc, char *argv[]) {
 
         units_active = check_units_active(); /* error is treated the same as 0 */
 
-        if (arg_image) {
-                assert(!arg_root);
-
-                r = mount_image_privately_interactively(
-                                arg_image,
-                                arg_image_policy,
-                                DISSECT_IMAGE_GENERIC_ROOT |
-                                DISSECT_IMAGE_REQUIRE_ROOT |
-                                DISSECT_IMAGE_RELAX_VAR_CHECK |
-                                DISSECT_IMAGE_VALIDATE_OS |
-                                DISSECT_IMAGE_ALLOW_USERSPACE_VERITY,
-                                &mounted_dir,
-                                /* ret_dir_fd= */ NULL,
-                                &loop_device);
-                if (r < 0)
-                        return r;
-
-                arg_root = strdup(mounted_dir);
-                if (!arg_root)
-                        return log_oom();
-        }
+        r = mount_image_privately_as_root(
+                        arg_image,
+                        arg_image_policy,
+                        DISSECT_IMAGE_GENERIC_ROOT |
+                        DISSECT_IMAGE_REQUIRE_ROOT |
+                        DISSECT_IMAGE_RELAX_VAR_CHECK |
+                        DISSECT_IMAGE_VALIDATE_OS |
+                        DISSECT_IMAGE_ALLOW_USERSPACE_VERITY,
+                        &arg_root,
+                        &mounted_dir,
+                        &loop_device);
+        if (r < 0)
+                return r;
 
         r = dispatch_verb(args, NULL);
 
