@@ -1020,60 +1020,6 @@ fail:
         return r;
 }
 
-static int fd_copy_fifo(
-                int df,
-                const char *from,
-                const struct stat *st,
-                int dt,
-                const char *to,
-                uid_t override_uid,
-                gid_t override_gid,
-                CopyFlags copy_flags,
-                usec_t ts_clamp,
-                HardlinkContext *hardlink_context) {
-        int r;
-
-        assert(st);
-        assert(to);
-
-        r = try_hardlink(hardlink_context, st, dt, to);
-        if (r < 0)
-                return r;
-        if (r > 0) /* worked! */
-                return 0;
-
-        if (copy_flags & COPY_MAC_CREATE) {
-                r = mac_selinux_create_file_prepare_at(dt, to, S_IFIFO, /* label_context= */ NULL);
-                if (r < 0)
-                        return r;
-        }
-        r = RET_NERRNO(mkfifoat(dt, to, st->st_mode & 07777));
-        if (copy_flags & COPY_MAC_CREATE)
-                mac_selinux_create_file_clear();
-        if (FLAGS_SET(copy_flags, COPY_GRACEFUL_WARN) && (ERRNO_IS_NEG_PRIVILEGE(r) || ERRNO_IS_NEG_NOT_SUPPORTED(r))) {
-                log_notice_errno(r, "Failed to copy fifo%s%s%s, ignoring: %m",
-                                 isempty(from) ? "" : " '",
-                                 strempty(from),
-                                 isempty(from) ? "" : "'");
-                return 0;
-        } else if (r < 0)
-                return r;
-
-        if (fchownat(dt, to,
-                     uid_is_valid(override_uid) ? override_uid : st->st_uid,
-                     gid_is_valid(override_gid) ? override_gid : st->st_gid,
-                     AT_SYMLINK_NOFOLLOW) < 0)
-                r = -errno;
-
-        if (fchmodat(dt, to, st->st_mode & 07777, AT_SYMLINK_NOFOLLOW) < 0)
-                r = -errno;
-
-        (void) clamp_utimensat(dt, to, st, ts_clamp);
-
-        (void) memorize_hardlink(hardlink_context, st, dt, to);
-        return r;
-}
-
 static int fd_copy_node(
                 int df,
                 const char *from,
@@ -1355,9 +1301,7 @@ static int fd_copy_leaf(
                 r = fd_copy_regular(df, from, st, dt, to, override_uid, override_gid, copy_flags, ts_clamp, hardlink_context, progress_bytes, userdata);
         else if (S_ISLNK(st->st_mode))
                 r = fd_copy_symlink(df, from, st, dt, to, override_uid, override_gid, copy_flags, ts_clamp);
-        else if (S_ISFIFO(st->st_mode))
-                r = fd_copy_fifo(df, from, st, dt, to, override_uid, override_gid, copy_flags, ts_clamp, hardlink_context);
-        else if (S_ISBLK(st->st_mode) || S_ISCHR(st->st_mode) || S_ISSOCK(st->st_mode))
+        else if (S_ISBLK(st->st_mode) || S_ISCHR(st->st_mode) || S_ISFIFO(st->st_mode) || S_ISSOCK(st->st_mode))
                 r = fd_copy_node(df, from, st, dt, to, override_uid, override_gid, copy_flags, ts_clamp, hardlink_context);
         else
                 r = -EOPNOTSUPP;
