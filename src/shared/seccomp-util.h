@@ -32,6 +32,7 @@ DECLARE_STRING_TABLE_LOOKUP_TO_STRING(seccomp_arch, uint32_t);
 int seccomp_arch_from_string(const char *n, uint32_t *ret);
 
 int seccomp_init_for_arch(scmp_filter_ctx *ret, uint32_t arch, uint32_t default_action);
+int seccomp_load_for_arch(scmp_filter_ctx seccomp, uint32_t arch, const char *what);
 
 bool is_seccomp_available(void);
 
