@@ -491,7 +491,23 @@ static const struct NLAPolicy rtnl_bridge_port_policies[] = {
         [IFLA_BRPORT_MAB]                   = BUILD_POLICY(U8),
 };
 
+static const NLAPolicy rtnl_bond_member_policies[] = {
+        [IFLA_BOND_SLAVE_STATE]                      = BUILD_POLICY(U8),
+        [IFLA_BOND_SLAVE_MII_STATUS]                 = BUILD_POLICY(U8),
+        [IFLA_BOND_SLAVE_LINK_FAILURE_COUNT]         = BUILD_POLICY(U32),
+        [IFLA_BOND_SLAVE_PERM_HWADDR]                = BUILD_POLICY(ETHER_ADDR),
+        [IFLA_BOND_SLAVE_QUEUE_ID]                   = BUILD_POLICY(U16),
+        [IFLA_BOND_SLAVE_AD_AGGREGATOR_ID]           = BUILD_POLICY(U16),
+        [IFLA_BOND_SLAVE_AD_ACTOR_OPER_PORT_STATE]   = BUILD_POLICY(U8),
+        [IFLA_BOND_SLAVE_AD_PARTNER_OPER_PORT_STATE] = BUILD_POLICY(U16),
+        [IFLA_BOND_SLAVE_PRIO]                       = BUILD_POLICY(S32),
+        [IFLA_BOND_SLAVE_ACTOR_PORT_PRIO]            = BUILD_POLICY(U16),
+        [IFLA_BOND_SLAVE_AD_CHURN_ACTOR_STATE]       = BUILD_POLICY(U8),
+        [IFLA_BOND_SLAVE_AD_CHURN_PARTNER_STATE]     = BUILD_POLICY(U8),
+};
+
 static const NLAPolicySetUnionElement rtnl_link_info_slave_data_policy_set_union_elements[] = {
+        BUILD_UNION_ELEMENT_BY_STRING("bond",      rtnl_bond_member),
         BUILD_UNION_ELEMENT_BY_STRING("bridge",    rtnl_bridge_port),
 };
 

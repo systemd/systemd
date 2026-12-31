@@ -4815,6 +4815,28 @@ ServerAddress=192.168.0.1/24</programlisting>
   </refsect1>
 
   <refsect1>
+    <title>[Bond] Section Options</title>
+    <para>The [Bond] section accepts the following key:</para>
+
+    <variablelist class='network-directives'>
+      <varlistentry>
+        <term><varname>Priority=</varname></term>
+        <listitem>
+          <para>Takes an integer in the range -2147483648…2147483647. Specifies the priority of this
+          bond member. When a new active member is selected, the available member with the highest
+          priority is used, unless a member with <varname>PrimarySlave=</varname> enabled is available. The
+          <literal>Priority=</literal> option is only valid for following modes:
+          <literal>active-backup</literal>, <literal>balance-alb</literal>, and
+          <literal>balance-tlb</literal>, and requires Linux kernel 6.0 or newer. When unset, the
+          kernel's default will be used.</para>
+
+          <xi:include href="version-info.xml" xpointer="v264"/>
+        </listitem>
+      </varlistentry>
+    </variablelist>
+  </refsect1>
+
+  <refsect1>
     <title>[Bridge] Section Options</title>
     <para>The [Bridge] section accepts the following keys:</para>
 

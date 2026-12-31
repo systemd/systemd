@@ -1,0 +1,8 @@
+[Match]
+Name=dummy98
+
+[Network]
+Bond=bond199
+
+[Bond]
+Priority=-10

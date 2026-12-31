@@ -107,6 +107,10 @@ static int link_set_bond_handler(sd_netlink *rtnl, sd_netlink_message *m, Reques
         return set_link_handler_internal(rtnl, m, req, link, /* ignore= */ false, /* get_link_handler= */ NULL);
 }
 
+static int link_set_bond_member_handler(sd_netlink *rtnl, sd_netlink_message *m, Request *req, Link *link, void *userdata) {
+        return set_link_handler_internal(rtnl, m, req, link, /* ignore= */ true, /* get_link_handler= */ NULL);
+}
+
 static int link_set_bridge_handler(sd_netlink *rtnl, sd_netlink_message *m, Request *req, Link *link, void *userdata) {
         return set_link_handler_internal(rtnl, m, req, link, /* ignore= */ true, /* get_link_handler= */ NULL);
 }
@@ -242,6 +246,28 @@ static int link_configure_fill_message(
                         if (r < 0)
                                 return r;
                 }
+
+                r = sd_netlink_message_close_container(req);
+                if (r < 0)
+                        return r;
+
+                r = sd_netlink_message_close_container(req);
+                if (r < 0)
+                        return r;
+
+                break;
+        case REQUEST_TYPE_SET_LINK_BOND_MEMBER:
+                r = sd_netlink_message_open_container(req, IFLA_LINKINFO);
+                if (r < 0)
+                        return r;
+
+                r = sd_netlink_message_open_container_union(req, IFLA_INFO_SLAVE_DATA, "bond");
+                if (r < 0)
+                        return r;
+
+                r = sd_netlink_message_append_s32(req, IFLA_BOND_SLAVE_PRIO, link->network->bond_member_priority);
+                if (r < 0)
+                        return r;
 
                 r = sd_netlink_message_close_container(req);
                 if (r < 0)
@@ -463,7 +489,10 @@ static int link_configure(Link *link, Request *req) {
 
         if (req->type == REQUEST_TYPE_SET_LINK_BOND)
                 r = sd_rtnl_message_new_link(link->manager->rtnl, &m, RTM_NEWLINK, link->master_ifindex);
-        else if (IN_SET(req->type, REQUEST_TYPE_SET_LINK_CAN, REQUEST_TYPE_SET_LINK_IPOIB))
+        else if (IN_SET(req->type,
+                        REQUEST_TYPE_SET_LINK_BOND_MEMBER,
+                        REQUEST_TYPE_SET_LINK_CAN,
+                        REQUEST_TYPE_SET_LINK_IPOIB))
                 r = sd_rtnl_message_new_link(link->manager->rtnl, &m, RTM_NEWLINK, link->ifindex);
         else if (req->type == REQUEST_TYPE_DEL_LINK_BRIDGE_VLAN)
                 r = sd_rtnl_message_new_link(link->manager->rtnl, &m, RTM_DELLINK, link->ifindex);
@@ -540,6 +569,7 @@ static int link_is_ready_to_set_link(Link *link, Request *req) {
 
         switch (req->type) {
         case REQUEST_TYPE_SET_LINK_BOND:
+        case REQUEST_TYPE_SET_LINK_BOND_MEMBER:
         case REQUEST_TYPE_SET_LINK_BRIDGE:
                 if (!link->master_set)
                         return false;
@@ -783,6 +813,8 @@ int link_request_to_set_addrgen_mode(Link *link) {
 }
 
 int link_request_to_set_bond(Link *link) {
+        int r;
+
         assert(link);
         assert(link->network);
 
@@ -799,8 +831,17 @@ int link_request_to_set_bond(Link *link) {
                         return 0;
         }
 
-        return link_request_set_link(link, REQUEST_TYPE_SET_LINK_BOND,
-                                     link_set_bond_handler, /* ret= */ NULL);
+        r = link_request_set_link(link, REQUEST_TYPE_SET_LINK_BOND,
+                                  link_set_bond_handler, /* ret= */ NULL);
+        if (r < 0)
+                return r;
+
+        if (!link->network->bond_member_priority_set)
+                return 0;
+
+        return link_request_set_link(link, REQUEST_TYPE_SET_LINK_BOND_MEMBER,
+                                     link_set_bond_member_handler,
+                                     /* ret= */ NULL);
 }
 
 int link_request_to_set_bridge(Link *link) {

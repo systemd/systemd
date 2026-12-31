@@ -6910,6 +6910,46 @@ class NetworkdBondTests(unittest.TestCase, Utilities):
             print(output)
             self.assertIn(f'link/ether {mac}', output)
 
+    def test_bond_member_priority(self):
+        copy_network_unit(
+            '23-bond-member-priority-high.network',
+            '23-bond-member-priority-low.network',
+            '23-bond199.network',
+            '25-bond-active-backup-slave.netdev',
+            '11-dummy.netdev',
+            '12-dummy.netdev',
+        )
+        start_networkd()
+        self.wait_online('dummy98:enslaved', 'test1:enslaved', 'bond199:degraded')
+
+        output = check_output('ip -d link show dummy98')
+        print(output)
+        self.assertRegex(output, 'bond_slave .* prio -10 ')
+
+        output = check_output('ip -d link show test1')
+        print(output)
+        self.assertRegex(output, 'bond_slave .* prio 10 ')
+
+        output = check_output('ip -d link show bond199')
+        print(output)
+        self.assertIn('active_slave test1', output)
+
+        # 0 is the kernel's default, but must be set when explicitly requested.
+        mkdir_p(os.path.join(network_unit_dir, '23-bond-member-priority-high.network.d'))
+        with open(
+            os.path.join(network_unit_dir, '23-bond-member-priority-high.network.d/priority.conf'),
+            mode='w',
+            encoding='utf-8',
+        ) as f:
+            f.write('[Bond]\nPriority=0\n')
+
+        networkctl_reload()
+        self.wait_online('dummy98:enslaved', 'test1:enslaved', 'bond199:degraded')
+
+        output = check_output('ip -d link show test1')
+        print(output)
+        self.assertRegex(output, 'bond_slave .* prio 0 ')
+
     def test_bond_operstate(self):
         copy_network_unit(
             '25-bond.netdev',
