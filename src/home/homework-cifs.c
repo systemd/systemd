@@ -104,7 +104,7 @@ int home_setup_cifs(
                                 _exit(EXIT_FAILURE);
                         }
 
-                        execl("/bin/mount", "/bin/mount", "-n", "-t", "cifs",
+                        execl(MOUNT_PATH, MOUNT_PATH, "-n", "-t", "cifs",
                               chost_and_service, HOME_RUNTIME_WORK_DIR,
                               "-o", options, NULL);
 
