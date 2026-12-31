@@ -868,7 +868,8 @@ void dns_answer_randomize(DnsAnswer *a) {
         for (size_t i = 0; i < n; i++) {
                 size_t k;
 
-                k = random_u64_range(n);
+                /* Only pick from the items not placed yet, otherwise the result is biased */
+                k = i + random_u64_range(n - i);
                 if (k == i)
                         continue;
 
