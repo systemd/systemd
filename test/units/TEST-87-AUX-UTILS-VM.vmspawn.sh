@@ -51,7 +51,7 @@ WORKDIR="$(mktemp -d)"
 at_exit() {
     set +e
 
-    for m in "$MACHINE" "${MACHINE2:-}" "${STRESS_MACHINE:-}" "${LONG_MACHINE:-}"; do
+    for m in "$MACHINE" "${MACHINE2:-}" "${STRESS_MACHINE:-}" "${LONG_MACHINE:-}" "${SIGTERM_MACHINE:-}"; do
         [[ -n "$m" ]] || continue
         if machinectl status "$m" &>/dev/null; then
             machinectl terminate "$m" 2>/dev/null
@@ -65,6 +65,7 @@ at_exit() {
     [[ -n "${VMSPAWN_PID:-}" ]] && kill "$VMSPAWN_PID" 2>/dev/null && wait "$VMSPAWN_PID" 2>/dev/null
     [[ -n "${VMSPAWN2_PID:-}" ]] && kill "$VMSPAWN2_PID" 2>/dev/null && wait "$VMSPAWN2_PID" 2>/dev/null
     [[ -n "${LONG_PID:-}" ]] && kill "$LONG_PID" 2>/dev/null && wait "$LONG_PID" 2>/dev/null
+    [[ -n "${SIGTERM_PID:-}" ]] && kill "$SIGTERM_PID" 2>/dev/null && wait "$SIGTERM_PID" 2>/dev/null
     rm -rf "$WORKDIR"
 }
 trap at_exit EXIT
@@ -325,6 +326,53 @@ echo "machinectl connected to the control socket in the long runtime directory"
 machinectl terminate "$LONG_MACHINE"
 timeout 10 bash -c "while machinectl status '$LONG_MACHINE' &>/dev/null; do sleep .5; done"
 timeout 10 bash -c "while kill -0 '$LONG_PID' 2>/dev/null; do sleep .5; done"
+
+# --- SIGTERM while the VM doesn't answer ---
+# On SIGTERM vmspawn asks the VM to power off via ssh, and must still handle events while that hangs.
+# Without vsock it can't use ssh, and kills the VM right away.
+if (: <>/dev/vhost-vsock) 2>/dev/null; then
+    SIGTERM_MACHINE="test-vmspawn-sigterm-$$"
+
+    # A fake ssh that never connects.
+    cat >"$WORKDIR/fake-ssh" <<'EOF'
+#!/bin/sh
+echo $$ >"$0.pid"
+exec sleep infinity
+EOF
+    chmod +x "$WORKDIR/fake-ssh"
+
+    SYSTEMD_SSH="$WORKDIR/fake-ssh" systemd-vmspawn \
+        --machine="$SIGTERM_MACHINE" \
+        --ram=256M \
+        --directory="$WORKDIR/root" \
+        --linux="$KERNEL" \
+        --tpm=no \
+        --vsock=yes \
+        --console=headless \
+        &>"$WORKDIR/vmspawn-sigterm.log" &
+    SIGTERM_PID=$!
+
+    wait_for_machine "$SIGTERM_MACHINE" "$SIGTERM_PID" "$WORKDIR/vmspawn-sigterm.log"
+    SIGTERM_ADDR=$(machine_control_address "$SIGTERM_MACHINE")
+
+    # vmspawn registers the machine before it handles SIGTERM, so wait for a first reply.
+    varlinkctl call "$SIGTERM_ADDR" io.systemd.MachineInstance.Describe '{}'
+
+    kill -TERM "$SIGTERM_PID"
+    timeout 10 bash -c "until [[ -s '$WORKDIR/fake-ssh.pid' ]]; do sleep .1; done"
+    timeout 30 varlinkctl call "$SIGTERM_ADDR" io.systemd.MachineInstance.Describe '{}' | jq -e '.running == true'
+    echo "vmspawn still answers while ssh hangs"
+
+    kill -TERM "$SIGTERM_PID"
+    timeout 10 bash -c "until grep 'ignoring SIGTERM' '$WORKDIR/vmspawn-sigterm.log' >/dev/null; do sleep .1; done"
+    echo "vmspawn ignored the second SIGTERM"
+
+    kill "$(cat "$WORKDIR/fake-ssh.pid")"
+    timeout 10 bash -c "while kill -0 '$SIGTERM_PID' 2>/dev/null; do sleep .5; done"
+    echo "vmspawn killed the VM after ssh failed"
+else
+    echo "/dev/vhost-vsock not usable, skipping SIGTERM test"
+fi
 
 # --- QEMU startup failure ---
 # With a console PTY, vmspawn must still show QEMU's own error when QEMU refuses to start.
