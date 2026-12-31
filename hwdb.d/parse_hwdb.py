@@ -216,6 +216,7 @@ def property_grammar():
         ('ID_DEBUG_APPLIANCE', name_literal),
         ('ID_PERSIST', zero_one),
         ('ID_PDA', zero_one),
+        ('ID_REMOTE_CONTROL', zero_one),
         ('ID_INPUT', id_input_setting),
         ('ID_INPUT_ACCELEROMETER', id_input_setting),
         ('ID_INPUT_JOYSTICK', id_input_setting),
