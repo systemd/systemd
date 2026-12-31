@@ -519,7 +519,8 @@ bool manager_get_idle_hint(Manager *m, dual_timestamp *ret_timestamp) {
                 ih = session_get_idle_hint(s, &k);
                 if (!ih) {
                         if (!idle_hint) {
-                                if (k.monotonic < ts.monotonic)
+                                if (!dual_timestamp_is_set(&ts) ||
+                                    (dual_timestamp_is_set(&k) && k.monotonic < ts.monotonic))
                                         ts = k;
                         } else {
                                 idle_hint = false;
@@ -531,6 +532,10 @@ bool manager_get_idle_hint(Manager *m, dual_timestamp *ret_timestamp) {
                                 ts = k;
                 }
         }
+
+        /* If none of the sessions that are not idle has a timestamp, stick to the baseline */
+        if (!dual_timestamp_is_set(&ts))
+                ts = m->init_ts;
 
         if (ret_timestamp)
                 *ret_timestamp = ts;
