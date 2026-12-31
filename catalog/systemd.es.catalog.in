@@ -1090,7 +1090,7 @@ Se ha producido un error al abrir el dispositivo watchdog de hardware
 que no corresponde al sistema local) o problemas del controlador o del
 hardware.
 
-Si el uso del watchdog está configurado, pero no se puede abrir el hardware
+Si el uso del watchdog está configurado, pero no se puede abrir el dispositivo
 watchdog, el sistema no estará protegido por este mecanismo.
 
 # Subject: Unit ordering cycle found
