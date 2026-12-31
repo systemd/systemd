@@ -1550,54 +1550,6 @@ int tpm2_index_from_handle(Tpm2Context *c, const Tpm2Handle *handle, TPM2_HANDLE
         return 0;
 }
 
-int tpm2_marshal_saved_handle_context(TPMS_CONTEXT *context, void **ret, size_t *ret_size) {
-        size_t max_size = SIZEOF(*context), blob_size = 0;
-        _cleanup_free_ void *blob = NULL;
-        TSS2_RC rc;
-
-        assert(context);
-        assert(ret);
-        assert(ret_size);
-
-        blob = malloc0(max_size);
-        if (!blob)
-                return log_oom_debug();
-
-        rc = sym_Tss2_MU_TPMS_CONTEXT_Marshal(context, blob, max_size, &blob_size);
-        if (rc != TSS2_RC_SUCCESS)
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Failed to marshal saved context structure: %s", sym_Tss2_RC_Decode(rc));
-
-        *ret = TAKE_PTR(blob);
-        *ret_size = blob_size;
-        return 0;
-}
-
-int tpm2_unmarshal_saved_handle_context(const void *data, size_t size, TPMS_CONTEXT *ret) {
-        size_t offset = 0;
-        TPMS_CONTEXT context = {};
-        TSS2_RC rc;
-        int r;
-
-        assert(data);
-        assert(ret);
-
-        r = dlopen_tpm2(LOG_DEBUG);
-        if (r < 0)
-                return r;
-
-        rc = sym_Tss2_MU_TPMS_CONTEXT_Unmarshal(data, size, &offset, &context);
-        if (rc != TSS2_RC_SUCCESS)
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Failed to unmarshal saved context structure: %s", sym_Tss2_RC_Decode(rc));
-        if (offset != size)
-                return log_error_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Garbage at end of saved context structure data.");
-
-        *ret = context;
-        return 0;
-}
-
 int tpm2_load_saved_handle_context(Tpm2Context *c, const TPMS_CONTEXT *context, TPM2B_NAME **ret_name, Tpm2Handle **ret_handle) {
         TSS2_RC rc;
         int r;
@@ -4211,134 +4163,60 @@ static int tpm2_load_external(
         return 0;
 }
 
-int tpm2_marshal_private(const TPM2B_PRIVATE *private, void **ret, size_t *ret_size) {
-        size_t max_size = SIZEOF(*private), blob_size = 0;
-        _cleanup_free_ void *blob = NULL;
-        TSS2_RC rc;
+/* Defines a pair of functions that serialize a TPM2 structure into a newly allocated buffer, and back */
+#define DEFINE_TPM2_MARSHAL(marshal_func, unmarshal_func, type, description)            \
+        int marshal_func(const type *data, void **ret, size_t *ret_size) {              \
+                size_t max_size = SIZEOF(*data), blob_size = 0;                         \
+                _cleanup_free_ void *blob = NULL;                                       \
+                TSS2_RC rc;                                                             \
+                                                                                        \
+                assert(data);                                                           \
+                assert(ret);                                                            \
+                assert(ret_size);                                                       \
+                                                                                        \
+                blob = malloc0(max_size);                                               \
+                if (!blob)                                                              \
+                        return log_oom_debug();                                         \
+                                                                                        \
+                rc = sym_Tss2_MU_##type##_Marshal(data, blob, max_size, &blob_size);    \
+                if (rc != TSS2_RC_SUCCESS)                                              \
+                        return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),        \
+                                               "Failed to marshal " description ": %s", sym_Tss2_RC_Decode(rc)); \
+                                                                                        \
+                *ret = TAKE_PTR(blob);                                                  \
+                *ret_size = blob_size;                                                  \
+                return 0;                                                               \
+        }                                                                               \
+                                                                                        \
+        int unmarshal_func(const void *data, size_t size, type *ret) {                  \
+                type unmarshalled = {};                                                 \
+                size_t offset = 0;                                                      \
+                TSS2_RC rc;                                                             \
+                int r;                                                                  \
+                                                                                        \
+                assert(data || size == 0);                                              \
+                assert(ret);                                                            \
+                                                                                        \
+                r = dlopen_tpm2(LOG_DEBUG);                                             \
+                if (r < 0)                                                              \
+                        return r;                                                       \
+                                                                                        \
+                rc = sym_Tss2_MU_##type##_Unmarshal(data, size, &offset, &unmarshalled); \
+                if (rc != TSS2_RC_SUCCESS)                                              \
+                        return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),        \
+                                               "Failed to unmarshal " description ": %s", sym_Tss2_RC_Decode(rc)); \
+                if (offset != size)                                                     \
+                        return log_error_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),        \
+                                               "Garbage at end of marshalled " description "."); \
+                                                                                        \
+                *ret = unmarshalled;                                                    \
+                return 0;                                                               \
+        }
 
-        assert(private);
-        assert(ret);
-        assert(ret_size);
-
-        blob = malloc0(max_size);
-        if (!blob)
-                return log_oom_debug();
-
-        rc = sym_Tss2_MU_TPM2B_PRIVATE_Marshal(private, blob, max_size, &blob_size);
-        if (rc != TSS2_RC_SUCCESS)
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Failed to marshal private key: %s", sym_Tss2_RC_Decode(rc));
-
-        *ret = TAKE_PTR(blob);
-        *ret_size = blob_size;
-        return 0;
-}
-
-int tpm2_unmarshal_private(const void *data, size_t size, TPM2B_PRIVATE *ret_private) {
-        TPM2B_PRIVATE private = {};
-        size_t offset = 0;
-        TSS2_RC rc;
-
-        assert(data || size == 0);
-        assert(ret_private);
-
-        rc = sym_Tss2_MU_TPM2B_PRIVATE_Unmarshal(data, size, &offset, &private);
-        if (rc != TSS2_RC_SUCCESS)
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Failed to unmarshal private key: %s", sym_Tss2_RC_Decode(rc));
-        if (offset != size)
-                return log_error_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Garbage at end of private key marshal data.");
-
-        *ret_private = private;
-        return 0;
-}
-
-int tpm2_marshal_public(const TPM2B_PUBLIC *public, void **ret, size_t *ret_size) {
-        size_t max_size = SIZEOF(*public), blob_size = 0;
-        _cleanup_free_ void *blob = NULL;
-        TSS2_RC rc;
-
-        assert(public);
-        assert(ret);
-        assert(ret_size);
-
-        blob = malloc0(max_size);
-        if (!blob)
-                return log_oom_debug();
-
-        rc = sym_Tss2_MU_TPM2B_PUBLIC_Marshal(public, blob, max_size, &blob_size);
-        if (rc != TSS2_RC_SUCCESS)
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Failed to marshal public key: %s", sym_Tss2_RC_Decode(rc));
-
-        *ret = TAKE_PTR(blob);
-        *ret_size = blob_size;
-        return 0;
-}
-
-int tpm2_unmarshal_public(const void *data, size_t size, TPM2B_PUBLIC *ret_public) {
-        TPM2B_PUBLIC public = {};
-        size_t offset = 0;
-        TSS2_RC rc;
-
-        assert(data || size == 0);
-        assert(ret_public);
-
-        rc = sym_Tss2_MU_TPM2B_PUBLIC_Unmarshal(data, size, &offset, &public);
-        if (rc != TSS2_RC_SUCCESS)
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Failed to unmarshal public key: %s", sym_Tss2_RC_Decode(rc));
-        if (offset != size)
-                return log_error_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Garbage at end of public key marshal data.");
-
-        *ret_public = public;
-        return 0;
-}
-
-int tpm2_marshal_nv_public(const TPM2B_NV_PUBLIC *nv_public, void **ret, size_t *ret_size) {
-        size_t max_size = SIZEOF(*nv_public), blob_size = 0;
-        _cleanup_free_ void *blob = NULL;
-        TSS2_RC rc;
-
-        assert(nv_public);
-        assert(ret);
-        assert(ret_size);
-
-        blob = malloc0(max_size);
-        if (!blob)
-                return log_oom_debug();
-
-        rc = sym_Tss2_MU_TPM2B_NV_PUBLIC_Marshal(nv_public, blob, max_size, &blob_size);
-        if (rc != TSS2_RC_SUCCESS)
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Failed to marshal NV public structure: %s", sym_Tss2_RC_Decode(rc));
-
-        *ret = TAKE_PTR(blob);
-        *ret_size = blob_size;
-        return 0;
-}
-
-int tpm2_unmarshal_nv_public(const void *data, size_t size, TPM2B_NV_PUBLIC *ret_nv_public) {
-        TPM2B_NV_PUBLIC nv_public = {};
-        size_t offset = 0;
-        TSS2_RC rc;
-
-        assert(data || size == 0);
-        assert(ret_nv_public);
-
-        rc = sym_Tss2_MU_TPM2B_NV_PUBLIC_Unmarshal(data, size, &offset, &nv_public);
-        if (rc != TSS2_RC_SUCCESS)
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Failed to unmarshal NV public structure: %s", sym_Tss2_RC_Decode(rc));
-        if (offset != size)
-                return log_error_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Garbage at end of NV public structure marshal data.");
-
-        *ret_nv_public = nv_public;
-        return 0;
-}
+DEFINE_TPM2_MARSHAL(tpm2_marshal_saved_handle_context, tpm2_unmarshal_saved_handle_context, TPMS_CONTEXT, "saved context structure");
+DEFINE_TPM2_MARSHAL(tpm2_marshal_private, tpm2_unmarshal_private, TPM2B_PRIVATE, "private key");
+DEFINE_TPM2_MARSHAL(tpm2_marshal_public, tpm2_unmarshal_public, TPM2B_PUBLIC, "public key");
+DEFINE_TPM2_MARSHAL(tpm2_marshal_nv_public, tpm2_unmarshal_nv_public, TPM2B_NV_PUBLIC, "NV public structure");
 
 static int tpm2_import(
                 Tpm2Context *c,
