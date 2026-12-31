@@ -1175,16 +1175,64 @@ int lookup_pwent_in_files(
 
 #if !BUILD_STATIC
 
-static size_t getpw_buffer_size(void) {
-        long bufsize = sysconf(_SC_GETPW_R_SIZE_MAX);
-        return bufsize <= 0 ? 4096U : (size_t) bufsize;
-}
-
 static bool errno_is_user_doesnt_exist(int error) {
         /* See getpwnam(3) and getgrnam(3): those codes and others can be returned if the user or group are
          * not found. */
         return IN_SET(abs(error), ENOENT, ESRCH, EBADF, EPERM);
 }
+
+/* Defines wrappers around getpwnam_r() and friends that allocate the necessary buffer on the heap, with the
+ * returned structure at the beginning. The caller must free() it. */
+#define DEFINE_NSS_LOOKUP_ALLOC(getter, key_type, entry_type, size_max_name)            \
+        static int getter##_alloc(key_type key, entry_type **ret) {                     \
+                long size_max = sysconf(size_max_name);                                 \
+                size_t bufsize = size_max <= 0 ? 4096U : (size_t) size_max;             \
+                int r;                                                                  \
+                                                                                        \
+                for (;;) {                                                              \
+                        _cleanup_free_ void *buf = NULL;                                \
+                                                                                        \
+                        /* Silence static analyzers */                                  \
+                        assert(bufsize <= SIZE_MAX - ALIGN(sizeof(entry_type)));        \
+                        buf = malloc0(ALIGN(sizeof(entry_type)) + bufsize);             \
+                        if (!buf)                                                       \
+                                return -ENOMEM;                                         \
+                                                                                        \
+                        entry_type *entry = NULL;                                       \
+                        r = getter(key,                                                 \
+                                   buf,                                                 \
+                                   (char*) buf + ALIGN(sizeof(entry_type)),             \
+                                   bufsize,                                             \
+                                   &entry);                                             \
+                        if (r == 0) {                                                   \
+                                if (!entry)                                             \
+                                        return -ESRCH;                                  \
+                                                                                        \
+                                if (ret)                                                \
+                                        *ret = TAKE_PTR(buf);                           \
+                                return 0;                                               \
+                        }                                                               \
+                                                                                        \
+                        assert(r > 0);                                                  \
+                                                                                        \
+                        /* These calls may fail with ENOENT if /etc/passwd or           \
+                         * /etc/group are missing. For us that is equivalent to the     \
+                         * entry not being defined. */                                  \
+                        if (errno_is_user_doesnt_exist(r))                              \
+                                return -ESRCH;                                          \
+                        if (r != ERANGE)                                                \
+                                return -r;                                              \
+                                                                                        \
+                        if (bufsize > SIZE_MAX/2 - ALIGN(sizeof(entry_type)))           \
+                                return -ENOMEM;                                         \
+                        bufsize *= 2;                                                   \
+                }                                                                       \
+        }
+
+DEFINE_NSS_LOOKUP_ALLOC(getpwnam_r, const char*, struct passwd, _SC_GETPW_R_SIZE_MAX);
+DEFINE_NSS_LOOKUP_ALLOC(getpwuid_r, uid_t, struct passwd, _SC_GETPW_R_SIZE_MAX);
+DEFINE_NSS_LOOKUP_ALLOC(getgrnam_r, const char*, struct group, _SC_GETGR_R_SIZE_MAX);
+DEFINE_NSS_LOOKUP_ALLOC(getgrgid_r, gid_t, struct group, _SC_GETGR_R_SIZE_MAX);
 
 #endif
 
@@ -1200,46 +1248,7 @@ int getpwnam_malloc(const char *name, struct passwd **ret) {
 #if BUILD_STATIC
         return lookup_pwent_in_files(PASSWD_FILES, name, UID_INVALID, ret);
 #else
-        size_t bufsize = getpw_buffer_size();
-        int r;
-
-        /* A wrapper around getpwnam_r() that allocates the necessary buffer on the heap. The caller must
-         * free() the returned structure! */
-
-        for (;;) {
-                _cleanup_free_ void *buf = NULL;
-
-                /* Silence static analyzers */
-                assert(bufsize <= SIZE_MAX - ALIGN(sizeof(struct passwd)));
-                buf = malloc0(ALIGN(sizeof(struct passwd)) + bufsize);
-                if (!buf)
-                        return -ENOMEM;
-
-                struct passwd *pw = NULL;
-                r = getpwnam_r(name, buf, (char*) buf + ALIGN(sizeof(struct passwd)), bufsize, &pw);
-                if (r == 0) {
-                        if (pw) {
-                                if (ret)
-                                        *ret = TAKE_PTR(buf);
-                                return 0;
-                        }
-
-                        return -ESRCH;
-                }
-
-                assert(r > 0);
-
-                /* getpwnam() may fail with ENOENT if /etc/passwd is missing.  For us that is equivalent to
-                 * the name not being defined. */
-                if (errno_is_user_doesnt_exist(r))
-                        return -ESRCH;
-                if (r != ERANGE)
-                        return -r;
-
-                if (bufsize > SIZE_MAX/2 - ALIGN(sizeof(struct passwd)))
-                        return -ENOMEM;
-                bufsize *= 2;
-        }
+        return getpwnam_r_alloc(name, ret);
 #endif
 }
 
@@ -1250,41 +1259,7 @@ int getpwuid_malloc(uid_t uid, struct passwd **ret) {
 #if BUILD_STATIC
         return lookup_pwent_in_files(PASSWD_FILES, /* name= */ NULL, uid, ret);
 #else
-        size_t bufsize = getpw_buffer_size();
-        int r;
-
-        for (;;) {
-                _cleanup_free_ void *buf = NULL;
-
-                /* Silence static analyzers */
-                assert(bufsize <= SIZE_MAX - ALIGN(sizeof(struct passwd)));
-                buf = malloc0(ALIGN(sizeof(struct passwd)) + bufsize);
-                if (!buf)
-                        return -ENOMEM;
-
-                struct passwd *pw = NULL;
-                r = getpwuid_r(uid, buf, (char*) buf + ALIGN(sizeof(struct passwd)), bufsize, &pw);
-                if (r == 0) {
-                        if (pw) {
-                                if (ret)
-                                        *ret = TAKE_PTR(buf);
-                                return 0;
-                        }
-
-                        return -ESRCH;
-                }
-
-                assert(r > 0);
-
-                if (errno_is_user_doesnt_exist(r))
-                        return -ESRCH;
-                if (r != ERANGE)
-                        return -r;
-
-                if (bufsize > SIZE_MAX/2 - ALIGN(sizeof(struct passwd)))
-                        return -ENOMEM;
-                bufsize *= 2;
-        }
+        return getpwuid_r_alloc(uid, ret);
 #endif
 }
 
@@ -1490,15 +1465,6 @@ int initgroups_wrapper(const char *user, gid_t gid) {
 #endif
 }
 
-#if !BUILD_STATIC
-
-static size_t getgr_buffer_size(void) {
-        long bufsize = sysconf(_SC_GETGR_R_SIZE_MAX);
-        return bufsize <= 0 ? 4096U : (size_t) bufsize;
-}
-
-#endif
-
 int getgrnam_malloc(const char *name, struct group **ret) {
         if (isempty(name))
                 return -EINVAL;
@@ -1506,41 +1472,7 @@ int getgrnam_malloc(const char *name, struct group **ret) {
 #if BUILD_STATIC
         return lookup_grent_in_files(GROUP_FILES, name, GID_INVALID, ret);
 #else
-        size_t bufsize = getgr_buffer_size();
-        int r;
-
-        for (;;) {
-                _cleanup_free_ void *buf = NULL;
-
-                /* Silence static analyzers */
-                assert(bufsize <= SIZE_MAX - ALIGN(sizeof(struct group)));
-                buf = malloc0(ALIGN(sizeof(struct group)) + bufsize);
-                if (!buf)
-                        return -ENOMEM;
-
-                struct group *gr = NULL;
-                r = getgrnam_r(name, buf, (char*) buf + ALIGN(sizeof(struct group)), bufsize, &gr);
-                if (r == 0) {
-                        if (gr) {
-                                if (ret)
-                                        *ret = TAKE_PTR(buf);
-                                return 0;
-                        }
-
-                        return -ESRCH;
-                }
-
-                assert(r > 0);
-
-                if (errno_is_user_doesnt_exist(r))
-                        return -ESRCH;
-                if (r != ERANGE)
-                        return -r;
-
-                if (bufsize > SIZE_MAX/2 - ALIGN(sizeof(struct group)))
-                        return -ENOMEM;
-                bufsize *= 2;
-        }
+        return getgrnam_r_alloc(name, ret);
 #endif
 }
 
@@ -1551,40 +1483,6 @@ int getgrgid_malloc(gid_t gid, struct group **ret) {
 #if BUILD_STATIC
         return lookup_grent_in_files(GROUP_FILES, /* name= */ NULL, gid, ret);
 #else
-        size_t bufsize = getgr_buffer_size();
-        int r;
-
-        for (;;) {
-                _cleanup_free_ void *buf = NULL;
-
-                /* Silence static analyzers */
-                assert(bufsize <= SIZE_MAX - ALIGN(sizeof(struct group)));
-                buf = malloc0(ALIGN(sizeof(struct group)) + bufsize);
-                if (!buf)
-                        return -ENOMEM;
-
-                struct group *gr = NULL;
-                r = getgrgid_r(gid, buf, (char*) buf + ALIGN(sizeof(struct group)), bufsize, &gr);
-                if (r == 0) {
-                        if (gr) {
-                                if (ret)
-                                        *ret = TAKE_PTR(buf);
-                                return 0;
-                        }
-
-                        return -ESRCH;
-                }
-
-                assert(r > 0);
-
-                if (errno_is_user_doesnt_exist(r))
-                        return -ESRCH;
-                if (r != ERANGE)
-                        return -r;
-
-                if (bufsize > SIZE_MAX/2 - ALIGN(sizeof(struct group)))
-                        return -ENOMEM;
-                bufsize *= 2;
-        }
+        return getgrgid_r_alloc(gid, ret);
 #endif
 }
