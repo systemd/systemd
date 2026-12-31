@@ -36,6 +36,7 @@
 #include "prioq.h"
 #include "replace-var.h"
 #include "set.h"
+#include "siphash24.h"
 #include "sort-util.h"
 #include "stat-util.h"
 #include "stdio-util.h"
@@ -2635,6 +2636,8 @@ _public_ void sd_journal_close(sd_journal *j) {
         free(j->prefix);
         free(j->namespace);
         free(j->unique_field);
+        set_free(j->unique_keys);
+        free(j->unique_bloom);
         free(j->fields_buffer);
         free(j);
 }
@@ -3604,31 +3607,90 @@ static int unique_next_in_file(sd_journal *j, size_t k, const void **ret_data, s
         return 1;
 }
 
-_public_ int sd_journal_enumerate_unique(
-                sd_journal *j,
-                const void **ret_data,
-                size_t *ret_size) {
+/* Exact binary keys, falling back to the original lookup when full. */
+#define UNIQUE_SET_MAX (4U * 1024U)
 
-        size_t k;
+/* Keep a bounded negative cache. A hit is never sufficient to suppress a value:
+ * possible duplicates still go through the exact cross-file lookup. */
+#define UNIQUE_BLOOM_BYTES (2048U * 1024U)
 
-        assert_return(j, -EINVAL);
-        assert_return(!journal_origin_changed(j), -ECHILD);
-        assert_return(j->unique_field, -EINVAL);
-        assert_return(ret_data, -EINVAL);
-        assert_return(ret_size, -EINVAL);
+static bool unique_maybe_seen(sd_journal *j, const void *data, size_t size) {
+        bool hit = true;
 
-        k = strlen(j->unique_field);
+        if (!j->unique_bloom)
+                return true;
 
-        if (!j->unique_file) {
-                if (j->unique_file_lost)
-                        return 0;
+        /* Double hashing with an odd stride over a power-of-two number of bits.
+         * Use the same key across files, independently of their on-disk hash keys. */
+        uint64_t h = siphash24(data, size, (const uint8_t[16]) {});
+        uint32_t bit = (uint32_t) h, step = (uint32_t) (h >> 32) | 1U;
+        for (unsigned i = 0; i < 4; i++, bit += step) {
+                uint8_t *b = j->unique_bloom + ((bit / 8) % UNIQUE_BLOOM_BYTES);
+                uint8_t mask = 1U << (bit % 8);
 
-                j->unique_file = ordered_hashmap_first(j->files);
-                if (!j->unique_file)
-                        return 0;
-
-                j->unique_offset = 0;
+                if (!(*b & mask))
+                        hit = false;
+                *b |= mask;
         }
+
+        return hit;
+}
+
+typedef struct UniqueKey {
+        const void *data;
+        size_t size;
+} UniqueKey;
+
+static void unique_hash(const UniqueKey *key, struct siphash *state) {
+        siphash24_compress(key->data, key->size, state);
+}
+
+static int unique_compare(const UniqueKey *a, const UniqueKey *b) {
+        return CMP(a->size, b->size) ?: memcmp(a->data, b->data, a->size);
+}
+
+DEFINE_PRIVATE_HASH_OPS_WITH_KEY_DESTRUCTOR(unique_ops, UniqueKey, unique_hash, unique_compare, free);
+
+static int unique_record(sd_journal *j, const void *data, size_t size) {
+        UniqueKey probe = { data, size };
+
+        if (!j->unique_keys)
+                return unique_maybe_seen(j, data, size) ? -1 : 1;
+        if (set_contains(j->unique_keys, &probe))
+                return 0;
+        if (set_size(j->unique_keys) >= UNIQUE_SET_MAX || size > 64) {
+                j->unique_bloom = new0(uint8_t, UNIQUE_BLOOM_BYTES);
+                if (j->unique_bloom) {
+                        UniqueKey *entry;
+                        SET_FOREACH(entry, j->unique_keys)
+                                (void) unique_maybe_seen(j, entry->data, entry->size);
+                }
+                j->unique_keys = set_free(j->unique_keys);
+                return unique_maybe_seen(j, data, size) ? -1 : 1;
+        }
+
+        _cleanup_free_ UniqueKey *key = malloc(sizeof(UniqueKey) + size);
+        if (!key) {
+                j->unique_keys = set_free(j->unique_keys);
+                return -1;
+        }
+        memcpy(key + 1, data, size);
+        *key = (UniqueKey) { key + 1, size };
+        int r = set_put(j->unique_keys, key);
+        if (r > 0)
+                TAKE_PTR(key);
+        else if (r < 0)
+                j->unique_keys = set_free(j->unique_keys);
+        return r;
+}
+
+static void unique_clear_cache(sd_journal *j) {
+        j->unique_keys = set_free(j->unique_keys);
+        j->unique_bloom = mfree(j->unique_bloom);
+}
+
+static int enumerate_unique_next(sd_journal *j, const void **ret_data, size_t *ret_size) {
+        size_t k = strlen(j->unique_field);
 
         for (;;) {
                 const void *odata;
@@ -3648,18 +3710,59 @@ _public_ int sd_journal_enumerate_unique(
                         continue;
                 }
 
-                /* OK, now let's see if we already returned this data object by checking if it exists in the
-                 * earlier traversed files. */
-                r = journal_seen_before(j, j->unique_file, odata, ol, journal_file_find_data_object);
-                if (r < 0)
-                        return r;
-                if (r > 0)
+                /* Truncated data cannot reliably identify the full on-disk object. */
+                if (j->data_threshold > 0 && ol >= j->data_threshold)
+                        unique_clear_cache(j);
+
+                r = unique_record(j, odata, ol);
+                if (r == 0)
                         continue;
+                if (r < 0) {
+                        r = journal_seen_before(j, j->unique_file, odata, ol, journal_file_find_data_object);
+                        if (r < 0)
+                                return r;
+                        if (r > 0)
+                                continue;
+                }
 
                 *ret_data = odata;
                 *ret_size = ol;
                 return 1;
         }
+}
+
+_public_ int sd_journal_enumerate_unique(
+                sd_journal *j,
+                const void **ret_data,
+                size_t *ret_size) {
+
+        int r;
+
+        assert_return(j, -EINVAL);
+        assert_return(!journal_origin_changed(j), -ECHILD);
+        assert_return(j->unique_field, -EINVAL);
+        assert_return(ret_data, -EINVAL);
+        assert_return(ret_size, -EINVAL);
+
+        if (!j->unique_file) {
+                if (j->unique_file_lost)
+                        return 0;
+
+                j->unique_file = ordered_hashmap_first(j->files);
+                if (!j->unique_file)
+                        return 0;
+
+                j->unique_offset = 0;
+                /* With at most one earlier file, a direct lookup is cheaper than setting up a filter. */
+                if (ordered_hashmap_size(j->files) > 2)
+                        j->unique_keys = set_new(&unique_ops);
+        }
+
+        r = enumerate_unique_next(j, ret_data, ret_size);
+        /* Never rely on a partial filter after an error, even if the caller continues. */
+        if (r <= 0)
+                unique_clear_cache(j);
+        return r;
 }
 
 _public_ int sd_journal_enumerate_available_unique(sd_journal *j, const void **ret_data, size_t *ret_size) {
@@ -3680,6 +3783,7 @@ _public_ void sd_journal_restart_unique(sd_journal *j) {
         if (!j || journal_origin_changed(j))
                 return;
 
+        unique_clear_cache(j);
         j->unique_file = NULL;
         j->unique_offset = 0;
         j->unique_file_lost = false;
