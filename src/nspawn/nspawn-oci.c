@@ -701,7 +701,7 @@ static int oci_uid_gid_mappings(const char *name, sd_json_variant *v, sd_json_di
                 return json_log(v, flags, SYNTHETIC_ERRNO(EOPNOTSUPP),
                                 "UID/GID mappings with a non-zero container base are not supported.");
 
-        if (data.range < 0x10000)
+        if (data.range < USERNS_RANGE_SIZE)
                 json_log(v, flags|SD_JSON_WARNING, 0,
                          "UID/GID mapping with less than 65536 UID/GIDS set up, you are looking for trouble.");
 

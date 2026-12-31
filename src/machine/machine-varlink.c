@@ -787,14 +787,14 @@ int vl_method_map_to(sd_varlink *link, sd_json_variant *parameters, sd_varlink_m
         if (p.uid != UID_INVALID) {
                 if (!uid_is_valid(p.uid))
                         return sd_varlink_error_invalid_parameter_name(link, "uid");
-                if (p.uid < 0x10000)
+                if (p.uid < USERNS_RANGE_SIZE)
                         return sd_varlink_error(link, VARLINK_ERROR_MACHINE_USER_IN_HOST_RANGE, /* parameters= */ NULL);
         }
 
         if (p.gid != GID_INVALID) {
                 if (!gid_is_valid(p.gid))
                         return sd_varlink_error_invalid_parameter_name(link, "gid");
-                if (p.gid < 0x10000)
+                if (p.gid < USERNS_RANGE_SIZE)
                         return sd_varlink_error(link, VARLINK_ERROR_MACHINE_GROUP_IN_HOST_RANGE, /* parameters= */ NULL);
         }
 
