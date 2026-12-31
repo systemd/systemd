@@ -10,6 +10,7 @@
 #include "memory-util.h"
 #include "netlink-internal.h"
 #include "netlink-util.h"
+#include "ordered-set.h"
 #include "parse-util.h"
 #include "process-util.h"
 #include "socket-util.h"
@@ -675,6 +676,42 @@ int netlink_open_family(sd_netlink **ret, int family) {
         if (r < 0)
                 return r;
         TAKE_FD(fd);
+
+        return 0;
+}
+
+int netlink_drain(sd_netlink *nl) {
+        size_t n_dropped = 0;
+        bool overrun = false;
+
+        assert(nl);
+        assert(!netlink_pid_changed(nl));
+        assert(nl->fd >= 0);
+        assert(hashmap_isempty(nl->reply_callbacks));
+        assert(ordered_set_isempty(nl->rqueue));
+        assert(hashmap_isempty(nl->rqueue_partial_by_serial));
+
+        for (;;) {
+                ssize_t n = recv(nl->fd, NULL, 0, MSG_DONTWAIT|MSG_TRUNC);
+                if (n >= 0) {
+                        n_dropped++;
+                        continue;
+                }
+                if (errno == EINTR)
+                        continue;
+                if (errno == ENOBUFS) {
+                        overrun = true;
+                        continue;
+                }
+                if (errno == EAGAIN)
+                        break;
+
+                return -errno;
+        }
+
+        if (n_dropped > 0 || overrun)
+                log_debug("sd-netlink: dropped %zu stale datagrams from socket%s.",
+                          n_dropped, overrun ? " (after buffer overrun)" : "");
 
         return 0;
 }
