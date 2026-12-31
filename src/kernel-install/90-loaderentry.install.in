@@ -56,10 +56,10 @@ case "$COMMAND" in
             exit 0
         fi
         [ "$KERNEL_INSTALL_VERBOSE" -gt 0 ] && \
-            echo "Removing ${LOADER_ENTRY%.conf}*.conf"
+            echo "Removing $LOADER_ENTRY and ${LOADER_ENTRY%.conf}+[0-9]*.conf"
         exec rm -f \
             "$LOADER_ENTRY" \
-            "${LOADER_ENTRY%.conf}"*".conf"
+            "${LOADER_ENTRY%.conf}+"[0-9]*.conf
         ;;
     add)
         ;;
@@ -152,8 +152,8 @@ if [ -f "$TRIES_FILE" ]; then
             echo "Removing previous loader entry '$LOADER_ENTRY' without boot counting." >&2
         rm -f "$LOADER_ENTRY"
     fi
-    for loaderentry in "${LOADER_ENTRY%.conf}+"*.conf; do
-        [ "$loaderentry" = "${LOADER_ENTRY%.conf}+*.conf" ] && break
+    for loaderentry in "${LOADER_ENTRY%.conf}+"[0-9]*.conf; do
+        [ "$loaderentry" = "${LOADER_ENTRY%.conf}+[0-9]*.conf" ] && break
         [ "$KERNEL_INSTALL_VERBOSE" -gt 0 ] && \
             echo "Removing previous loader entry '$loaderentry' that has not yet booted successfully." >&2
         rm -f "$loaderentry"
