@@ -846,32 +846,43 @@ int user_record_make_hashed_password(UserRecord *h, char **secret, bool extend) 
         return 0;
 }
 
-int user_record_set_password(UserRecord *h, char **password, bool prepend) {
+static int user_record_set_secret_strv(
+                UserRecord *h,
+                const char *field,
+                char ***p,
+                char * const *l,
+                bool prepend) {
+
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *w = NULL;
         _cleanup_strv_free_erase_ char **e = NULL;
         int r;
 
         assert(h);
+        assert(field);
+        assert(p);
+
+        /* Updates a string list in the "secret" section, both in the JSON object and in the parsed field
+         * 'p' */
 
         if (prepend) {
-                e = strv_copy(password);
+                e = strv_copy(l);
                 if (!e)
                         return -ENOMEM;
 
-                r = strv_extend_strv(&e, h->password, /* filter_duplicates= */ true);
+                r = strv_extend_strv(&e, *p, /* filter_duplicates= */ true);
                 if (r < 0)
                         return r;
 
                 strv_uniq(e);
 
-                if (strv_equal(h->password, e))
+                if (strv_equal(*p, e))
                         return 0;
 
         } else {
-                if (strv_equal(h->password, password))
+                if (strv_equal(*p, l))
                         return 0;
 
-                e = strv_copy(password);
+                e = strv_copy(l);
                 if (!e)
                         return -ENOMEM;
 
@@ -881,17 +892,17 @@ int user_record_set_password(UserRecord *h, char **password, bool prepend) {
         w = sd_json_variant_ref(sd_json_variant_by_key(h->json, "secret"));
 
         if (strv_isempty(e))
-                r = sd_json_variant_filter(&w, STRV_MAKE("password"));
+                r = sd_json_variant_filter(&w, STRV_MAKE(field));
         else {
-                _cleanup_(sd_json_variant_unrefp) sd_json_variant *l = NULL;
+                _cleanup_(sd_json_variant_unrefp) sd_json_variant *a = NULL;
 
-                r = sd_json_variant_new_array_strv(&l, e);
+                r = sd_json_variant_new_array_strv(&a, e);
                 if (r < 0)
                         return r;
 
-                sd_json_variant_sensitive(l);
+                sd_json_variant_sensitive(a);
 
-                r = sd_json_variant_set_field(&w, "password", l);
+                r = sd_json_variant_set_field(&w, field, a);
         }
         if (r < 0)
                 return r;
@@ -902,72 +913,22 @@ int user_record_set_password(UserRecord *h, char **password, bool prepend) {
         if (r < 0)
                 return r;
 
-        free_and_replace_full(h->password, e, strv_free_erase);
+        free_and_replace_full(*p, e, strv_free_erase);
 
         SET_FLAG(h->mask, USER_RECORD_SECRET, !sd_json_variant_is_blank_object(w));
         return 0;
 }
 
-int user_record_set_token_pin(UserRecord *h, char **pin, bool prepend) {
-        _cleanup_(sd_json_variant_unrefp) sd_json_variant *w = NULL;
-        _cleanup_strv_free_erase_ char **e = NULL;
-        int r;
-
+int user_record_set_password(UserRecord *h, char **password, bool prepend) {
         assert(h);
 
-        if (prepend) {
-                e = strv_copy(pin);
-                if (!e)
-                        return -ENOMEM;
+        return user_record_set_secret_strv(h, "password", &h->password, password, prepend);
+}
 
-                r = strv_extend_strv(&e, h->token_pin, /* filter_duplicates= */ true);
-                if (r < 0)
-                        return r;
+int user_record_set_token_pin(UserRecord *h, char **pin, bool prepend) {
+        assert(h);
 
-                strv_uniq(e);
-
-                if (strv_equal(h->token_pin, e))
-                        return 0;
-
-        } else {
-                if (strv_equal(h->token_pin, pin))
-                        return 0;
-
-                e = strv_copy(pin);
-                if (!e)
-                        return -ENOMEM;
-
-                strv_uniq(e);
-        }
-
-        w = sd_json_variant_ref(sd_json_variant_by_key(h->json, "secret"));
-
-        if (strv_isempty(e))
-                r = sd_json_variant_filter(&w, STRV_MAKE("tokenPin"));
-        else {
-                _cleanup_(sd_json_variant_unrefp) sd_json_variant *l = NULL;
-
-                r = sd_json_variant_new_array_strv(&l, e);
-                if (r < 0)
-                        return r;
-
-                sd_json_variant_sensitive(l);
-
-                r = sd_json_variant_set_field(&w, "tokenPin", l);
-        }
-        if (r < 0)
-                return r;
-
-        sd_json_variant_sensitive(w);
-
-        r = sd_json_variant_set_field(&h->json, "secret", w);
-        if (r < 0)
-                return r;
-
-        free_and_replace_full(h->token_pin, e, strv_free_erase);
-
-        SET_FLAG(h->mask, USER_RECORD_SECRET, !sd_json_variant_is_blank_object(w));
-        return 0;
+        return user_record_set_secret_strv(h, "tokenPin", &h->token_pin, pin, prepend);
 }
 
 int user_record_set_pkcs11_protected_authentication_path_permitted(UserRecord *h, int b) {
