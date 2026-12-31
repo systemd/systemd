@@ -81,6 +81,15 @@ CHANGES WITH 264 in spe:
           will be removed in a future release. libgcrypt has only been used by
           a unit test since v262, and is now not used at all.
 
+        * If multiple DeviceAllow= entries match the same device node (for
+          example a device node path and a device group that includes it, or
+          the same device node listed more than once), the access rights they
+          grant are now combined. Previously, an access was only permitted if
+          a single entry granted all of the requested rights, so that e.g.
+          "DeviceAllow=/dev/zero r" together with "DeviceAllow=char-mem w"
+          did not permit opening /dev/zero for reading and writing at the
+          same time.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements

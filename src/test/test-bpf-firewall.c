@@ -1,11 +1,10 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
-#include <linux/bpf.h>
-#include <linux/bpf_insn.h>
 #include <unistd.h>
 
 #include "bpf-firewall.h"
 #include "bpf-program.h"
+#include "errno-util.h"
 #include "in-addr-prefix-util.h"
 #include "load-fragment.h"
 #include "manager.h"
@@ -17,18 +16,36 @@
 #include "unit-serialize.h"
 #include "virt.h"
 
-TEST(bpf_firewall) {
-        const struct bpf_insn exit_insn[] = {
-                BPF_MOV64_IMM(BPF_REG_0, 0), /* drop */
-                BPF_EXIT_INSN()
-        };
+#if BPF_FRAMEWORK
+#include "bpf-util.h"
+#include "cgroup-trivial-skel.h"
 
+static struct cgroup_trivial_bpf *cgroup_trivial_bpf_free(struct cgroup_trivial_bpf *obj) {
+        cgroup_trivial_bpf__destroy(obj);
+        return NULL;
+}
+
+DEFINE_TRIVIAL_CLEANUP_FUNC(struct cgroup_trivial_bpf *, cgroup_trivial_bpf_free);
+
+static int pin_dropper(const char *path) {
+        _cleanup_(cgroup_trivial_bpf_freep) struct cgroup_trivial_bpf *obj = NULL;
+
+        ASSERT_NOT_NULL(obj = cgroup_trivial_bpf__open_and_load());
+
+        (void) unlink(path);
+        return RET_NERRNO(sym_bpf_obj_pin(sym_bpf_program__fd(obj->progs.sd_trivial_skb), path));
+}
+#else
+static int pin_dropper(const char *path) {
+        return -EOPNOTSUPP;
+}
+#endif
+
+TEST(bpf_firewall) {
         _cleanup_(rm_rf_physical_and_freep) char *runtime_dir = NULL;
         CGroupContext *cc = NULL;
-        _cleanup_(bpf_program_freep) BPFProgram *p = NULL;
         _cleanup_(manager_freep) Manager *m = NULL;
         Unit *u;
-        char log_buf[65535];
         int r;
 
         _cleanup_free_ char *unit_dir = NULL;
@@ -36,17 +53,8 @@ TEST(bpf_firewall) {
         ASSERT_OK(setenv_unit_path(unit_dir));
         ASSERT_NOT_NULL(runtime_dir = setup_fake_runtime_dir());
 
-        ASSERT_OK(bpf_program_new(BPF_PROG_TYPE_CGROUP_SKB, "sd_trivial", &p));
-        ASSERT_OK(bpf_program_add_instructions(p, exit_insn, ELEMENTSOF(exit_insn)));
-        ASSERT_OK(bpf_program_load_kernel(p, log_buf, ELEMENTSOF(log_buf)));
-
         const char *test_prog = "/sys/fs/bpf/test-dropper";
-        (void) unlink(test_prog);
-        ASSERT_OK(bpf_program_pin(p->kernel_fd, test_prog));
-
-        p = bpf_program_free(p);
-
-        /* The simple tests succeeded. Now let's try full unit-based use-case. */
+        ASSERT_OK(pin_dropper(test_prog));
 
         ASSERT_OK(manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_BASIC, &m));
         ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
@@ -111,26 +119,18 @@ TEST(bpf_firewall) {
                 return (void) log_tests_skipped("Kernel doesn't support the necessary bpf bits (masked out via seccomp?)");
         ASSERT_OK(r);
 
-        ASSERT_NOT_NULL(crt->ip_bpf_ingress);
-        ASSERT_NOT_NULL(crt->ip_bpf_egress);
+        ASSERT_OK(crt->ip_bpf_ingress_prog_fd);
+        ASSERT_OK(crt->ip_bpf_egress_prog_fd);
+        ASSERT_OK(crt->ip_accounting_ingress_map_fd);
+        ASSERT_OK(crt->ip_accounting_egress_map_fd);
 
-        r = bpf_program_load_kernel(crt->ip_bpf_ingress, log_buf, ELEMENTSOF(log_buf));
-
-        log_notice("log:");
-        log_notice("-------");
-        log_notice("%s", log_buf);
-        log_notice("-------");
-
-        ASSERT_OK(r);
-
-        r = bpf_program_load_kernel(crt->ip_bpf_egress, log_buf, ELEMENTSOF(log_buf));
-
-        log_notice("log:");
-        log_notice("-------");
-        log_notice("%s", log_buf);
-        log_notice("-------");
-
-        ASSERT_OK(r);
+        /* Recompiling keeps the accounting maps */
+        int ingress_map_fd = crt->ip_accounting_ingress_map_fd, egress_map_fd = crt->ip_accounting_egress_map_fd;
+        ASSERT_OK(bpf_firewall_compile(u));
+        ASSERT_EQ(crt->ip_accounting_ingress_map_fd, ingress_map_fd);
+        ASSERT_EQ(crt->ip_accounting_egress_map_fd, egress_map_fd);
+        ASSERT_OK(crt->ip_bpf_ingress_prog_fd);
+        ASSERT_OK(crt->ip_bpf_egress_prog_fd);
 
         ASSERT_OK(unit_patch_contexts(u));
         ASSERT_OK(unit_start(u, /* details= */ NULL));
@@ -178,17 +178,25 @@ static int intro(void) {
         if (detect_container() > 0)
                 return log_tests_skipped("test-bpf-firewall fails inside LXC and Docker containers: https://github.com/systemd/systemd/issues/9666");
 
-        r = bpf_program_supported();
-        if (r < 0)
-                return log_tests_skipped_errno(r, "BPF firewalling not supported");
-        ASSERT_TRUE(r);
+        if (!BPF_FRAMEWORK)
+                return log_tests_skipped("BPF framework support is disabled");
 
+        /* Raise the limit before anything BPF is loaded: the support checks below cache their result */
         ASSERT_OK(getrlimit(RLIMIT_MEMLOCK, &rl));
         rl.rlim_cur = rl.rlim_max = MAX(rl.rlim_max, CAN_MEMLOCK_SIZE);
         (void) setrlimit(RLIMIT_MEMLOCK, &rl);
 
         if (!can_memlock())
                 return log_tests_skipped("Can't use mlock()");
+
+        r = bpf_program_supported();
+        if (r == 0)
+                return log_tests_skipped("BPF programs are not supported");
+        if (r < 0)
+                return log_tests_skipped_errno(r, "BPF programs are not supported");
+
+        /* The kernel and libbpf are fine, hence our own firewall program must load */
+        ASSERT_OK_POSITIVE(bpf_firewall_supported());
 
         r = enter_cgroup_subroot(/* ret_cgroup= */ NULL);
         if (r == -ENOMEDIUM)

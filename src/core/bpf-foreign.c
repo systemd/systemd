@@ -2,6 +2,7 @@
 
 #include <linux/bpf.h>
 #include <linux/magic.h>
+#include <unistd.h>
 
 #include "alloc-util.h"
 #include "bpf-foreign.h"
@@ -10,9 +11,11 @@
 #include "errno-util.h"
 #include "hash-funcs.h"
 #include "hashmap.h"
+#include "manager.h"
 #include "siphash24.h"
 #include "stat-util.h"
 #include "unit.h"
+#include "virt.h"
 
 typedef struct BPFForeignKey {
         uint32_t prog_id;
@@ -159,4 +162,28 @@ int bpf_foreign_install(Unit *u) {
                 RET_GATHER(ret, bpf_foreign_prepare(u, p->attach_type, p->bpffs_path));
 
         return RET_GATHER(ret, attach_programs(u, cgroup_path, crt->bpf_foreign_by_key, BPF_F_ALLOW_MULTI));
+}
+
+void emit_bpf_foreign_warning(Unit *u) {
+        static bool warned = false;
+        int r;
+
+        assert(u);
+        assert(u->manager);
+
+        if (warned || MANAGER_IS_TEST_RUN(u->manager))
+                return;
+
+        r = bpf_program_supported();
+        if (r == 0)
+                r = -EOPNOTSUPP;
+
+        bool quiet = ERRNO_IS_NEG_PRIVILEGE(r) && detect_container() > 0;
+
+        log_unit_full_errno(u, quiet ? LOG_DEBUG : LOG_WARNING, r,
+                            "unit configures BPFProgram=, but %s, not attaching the BPF programs.\n"
+                            "(This warning is only shown for the first unit using BPFProgram=.)",
+                            getuid() != 0 ? "not running as root" :
+                            "the local system does not support attaching BPF programs to cgroups, or libbpf is not available");
+        warned = true;
 }
