@@ -124,6 +124,10 @@
 /* Anyone on the host may connect to our notification socket, hence don't let them flood the logs */
 #define NOTIFY_LOG_RATELIMIT ((const RateLimit) { .interval = 60 * USEC_PER_SEC, .burst = 3 })
 
+/* How long to wait for QEMU, and then for our helper processes, to exit after SIGTERM before they are killed.
+ * Both waits together should stay below the default stop timeout of the service manager. */
+#define TERMINATE_TIMEOUT_USEC (30 * USEC_PER_SEC)
+
 /* First and one-past-last pcie.0 device-numbers used for multifunction-packed
  * pcie-root-ports. Sits above the auto-assigned virtio devices (0x01-0x03) and
  * below 0x1f, which q35 reserves for ICH9 LPC at 0x1f.0 (single-function). */
@@ -2856,6 +2860,59 @@ static int discover_ovmf_config(OvmfConfig **ret, sd_json_variant **ret_firmware
         return 0;
 }
 
+static void terminate_processes_graceful(PidRef *qemu, sd_event_source **children, size_t n_children) {
+        int r;
+
+        assert(qemu);
+        assert(children || n_children == 0);
+
+        /* Asks QEMU, and once it is gone our helper processes to exit, and waits for them. The signals that
+         * usually terminate us are blocked at this point, hence don't wait forever: the caller is supposed to
+         * forcibly kill whatever is still around when we return. */
+
+        r = pidref_kill(qemu, SIGTERM);
+        if (r < 0 && r != -ESRCH)
+                log_debug_errno(r, "Failed to send SIGTERM to QEMU, ignoring: %m");
+
+        r = pidref_wait_for_terminate_full(qemu, TERMINATE_TIMEOUT_USEC, /* ret_si= */ NULL);
+        if (r == -ETIMEDOUT)
+                log_warning_errno(r, "QEMU did not exit in time after SIGTERM, killing it.");
+        else if (r < 0 && r != -ECHILD) /* ECHILD: already reaped by the event loop */
+                log_debug_errno(r, "Failed to wait for QEMU to exit, ignoring: %m");
+
+        FOREACH_ARRAY(s, children, n_children) {
+                PidRef child; /* Borrowed from the event source */
+
+                r = event_source_get_child_pidref(*s, &child);
+                if (r >= 0)
+                        r = pidref_kill(&child, SIGTERM);
+                if (r < 0 && r != -ESRCH)
+                        log_debug_errno(r, "Failed to send SIGTERM to helper process, ignoring: %m");
+        }
+
+        /* The helpers shut down in parallel, hence they share one deadline. */
+        usec_t deadline = usec_add(now(CLOCK_MONOTONIC), TERMINATE_TIMEOUT_USEC);
+
+        FOREACH_ARRAY(s, children, n_children) {
+                PidRef child;
+
+                r = event_source_get_child_pidref(*s, &child);
+                if (r < 0) {
+                        log_debug_errno(r, "Could not get pidref for event source, ignoring: %m");
+                        continue;
+                }
+
+                r = pidref_wait_for_terminate_full(
+                                &child,
+                                usec_sub_unsigned(deadline, now(CLOCK_MONOTONIC)),
+                                /* ret_si= */ NULL);
+                if (r == -ETIMEDOUT)
+                        log_warning_errno(r, "Helper process " PID_FMT " did not exit in time after SIGTERM, killing it.", child.pid);
+                else if (r < 0 && r != -ECHILD)
+                        log_debug_errno(r, "Failed to wait for helper process " PID_FMT " to exit, ignoring: %m", child.pid);
+        }
+}
+
 static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         _cleanup_(ovmf_config_freep) OvmfConfig *ovmf_config = NULL;
         _cleanup_free_ char *qemu_binary = NULL, *mem = NULL;
@@ -4556,9 +4613,14 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         if (r < 0)
                 return log_error_errno(r, "Failed to run event loop: %m");
 
-        /* Kill if it is not dead yet anyway */
-        if (scope_allocated)
-                terminate_scope(runtime_bus, arg_machine);
+        if (scope_allocated) {
+                /* Terminating the scope SIGKILLs everything left in it. Hence, first ask QEMU and then our
+                 * helpers to exit cleanly, and give them some time, so that they can flush their state. */
+                terminate_processes_graceful(&child_pidref, children, n_children);
+
+                /* Kill whatever is not dead yet anyway. The processes are reaped when we return. */
+                terminate_scope(runtime_bus, unit);
+        }
 
         unregister_machine_with_fallback_and_log(&machine_ctx, arg_machine);
 
