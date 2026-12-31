@@ -1,0 +1,1231 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+#  Copyright © 2026 Jesús M. Cuerda
+
+# Message catalog for systemd's own messages
+# Spanish translation
+
+# El formato de los mensajes del catálogo está documentado (en inglés) en
+# https://systemd.io/CATALOG
+
+# Subject: The journal has been started
+-- f77379a8490b408bbe5f6940505a777b
+Subject: El registro del sistema se ha iniciado
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+El proceso del registro del sistema se ha iniciado, ha abierto los archivos
+de registro para escritura y ya está listo para procesar peticiones.
+
+# Subject: The journal has been stopped
+-- d93fb3c9c24d451a97cea615ce59c00b
+Subject: El registro del sistema se ha detenido
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+El proceso del registro del sistema se ha detenido y ha cerrado todos los
+archivos de registro activos.
+
+# Subject: Disk space used by the journal
+-- ec387f577b844b8fa948f33cad9a75e6
+Subject: Espacio en disco utilizado por el registro
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+@JOURNAL_NAME@ (@JOURNAL_PATH@) ocupa actualmente @CURRENT_USE_PRETTY@.
+El uso máximo permitido es de @MAX_USE_PRETTY@.
+Se dejan libres al menos @DISK_KEEP_FREE_PRETTY@ (de @DISK_AVAILABLE_PRETTY@ de espacio en disco disponible actualmente).
+Por tanto, el límite de uso aplicado es de @LIMIT_PRETTY@, de los que aún quedan disponibles @AVAILABLE_PRETTY@.
+
+Los límites que controlan cuánto espacio en disco utiliza el registro se
+pueden configurar con las opciones SystemMaxUse=, SystemKeepFree=,
+SystemMaxFileSize=, RuntimeMaxUse=, RuntimeKeepFree= y RuntimeMaxFileSize=
+en /etc/systemd/journald.conf. Consulte journald.conf(5) para más detalles.
+
+# Subject: Messages from a service have been suppressed
+-- a596d6fe7bfa4994828e72309e95d61e
+Subject: Se han suprimido mensajes de un servicio
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:journald.conf(5)
+
+Un servicio ha registrado demasiados mensajes en un período de tiempo. Se
+han descartado mensajes de ese servicio.
+
+Tenga en cuenta que solo se han descartado mensajes del servicio en
+cuestión. Los de otros servicios no se ven afectados.
+
+Los límites que controlan cuándo se descartan mensajes se pueden configurar
+con RateLimitIntervalSec= y RateLimitBurst= en /etc/systemd/journald.conf, o
+con LogRateLimitIntervalSec= y LogRateLimitBurst= en el archivo de unidad.
+Consulte journald.conf(5) y systemd.exec(5) para más detalles.
+
+# Subject: Journal messages have been missed
+-- e9bf28e6e834481bb6f48f548ad13606
+Subject: Se han perdido mensajes del registro
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Se han perdido mensajes del kernel porque el sistema de registro no ha podido
+procesarlos con la rapidez suficiente.
+
+# Subject: Process @COREDUMP_PID@ (@COREDUMP_COMM@) dumped core
+-- fc2e22bc6ee647b6b90729ab34a250b1
+Subject: El proceso @COREDUMP_PID@ (@COREDUMP_COMM@) ha generado un volcado de memoria
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:core(5)
+
+El proceso @COREDUMP_PID@ (@COREDUMP_COMM@) ha fallado y ha generado un
+volcado de memoria.
+
+Esto suele indicar un error de programación en el programa que ha fallado, y
+debería notificarse a su proveedor como un defecto.
+
+# Subject: Core file was truncated to @SIZE_LIMIT@ bytes.
+-- 5aadd8e954dc4b1a8c954d63fd9e1137
+Subject: El volcado de memoria se ha truncado a @SIZE_LIMIT@ bytes.
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:coredump.conf(5)
+
+El proceso tenía asignada más memoria que el máximo configurado para que
+systemd-coredump(8) la procese y almacene. Solo se han guardado los primeros
+@SIZE_LIMIT@ bytes. Es posible que el volcado aún se pueda utilizar, pero
+algunas herramientas, como gdb(1), avisarán de que el archivo está truncado.
+
+# Subject: A new session @SESSION_ID@ has been created for user @USER_ID@
+-- 8d45620c1a4348dbb17410da57c60c66
+Subject: Se ha creado una nueva sesión @SESSION_ID@ para el usuario @USER_ID@
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:sd-login(3)
+
+Se ha creado una nueva sesión con el identificador @SESSION_ID@ para el
+usuario @USER_ID@.
+
+El proceso principal de la sesión es @LEADER@.
+
+# Subject: Session @SESSION_ID@ has been terminated
+-- 3354939424b4456d9802ca8333ed424a
+Subject: La sesión @SESSION_ID@ ha terminado
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:sd-login(3)
+
+Ha terminado una sesión con el identificador @SESSION_ID@.
+
+# Subject: A new seat @SEAT_ID@ is now available
+-- fcbefc5da23d428093f97c82a9290f7b
+Subject: Hay un nuevo puesto de trabajo @SEAT_ID@ disponible
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:sd-login(3)
+
+Se ha configurado un nuevo puesto de trabajo (seat) @SEAT_ID@, que ya está
+disponible.
+
+# Subject: Seat @SEAT_ID@ has now been removed
+-- e7852bfe46784ed0accde04bc864c2d5
+Subject: Se ha eliminado el puesto de trabajo @SEAT_ID@
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:sd-login(3)
+
+Se ha eliminado el puesto de trabajo (seat) @SEAT_ID@, que ya no está
+disponible.
+
+# Subject: The Secure Attention Key (SAK) was pressed on @SEAT_ID@
+-- b2bcbaf5edf948e093ce50bbea0e81ec
+Subject: Se ha pulsado la tecla de atención segura (SAK) en @SEAT_ID@
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-logind.service(8)
+
+Se ha pulsado la tecla de atención segura (SAK), Ctrl+Alt+Mayús+Esc, en
+@SEAT_ID@.
+
+Al pulsar la SAK, el usuario solicita de forma explícita que el sistema
+muestre un diálogo o una pantalla de inicio de sesión seguros.
+
+# Subject: Time change
+-- c7a787079b354eaaa9e77b371893cd27
+Subject: Cambio de hora
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+El reloj del sistema se ha cambiado a @REALTIME@ microsegundos después del
+1 de enero de 1970.
+
+# Subject: Time zone change to @TIMEZONE@
+-- 45f82f4aef7a4bbf942ce861d1f20990
+Subject: Cambio de zona horaria a @TIMEZONE@
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+La zona horaria del sistema se ha cambiado a @TIMEZONE@.
+
+# Subject: System start-up is now complete
+-- b07a249cd024414a82dd00cd181378ff
+Subject: El arranque del sistema se ha completado
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Se han iniciado todos los servicios del sistema que estaban en cola para
+iniciarse durante el arranque. Tenga en cuenta que esto no significa que el
+equipo esté ya inactivo, pues puede haber servicios que aún estén terminando
+de iniciarse.
+
+El arranque del kernel ha necesitado @KERNEL_USEC@ microsegundos.
+
+El arranque del initrd ha necesitado @INITRD_USEC@ microsegundos.
+
+El arranque del espacio de usuario ha necesitado @USERSPACE_USEC@ microsegundos.
+
+# Subject: User manager start-up is now complete
+-- eed00a68ffd84e31882105fd973abdd1
+Subject: El inicio del gestor de usuario se ha completado
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Se ha iniciado la instancia del gestor de usuario para el usuario @_UID@. Se
+han iniciado todos los servicios que estaban en cola para iniciarse. Tenga en
+cuenta que otros servicios pueden estar iniciándose todavía o iniciarse más
+adelante.
+
+El inicio del gestor ha tardado @USERSPACE_USEC@ microsegundos.
+
+# Subject: System sleep state @SLEEP@ entered
+-- 6bbd95ee977941e497c48be27c254128
+Subject: El sistema ha entrado en el estado de suspensión @SLEEP@
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+El sistema acaba de entrar en el estado de suspensión @SLEEP@.
+
+# Subject: System sleep state @SLEEP@ left
+-- 8811e6df2a8e40f58a94cea26f8ebf14
+Subject: El sistema ha salido del estado de suspensión @SLEEP@
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+El sistema acaba de salir del estado de suspensión @SLEEP@.
+
+# Subject: System shutdown initiated
+-- 98268866d1d54a499c4e98921d93bc40
+Subject: Se ha iniciado el apagado del sistema
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Se ha iniciado el apagado del sistema. El apagado ya ha comenzado: se
+terminarán todos los servicios del sistema y se desmontarán todos los
+sistemas de archivos.
+
+# Subject: System factory reset initiated
+-- c14aaf76ec284a5fa1f105f88dfb061c
+Subject: Se ha iniciado el restablecimiento de fábrica del sistema
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Se ha iniciado el restablecimiento de fábrica del sistema. La operación exacta
+que se ejecuta depende de la implementación, pero normalmente devuelve el
+estado y la configuración del sistema a los valores predeterminados del
+proveedor.
+
+# Subject: Container init crashed
+-- d9ec5e95e4b646aaaea2fd05214edbda
+Subject: El proceso init del contenedor ha fallado
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+El proceso init del contenedor ha fallado y ha terminado. Los detalles del
+fallo se pueden obtener del gestor de contenedores.
+
+# Subject: System reboot failed after crash
+-- 3ed0163e868a4417ab8b9e210407a96c
+Subject: No se ha podido reiniciar el sistema tras un fallo
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Systemd ha intentado reiniciar el sistema tras un fallo, pero no lo ha
+conseguido.
+
+# Subject: Init execution froze
+-- 645c735537634ae0a32b15a7c6cba7d4
+Subject: Se ha detenido la ejecución de init
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Systemd ha detenido su ejecución tras un error fatal.
+
+# Subject: Init received fatal signal while coredump is disabled
+-- 5addb3a06a734d3396b794bf98fb2d01
+Subject: Init ha recibido una señal de error fatal con los volcados de memoria desactivados
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Systemd ha recibido una señal de error fatal, pero los volcados de memoria
+están desactivados.
+
+# Subject: Init received fatal signal but fork failed
+-- 5c9e98de4ab94c6a9d04d0ad793bd903
+Subject: Init ha recibido una señal de error fatal, pero ha fallado fork
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Systemd ha recibido una señal de error fatal, pero no ha podido crear un
+proceso hijo (fork) para generar el volcado de memoria.
+
+# Subject: Init received fatal signal from unknown sender process
+-- 5e6f1f5e4db64a0eaee3368249d20b94
+Subject: Init ha recibido una señal de error fatal de un proceso emisor desconocido
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: Init received fatal signal from our own process
+-- 83f84b35ee264f74a3896a9717af34cb
+Subject: Init ha recibido una señal de error fatal de su propio proceso
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: Init received fatal signal from other process
+-- 3a73a98baf5b4b199929e3226c0be783
+Subject: Init ha recibido una señal de error fatal de otro proceso
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: Init received fatal signal but waitpid() failed
+-- 2ed18d4f78ca47f0a9bc25271c26adb4
+Subject: Init ha recibido una señal de error fatal, pero ha fallado waitpid()
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Systemd ha recibido una señal de error fatal, pero waitpid() ha fallado al
+intentar generar el volcado de memoria.
+
+# Subject: Init received fatal signal but coredump failed
+-- 56b1cd96f24246c5b607666fda952356
+Subject: Init ha recibido una señal de error fatal, pero ha fallado el volcado de memoria
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: Init received fatal signal and dumped core
+-- 4ac7566d4d7548f4981f629a28f0f829
+Subject: Init ha recibido una señal de error fatal y ha generado un volcado de memoria
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: Init failed to fork crash shell
+-- 38e8b1e039ad469291b18b44c553a5b7
+Subject: Init no ha podido crear el proceso para la consola de diagnóstico tras un fallo
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Systemd ha fallado y no ha podido crear el proceso (fork) para la consola de
+diagnóstico.
+
+# Subject: Crash shell failed to execute
+-- 872729b47dbe473eb768ccecd477beda
+Subject: No se ha podido ejecutar la consola de diagnóstico tras un fallo
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Systemd ha fallado y no ha podido iniciar la consola de diagnóstico.
+
+# Subject: Manager failed to load SELinux policy
+-- 658a67adc1c940b3b3316e7e8628834a
+Subject: El gestor no ha podido cargar la política de SELinux
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: Battery level critically low, waiting for charger
+-- e6f456bd92004d9580160b2207555186
+Subject: Nivel de batería críticamente bajo, esperando al cargador
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+El nivel de la batería es críticamente bajo. Conecte el cargador o el sistema
+se apagará en 10 segundos.
+
+# Subject: Battery level critically low, powering off
+-- 267437d33fdd41099ad76221cc24a335
+Subject: Nivel de batería críticamente bajo, apagando el sistema
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: Manager failed to run main loop
+-- 79e05b67bc4545d1922fe47107ee60c5
+Subject: El gestor no ha podido ejecutar el bucle principal
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: User manager failed to determine $XDG_RUNTIME_DIR path
+-- dbb136b10ef4457ba47a795d62f108c9
+Subject: El gestor de usuario no ha podido determinar la ruta de $XDG_RUNTIME_DIR
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: Init failed to drop capability bounding set of usermode helpers
+-- ed158c2df8884fa584eead2d902c1032
+Subject: Init no ha podido reducir el límite de capacidades (bounding set) de los programas auxiliares del kernel
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: Init failed to drop capability bounding set
+-- 42695b500df048298bee37159caa9f2e
+Subject: Init no ha podido reducir el límite de capacidades (bounding set)
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: User manager failed to disable new privileges
+-- bfc2430724ab44499735b4f94cca9295
+Subject: El gestor de usuario no ha podido desactivar la obtención de nuevos privilegios
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: Manager failed to start default target
+-- 59288af523be43a28d494e41e26e4510
+Subject: El gestor no ha podido iniciar el objetivo predeterminado
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: Manager failed to isolate default target
+-- 689b4fcc97b4486ea5da92db69c9e314
+Subject: El gestor no ha podido aislar el objetivo predeterminado
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: Manager failed to collect passed file descriptors
+-- 5ed836f1766f4a8a9fc5da45aae23b29
+Subject: El gestor no ha podido recopilar los descriptores de archivo recibidos
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: Init failed to fix up environment variables
+-- 6a40fbfbd2ba4b8db02fb40c9cd090d7
+Subject: Init no ha podido corregir las variables de entorno
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: Failed to allocate manager object
+-- 0e54470984ac419689743d957a119e2e
+Subject: No se ha podido asignar memoria para el objeto gestor
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: Manager failed to write Smack onlycap list
+-- d67fa9f847aa4b048a2ae33535331adb
+Subject: El gestor no ha podido escribir la lista onlycap de Smack
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: Critical error while doing system shutdown
+-- af55a6f75b544431b72649f36ff6d62c
+Subject: Error crítico durante el apagado del sistema
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: Init failed to fork off valgrind helper
+-- d18e0339efb24a068d9c1060221048c2
+Subject: Init no ha podido crear el proceso auxiliar para valgrind
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+# Subject: A start job for unit @UNIT@ has begun execution
+-- 7d4958e842da4a758f6c1cdc7b36dcc5
+Subject: Ha comenzado el trabajo de inicio de la unidad @UNIT@
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Ha comenzado la ejecución del trabajo de inicio de la unidad @UNIT@.
+
+El identificador del trabajo es @JOB_ID@.
+
+# Subject: A start job for unit @UNIT@ has finished successfully
+-- 39f53479d3a045ac8e11786248231fbf
+Subject: El trabajo de inicio de la unidad @UNIT@ ha terminado correctamente
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+El trabajo de inicio de la unidad @UNIT@ ha terminado correctamente.
+
+El identificador del trabajo es @JOB_ID@.
+
+# Subject: A start job for unit @UNIT@ has failed
+-- be02cf6855d2428ba40df7e9d022f03d
+Subject: Ha fallado el trabajo de inicio de la unidad @UNIT@
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+El trabajo de inicio de la unidad @UNIT@ ha terminado con un fallo.
+
+El identificador del trabajo es @JOB_ID@ y su resultado es @JOB_RESULT@.
+
+# Subject: A stop job for unit @UNIT@ has begun execution
+-- de5b426a63be47a7b6ac3eaac82e2f6f
+Subject: Ha comenzado el trabajo de detención de la unidad @UNIT@
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Ha comenzado la ejecución del trabajo de detención de la unidad @UNIT@.
+
+El identificador del trabajo es @JOB_ID@.
+
+# Subject: A stop job for unit @UNIT@ has finished
+-- 9d1aaa27d60140bd96365438aad20286
+Subject: Ha terminado el trabajo de detención de la unidad @UNIT@
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Ha terminado el trabajo de detención de la unidad @UNIT@.
+
+El identificador del trabajo es @JOB_ID@ y su resultado es @JOB_RESULT@.
+
+# Subject: A reload job for unit @UNIT@ has begun execution
+-- d34d037fff1847e6ae669a370e694725
+Subject: Ha comenzado el trabajo de recarga de la unidad @UNIT@
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Ha comenzado la ejecución del trabajo de recarga de la unidad @UNIT@.
+
+El identificador del trabajo es @JOB_ID@.
+
+# Subject: A reload job for unit @UNIT@ has finished
+-- 7b05ebc668384222baa8881179cfda54
+Subject: Ha terminado el trabajo de recarga de la unidad @UNIT@
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Ha terminado el trabajo de recarga de la unidad @UNIT@.
+
+El identificador del trabajo es @JOB_ID@ y su resultado es @JOB_RESULT@.
+
+# Subject: Process @EXECUTABLE@ could not be executed
+-- 641257651c1b4ec9a8624d7a40a9e1e7
+Subject: No se ha podido ejecutar el proceso @EXECUTABLE@
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+No se ha podido ejecutar el proceso @EXECUTABLE@, que ha fallado.
+
+El número de error devuelto por este proceso es @ERRNO@.
+
+# Subject: One or more messages could not be forwarded to syslog
+-- 0027229ca0644181a76c4e92458afa2e
+Subject: No se han podido reenviar uno o más mensajes a syslog
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+No se han podido reenviar uno o más mensajes al servicio syslog que se ejecuta
+junto a journald. Esto suele indicar que la implementación de syslog no ha
+podido seguir el ritmo de los mensajes en cola.
+
+# Subject: Mount point is not empty
+-- 1dee0369c7fc4736b7099b38ecb46ee7
+Subject: El punto de montaje no está vacío
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+El directorio @WHERE@ está especificado como punto de montaje (segundo campo de
+/etc/fstab o campo Where= del archivo de unidad de systemd) y no está vacío.
+Esto no impide el montaje, pero los archivos que ya existían en ese directorio
+dejan de ser accesibles. Para ver esos archivos ocultos por el montaje, monte
+manualmente el sistema de archivos subyacente en otra ubicación.
+
+# Subject: Mount point path contains symlinks
+-- 1edabb4eda2a49c19bc0206f24b43889
+Subject: La ruta del punto de montaje contiene enlaces simbólicos
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+La ruta @WHERE@ está especificada como ruta de un punto de montaje (segundo
+campo de /etc/fstab o campo Where= del archivo de unidad de systemd) y no es
+canónica, es decir, uno o más de sus elementos son enlaces simbólicos. Por lo
+general esto no se admite y esos intentos de montaje se rechazan, porque la
+información de la tabla de montajes que expone el kernel y la ruta solicitada
+no coincidirían una vez realizado el montaje. Convierta las rutas a su forma
+canónica antes de solicitar un montaje.
+
+# Subject: A virtual machine or container has been started
+-- 24d8d4452573402496068381a6312df2
+Subject: Se ha iniciado una máquina virtual o un contenedor
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+La máquina virtual @NAME@, con PID principal @LEADER@, se ha iniciado y ya está
+lista para usarse.
+
+# Subject: A virtual machine or container has been terminated
+-- 58432bd3bace477cb514b56381b8a758
+Subject: Ha terminado una máquina virtual o un contenedor
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+La máquina virtual @NAME@, con PID principal @LEADER@, se ha apagado.
+
+# Subject: DNSSEC mode has been turned off, as server doesn't support it
+-- 36db2dfa5a9045e1bd4af5f93e1cf057
+Subject: Se ha desactivado el modo DNSSEC porque el servidor no lo admite
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-resolved.service(8)
+Documentation: man:resolved.conf(5)
+
+El servicio de resolución de nombres (systemd-resolved.service) ha detectado
+que el servidor DNS configurado no admite DNSSEC y, en consecuencia, se ha
+desactivado la validación DNSSEC.
+
+Este evento se produce si DNSSEC=allow-downgrade está configurado en
+resolved.conf y el servidor DNS configurado no es compatible con DNSSEC. Tenga
+en cuenta que este modo permite ataques de degradación (downgrade) de DNSSEC,
+ya que un atacante podría desactivar la validación DNSSEC del sistema
+insertando en el canal de comunicación respuestas DNS que provoquen un cambio
+como este.
+
+Este evento puede indicar que el servidor DNS es realmente incompatible con
+DNSSEC o que un atacante ha logrado realizar uno de estos ataques.
+
+# Subject: DNSSEC validation failed
+-- 1675d7f172174098b1108bf8c7dc8f5d
+Subject: Ha fallado la validación DNSSEC
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-resolved.service(8)
+
+Una consulta DNS o un conjunto de registros de recursos no ha superado la
+validación DNSSEC. Esto suele indicar que se ha manipulado el canal de
+comunicación utilizado.
+
+# Subject: A DNSSEC trust anchor has been revoked
+-- 4d4408cfd0d144859184d1e65d7c8a65
+Subject: Se ha revocado un ancla de confianza de DNSSEC
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-resolved.service(8)
+
+Se ha revocado un ancla de confianza de DNSSEC. Es necesario configurar una
+nueva, o actualizar el sistema operativo, para disponer de un ancla de
+confianza de DNSSEC actualizada.
+
+# Subject: Automatic restarting of a unit has been scheduled
+-- 5eb03494b6584870a536b337290809b3
+Subject: Se ha programado el reinicio automático de una unidad
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Se ha programado el reinicio automático de la unidad @UNIT@, según el
+valor de Restart= configurado para ella.
+
+# Subject: Resources consumed by unit runtime
+-- ae8f7b866b0347b9af31fe1c80b127c0
+Subject: Recursos consumidos por la unidad durante su ejecución
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+La unidad @UNIT@ ha terminado y ha consumido los recursos indicados.
+
+# Subject: Unit succeeded
+-- 7ad2d189f7e94e70a38c781354912448
+Subject: La unidad ha terminado correctamente
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+La unidad @UNIT@ ha pasado correctamente al estado "dead".
+
+# Subject: Unit skipped
+-- 0e4284a0caca4bfc81c0bb6786972673
+Subject: Se ha omitido la unidad
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Se ha omitido la unidad @UNIT@ porque ha fallado una orden de ExecCondition=, y
+ha pasado al estado "dead" con el resultado "@UNIT_RESULT@".
+
+# Subject: Unit failed
+-- d9b373ed55a64feb8242e02dbe79a49c
+Subject: La unidad ha fallado
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+La unidad @UNIT@ ha pasado al estado "failed" con el resultado
+"@UNIT_RESULT@".
+
+# Subject: Unit process exited
+-- 98e322203f7a4ed290d09fe03c09fe15
+Subject: Ha terminado un proceso de la unidad
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Ha terminado un proceso @COMMAND@= perteneciente a la unidad @UNIT@.
+
+El código de salida del proceso es "@EXIT_CODE@" y su estado de salida
+es @EXIT_STATUS@.
+
+# Subject: The system is configured in a way that might cause problems
+-- 50876a9db00f4c40bde1a2ad381c3a1b
+Subject: El sistema está configurado de una manera que podría causar problemas
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Las siguientes "etiquetas" son posibles:
+- "unmerged-usr": /bin, /sbin y /lib* no son enlaces simbólicos a sus
+  equivalentes en /usr/
+- "unmerged-bin": /usr/sbin no es un enlace simbólico a /usr/bin/
+- "var-run-bad": /var/run no es un enlace simbólico a /run/
+- "local-hwclock": el reloj de hardware local (RTC) está configurado en hora
+  local en lugar de UTC
+- "support-ended": el sistema sigue en uso después del fin del soporte
+  declarado por el proveedor
+- "old-kernel": el sistema ejecuta una versión del kernel anterior a la mínima
+  admitida por esta versión de systemd
+- "overflowuid-not-65534": el identificador de usuario del kernel utilizado
+  para usuarios "desconocidos" (con NFS o espacios de nombres de usuario) no es
+  65534
+- "overflowgid-not-65534": el identificador de grupo del kernel utilizado para
+  usuarios "desconocidos" (con NFS o espacios de nombres de usuario) no es
+  65534
+- "short-uid-range": el rango de UID asignado a la instancia de systemd en
+  ejecución no cubre todo el intervalo 0…65534
+- "short-gid-range": el rango de GID asignado a la instancia de systemd en
+  ejecución no cubre todo el intervalo 0…65534
+El sistema actual tiene las etiquetas @TAINT@.
+
+# Subject: A process of @UNIT@ unit has been killed by the OOM killer.
+-- fe6faa94e7774663a0da52717891d8ef
+Subject: El OOM killer ha matado un proceso de la unidad @UNIT@
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+El mecanismo del kernel de Linux para situaciones de memoria insuficiente
+(OOM killer) ha matado un proceso de la unidad @UNIT@. Esto suele indicar que
+al sistema le queda poca memoria y que era necesario liberarla. Se ha
+determinado que un proceso asociado a @UNIT@ era el más adecuado para
+terminar, y el kernel ha forzado su cierre.
+
+Tenga en cuenta que @UNIT@ puede ser o no la causante de la falta de memoria.
+
+# Subject: Accepting user/group name @USER_GROUP_NAME@, which does not match strict user/group name rules.
+-- b61fdac612e94b9182285b998843061f
+Subject: Se acepta el nombre de usuario o grupo @USER_GROUP_NAME@, que no cumple las reglas estrictas para estos nombres.
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: https://systemd.io/USER_NAMES
+
+Se ha especificado el nombre de usuario o grupo @USER_GROUP_NAME@, que se
+acepta según las reglas flexibles para nombres de usuario y grupo, pero no
+cumple las reglas estrictas.
+
+Las reglas estrictas para nombres de usuario y grupo, escritas como expresión
+regular, son:
+
+^[a-zA-Z_][a-zA-Z0-9_-]{0,30}$
+
+Las reglas flexibles aceptan todos los nombres, salvo algunas excepciones. No
+se aceptan la cadena vacía ni las cadenas "." y "..". Tampoco se aceptan los
+nombres que contienen bytes NUL, caracteres de control, dos puntos o barras,
+los que no son UTF-8 válido ni los que tienen espacios en blanco al principio o
+al final. Por último, no se aceptan las cadenas totalmente numéricas, o que
+empiezan por un guion y el resto es totalmente numérico.
+
+# Subject: Failed to generate valid unit name from path '@MOUNT_POINT@'.
+-- 1b3bb94037f04bbf81028e135a12d293
+Subject: No se ha podido generar un nombre de unidad válido a partir de la ruta "@MOUNT_POINT@".
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+La siguiente ruta de punto de montaje no se ha podido convertir en un nombre
+válido de unidad .mount:
+
+    @MOUNT_POINT@
+
+Normalmente esto significa que la ruta del punto de montaje es más larga de lo
+permitido para los nombres de unidad válidos.
+
+systemd genera dinámicamente unidades .mount para todos los puntos de montaje
+que aparecen en el sistema. Para ello aplica un algoritmo de escape sencillo:
+se utiliza la ruta absoluta y se sustituyen todos los caracteres "/" por "-"
+(el primero se elimina). Además, los caracteres no alfanuméricos (así como ":",
+"-", "_", "." y "\") se sustituyen por "\xNN", donde "NN" es el código
+hexadecimal del carácter. Por último, se añade el sufijo ".mount". La cadena
+resultante debe tener menos de 256 caracteres para ser un nombre de unidad
+válido. Esta restricción existe para que todos los nombres de unidad sirvan
+también como nombres de archivo. Si aparece un punto de montaje que, después
+del escape, supera este límite, no se puede asociar a una unidad. En ese caso,
+systemd no generará una unidad y no se podrá utilizar para gestionar el punto
+de montaje. Este no aparecerá en la tabla de unidades del gestor de servicios
+y, por tanto, tampoco se desmontará de forma segura y automática al apagar el
+sistema.
+
+En general se recomienda evitar rutas de puntos de montaje tan largas o, si se
+utilizan de todos modos, gestionarlas con independencia de systemd, es decir,
+que otro software las monte y también las desmonte automáticamente al apagar el
+sistema.
+
+# Subject: Special user @OFFENDING_USER@ configured, this is not safe!
+-- b480325f9c394a7b802c231e51a2752c
+Subject: Se ha configurado el usuario especial @OFFENDING_USER@, ¡esto no es seguro!
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: https://systemd.io/UIDS-GIDS
+
+La unidad @UNIT@ está configurada para utilizar User=@OFFENDING_USER@.
+
+Esto no es seguro. La finalidad principal del usuario @OFFENDING_USER@ en los
+sistemas operativos basados en Linux es ser el propietario de los archivos que
+no se pueden asociar a ningún usuario local. Lo utilizan, entre otros, el
+cliente NFS y los espacios de nombres de usuario de Linux. Si los procesos de
+una unidad se ejecutan con la identidad de este usuario, podrían obtener acceso
+de lectura, e incluso de escritura, a esos archivos que no se pueden asociar de
+otro modo.
+
+Se recomienda encarecidamente evitar que los servicios se ejecuten con la
+identidad de este usuario, en particular en sistemas que utilicen NFS o
+ejecuten contenedores. Asigne un identificador de usuario específico a este
+servicio, ya sea de forma estática mediante systemd-sysusers o de forma
+dinámica mediante la opción de servicio DynamicUser=.
+
+# Subject: systemd-udev-settle.service is deprecated.
+-- 1c0454c1bd2241e0ac6fefb4bc631433
+Subject: systemd-udev-settle.service está obsoleto.
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+El uso de la unidad de servicio de systemd systemd-udev-settle.service está
+obsoleto. Introduce retrasos artificiales en el proceso de arranque sin ofrecer
+las garantías que otros subsistemas daban tradicionalmente por supuestas.
+Depender de este servicio da lugar a condiciones de carrera y, en general, es
+un error utilizarlo y depender de él.
+
+Tradicionalmente, la función de este servicio era esperar a que todos los
+dispositivos del sistema se hubieran detectado e inicializado por completo, y
+retrasar el arranque hasta que terminara esa fase. Sin embargo, los sistemas y
+el hardware actuales ya no suelen funcionar así: hoy el hardware puede aparecer
+en cualquier momento y tardar cualquier cantidad de tiempo en detectarse e
+inicializarse. Por eso, en el caso general, ya no es posible retrasar
+correctamente el arranque hasta que se hayan procesado "todos los
+dispositivos", pues no está claro qué significa "todos los dispositivos" ni
+cuándo se han encontrado. Esto ocurre en particular si se utiliza hardware USB
+o conectado a la red.
+
+El software moderno que necesita algún hardware específico para funcionar (como
+un dispositivo de red o de bloques) solo debería esperar a que aparezcan los
+dispositivos concretos que necesita y, por lo demás, funcionar de forma
+asíncrona, inicializando los dispositivos a medida que aparecen durante el
+arranque y la ejecución, sin retrasar el proceso de arranque.
+
+Si el software en cuestión no funciona así y sigue incorporando
+systemd-udev-settle.service al proceso de arranque, se trata de un defecto de
+ese software.
+
+Informe del error en las siguientes unidades y solicite que se actualicen para
+admitir la conexión de dispositivos en caliente sin depender de
+systemd-udev-settle.service:
+
+    @OFFENDING_UNITS@
+
+# Subject: Initial clock synchronization
+-- 7c8a41f37b764941a0e1780b1be2f037
+Subject: Sincronización inicial del reloj
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Se ha logrado una sincronización NTP por primera vez durante el arranque actual
+y se ha iniciado el ajuste del reloj del sistema local.
+
+# Subject: TPM PCR Extended
+-- 3f7d5ef3e54f4302b4f0b143bb270cab
+Subject: Se ha extendido un PCR del TPM
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+El registro de configuración de plataforma (PCR) @PCR@ del módulo de plataforma
+segura (TPM), en los bancos @BANKS@, se ha extendido con la cadena
+"@MEASURING@".
+
+El estado, la configuración y las propiedades del sistema se miden
+criptográficamente en el chip de seguridad de forma irreversible, para permitir
+la atestación local y remota del estado y la identidad del sistema.
+
+Por ejemplo, cada vez que el sistema pasa a una nueva fase de ejecución, los
+PCR se extienden con una cadena diferente, para garantizar que las políticas de
+seguridad de los secretos vinculados al TPM y de otros recursos se limiten a
+fases concretas de la ejecución.
+
+# Subject: TPM NvPCR Extended
+-- 4c2e46d266a747c6ac1460aa54484fa7
+Subject: Se ha extendido un NvPCR del TPM
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+El registro de configuración de plataforma (PCR) adicional @NVPCR@ del módulo
+de plataforma segura (TPM), almacenado en índices no volátiles (índices NV), se
+ha extendido con la cadena "@MEASURING@".
+
+El estado, la configuración y las propiedades del sistema se miden
+criptográficamente en el chip de seguridad de forma irreversible, para permitir
+la atestación local y remota del estado y la identidad del sistema.
+
+# Subject: Memory Trimmed
+-- f9b0be465ad540d0850ad32172d57c21
+Subject: Se ha liberado memoria de un proceso
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Se ha liberado memoria del proceso @_PID@ (@_COMM@).
+
+A petición del usuario o debido a la escasez de memoria, se ha liberado memoria
+del proceso: se han devuelto al kernel del sistema operativo cachés de
+asignación y otros recursos innecesarios, que quedan disponibles para otros
+componentes del sistema operativo.
+
+Se han devuelto @TRIMMED_BYTES@ de memoria al sistema operativo, lo que ha
+tardado @TRIMMED_USEC@ microsegundos (μs).
+
+# Subject: SysV Service Found
+-- a8fa8dacdb1d443e9503b8be367a6adb
+Subject: Se ha encontrado un servicio SysV
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Se ha encontrado en el sistema un script de servicio de System V, @SYSVSCRIPT@,
+que carece de una unidad nativa de systemd. Se ha generado automáticamente el
+archivo de unidad @UNIT@ por compatibilidad.
+
+Tenga en cuenta que estos archivos de unidad de compatibilidad generados
+automáticamente no pueden sustituir a los nativos, ya que suelen ralentizar el
+sistema (al crear puntos de sincronización adicionales innecesarios), son menos
+robustos (ya que no se puede seguir correctamente el ciclo de vida de los
+servicios SysV ni reiniciarlos automáticamente) y menos seguros (pues no se les
+pueden aplicar restricciones de aislamiento).
+
+La compatibilidad de systemd con los servicios de System V está obsoleta.
+Asegúrese de actualizar el paquete en cuestión para que proporcione archivos de
+unidad de systemd nativos y adecuados. Contacte con el proveedor si es
+necesario. La compatibilidad con los servicios de System V está obsoleta y se
+eliminará pronto.
+
+# Subject: A Portable Service has been attached
+-- 187c62eb1e7f463bb530394f52cb090f
+Subject: Se ha conectado un servicio portátil
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: https://systemd.io/PORTABLE_SERVICES/
+
+Se ha conectado al sistema un nuevo servicio portátil, @PORTABLE_ROOT@ (con las
+extensiones: @PORTABLE_EXTENSION@), que ya está disponible para usarse. La
+lista de servicios portátiles conectados se puede consultar con "portablectl
+list".
+
+# Subject: A Portable Service has been detached
+-- 76c5c754d628490d8ecba4c9d042112b
+Subject: Se ha desconectado un servicio portátil
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: https://systemd.io/PORTABLE_SERVICES/
+
+Se ha desconectado del sistema el servicio portátil @PORTABLE_ROOT@ (con las
+extensiones: @PORTABLE_EXTENSION@), que ya no está disponible para usarse. La
+lista de servicios portátiles conectados se puede consultar con "portablectl
+list".
+
+# Subject: Authorization failure while attempting to enroll SRK into TPM
+-- ad7089f928ac4f7ea00c07457d47ba8a
+Subject: Fallo de autorización al intentar registrar la SRK en el TPM
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-tpm2-setup.service(8)
+
+Se ha producido un fallo de autorización al intentar registrar una clave raíz
+de almacenamiento (SRK) en el módulo de plataforma segura (TPM). Lo más
+probable es que se haya establecido un PIN o una contraseña (authValue) en la
+jerarquía de propietario del TPM.
+
+En esos casos no se admite el registro automático de la SRK en el TPM. Para
+quitar la protección por PIN o contraseña de la jerarquía de propietario,
+ejecute una orden como la siguiente: 'tpm2_changeauth -c o -p <OLDPW> ""'.
+
+# Subject: Authorization failure while attempting to enroll EK into TPM
+-- 8d813b6becf04b859d99760cbb56dff1
+Subject: Fallo de autorización al intentar registrar la EK en el TPM
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-tpm2-setup.service(8)
+
+Se ha producido un fallo de autorización al intentar registrar una clave de
+aprobación (EK) en el módulo de plataforma segura (TPM). Lo más probable es que
+se haya establecido un PIN o una contraseña (authValue) en la jerarquía de
+propietario, en la de aprobación o en ambas.
+
+En esos casos no se admite el registro automático de la EK en el TPM. Para
+quitar la protección por PIN o contraseña de la jerarquía de propietario o de
+aprobación, ejecute una orden como la siguiente:
+'tpm2_changeauth -c <o,e> -p <OLDPW> ""'.
+
+# Subject: A foreign process changed a sysctl systemd-networkd manages
+-- 9cf56b8baf9546cf9478783a8de42113
+Subject: Un proceso ajeno ha cambiado un sysctl gestionado por systemd-networkd
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Otro proceso no relacionado ("@OBJECT_COMM@", PID @OBJECT_PID@) ha cambiado la
+opción de configuración sysctl @SYSCTL@, gestionada por systemd-networkd. Esto
+supone un conflicto de propiedad y probablemente causará problemas más
+adelante.
+
+El valor se ha cambiado a "@NEWVALUE@", cuando debería ser "@OURVALUE@".
+
+# Subject: TPM clear requested
+-- 438188861e0b427a9d638a90487a0ca6
+Subject: Se ha solicitado borrar el TPM
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-tpm2-clear.service(8)
+
+Se ha enviado al firmware una solicitud para borrar el chip de seguridad TPM.
+Esto se hace normalmente como parte de un restablecimiento de fábrica completo,
+y garantiza que en el próximo arranque el firmware restablezca el TPM, tras
+pedir confirmación al usuario de forma interactiva.
+
+Borrar el TPM invalida todas las claves vinculadas a él, incluidas las de
+cifrado de disco completo. Por ello, debe asegurarse de conservar el acceso a
+los recursos importantes por otros medios.
+
+# Subject: Erasing of boot loader EFI variables requested
+-- 7e3ed2117b184dee91b825cfdff46b6e
+Subject: Se ha solicitado borrar las variables EFI del cargador de arranque
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-efivars-clear.service(8)
+
+Se ha enviado a systemd-boot una solicitud para borrar todas las variables EFI
+que pertenecen al cargador de arranque y a systemd. Esto se hace normalmente
+como parte de un restablecimiento de fábrica completo, y garantiza que en el
+próximo arranque systemd-boot borre estas variables (tras pedir confirmación al
+usuario de forma interactiva, salvo que se haya configurado de otro modo) y
+reinicie el sistema.
+
+# Subject: Process @COREDUMP_PID@ (@COREDUMP_COMM@) terminated abnormally
+-- 1f4e0a44a88649939aaea34fc6da8c95
+Subject: El proceso @COREDUMP_PID@ (@COREDUMP_COMM@) ha terminado de forma anómala
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-coredump(8)
+
+El proceso @COREDUMP_PID@ (@COREDUMP_COMM@) ha terminado de forma anómala y ha
+generado una traza de pila.
+
+Esto suele indicar un error de programación en el programa que ha fallado, y
+debería notificarse a su proveedor como un defecto. Hay disponible una traza de
+pila del programa que indica dónde se ha producido el problema y que se puede
+utilizar para localizarlo.
+
+# Subject: systemd-oomd killed one or more processes in unit @UNIT@
+-- d989611b15e44c9dbf31e3c81256e4ed
+Subject: systemd-oomd ha matado uno o más procesos de la unidad @UNIT@
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-oomd.service(8)
+
+systemd-oomd ha matado uno o más procesos de la unidad @UNIT@ para hacer frente
+a una situación de falta de memoria en el sistema. Esto suele indicar que al
+sistema le queda poca memoria y que systemd-oomd ha decidido terminar uno o más
+procesos para liberar memoria.
+
+Tenga en cuenta que @UNIT@ puede ser o no la causante de la falta de memoria.
+
+# Subject: No valid unit name can be generated for device @DEVICE@
+-- 010190138f494e29a0ef6669749531aa
+Subject: No se puede generar un nombre de unidad válido para el dispositivo @DEVICE@
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd(1)
+
+Se ha encontrado un dispositivo del kernel, @DEVICE@, cuya identificación no se
+puede convertir en un nombre de unidad de systemd válido. Esto suele indicar
+que hay un problema en la jerarquía de dispositivos (por ejemplo, demasiados
+buses anidados) o en los controladores.
+
+Para dispositivos como este no se creará ninguna unidad .device que siga el
+estado del dispositivo del kernel subyacente y, por tanto, no se podrá
+satisfacer ninguna dependencia de esa unidad.
+
+# Subject: The system clock has been changed
+-- 7db73c8af0d94eeb822ae04323fe6ab6
+Subject: Se ha cambiado el reloj del sistema
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd(1) man:systemd-timesyncd.service(8)
+
+El reloj del sistema se ha movido (@DIRECTION@). La nueva hora es de
+@REALTIME_USEC@ microsegundos desde la época Unix (epoch).
+
+Normalmente, esto solo debería ocurrir si el reloj del sistema está muy mal
+configurado o si el sistema carece de un reloj de hardware con batería (o esta
+se ha agotado).
+
+# Subject: Sending a keep-alive to the hardware watchdog device failed
+-- 8739789eca064325af15a8ed0ecfc556
+Subject: No se ha podido enviar la señal de actividad al dispositivo watchdog de hardware
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd(1)
+
+Se ha producido un error al enviar un mensaje de actividad (keep-alive) al
+dispositivo watchdog de hardware @WATCHDOG_DEVICE@. Esto suele indicar
+problemas del controlador o del hardware.
+
+Si no se envían mensajes de actividad con regularidad al hardware watchdog, el
+sistema podría reiniciarse automáticamente.
+
+# Subject: Opening of the configured watchdog device failed
+-- 375ac151ef9d4de39068b3efbfed0cee
+Subject: No se ha podido abrir el dispositivo watchdog configurado
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd(1)
+
+Se ha producido un error al abrir el dispositivo watchdog de hardware
+@WATCHDOG_DEVICE@. Esto suele indicar una configuración no válida (es decir,
+que no corresponde al sistema local) o problemas del controlador o del
+hardware.
+
+Si el uso del watchdog está configurado, pero no se puede abrir el hardware
+watchdog, el sistema no estará protegido por este mecanismo.
+
+# Subject: Unit ordering cycle found
+-- f27a3f94406a4783b946a9bc849e9452
+Subject: Se ha encontrado un ciclo de ordenación entre unidades
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd(1)
+
+Se ha iniciado una transacción de unidades (con identificador @TRANSACTION_ID@)
+que contiene un ciclo de ordenación, es decir, una unidad cuyo inicio se ha
+solicitado (directamente, o indirectamente por una dependencia de requisito
+como Wants= o Requires=) está ordenada antes que otra unidad (mediante
+After=/Before=), pero esta última también está ordenada antes que la primera
+por alguna dependencia (directa o indirecta).
+
+Los ciclos de ordenación constan de al menos dos unidades, pero pueden incluir
+muchas más. Suelen indicar un error en las definiciones de las unidades, ya
+que, conceptualmente, una unidad no puede ejecutarse a la vez antes y después
+de otra: debe estar ordenada estrictamente antes o después.
+
+El ciclo de ordenación se muestra en el mensaje del registro. Se intentará
+eliminar trabajos de unidades de la transacción para que esta se complete al
+menos en parte. Tenga en cuenta que romper el ciclo de este modo no corrige el
+problema, solo intenta que el resultado sea menos problemático.
+
+La solución correcta es analizar el ciclo en cuestión y romperlo en el lugar
+adecuado, eliminando las líneas After= o Before= que correspondan de uno o más
+de los archivos de unidad implicados.
+
+# Subject: Unit job deleted due to an ordering cycle
+-- 5084367542f7472dbc6a94125d5debce
+Subject: Se ha eliminado un trabajo de unidad debido a un ciclo de ordenación
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd(1)
+
+Para resolver un ciclo de ordenación entre unidades añadidas a una transacción,
+se ha eliminado un trabajo de esa transacción.
+
+El trabajo eliminado es "@DELETED_TYPE@", de la unidad @DELETED_UNIT@.
+
+El trabajo se elimina para minimizar el efecto negativo del ciclo de
+ordenación. Esto no corrige el problema de fondo, que es un error en los
+archivos de unidad implicados. El trabajo eliminado podría ser fundamental para
+que funcionen las demás unidades de la transacción, que por tanto podrían
+fallar.
+
+# Subject: Unable to break ordering cycle between units
+-- b3112ddad19045538c76685ba5918a80
+Subject: No se ha podido romper el ciclo de ordenación entre unidades
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd(1)
+
+Se ha intentado sin éxito romper un ciclo de ordenación entre unidades cuyos
+trabajos se han puesto en cola como parte de una transacción. La transacción
+fallará.
+
+# Subject: Non-system user or group used for device ownership
+-- 3405205d368e49feb5ab3925fee13874
+Subject: Un usuario o grupo que no es del sistema figura como propietario de un dispositivo
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd(1) man:systemd-udevd(8) man:systemd-networkd(8)
+
+La propiedad de un dispositivo gestionado por systemd-udevd o systemd-networkd
+está asignada a un usuario o grupo "normal" (que no es del sistema).
+Actualmente se permite por compatibilidad, pero está obsoleto y se desaconseja.
+Ser propietario de un nodo de dispositivo otorga privilegios para cambiar las
+ACL, el grupo y el modo de acceso, o para establecer etiquetas o atributos
+extendidos. Esto crea un conflicto de gestión, porque tanto udev como el
+usuario pueden cambiar estos atributos. Además, los nodos de dispositivo
+aparecen al principio del arranque, mientras que los usuarios normales pueden
+aparecer más tarde.
+
+Para los dispositivos gestionados por systemd-udevd se recomienda utilizar en
+su lugar los mecanismos "uaccess"/"xaccess", que conceden acceso limitado y
+temporal a los nodos de dispositivo. Consulte sd-login(3).
+
+# Subject: TPM NV index space exhausted, unable to initialize NvPCR
+-- ab984ea008964fb88d6e389fb513fb94
+Subject: Se ha agotado el espacio de índices NV del TPM y no se puede inicializar un NvPCR
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Se ha agotado el espacio de índices NV del módulo de plataforma segura (TPM) y
+no se ha podido inicializar un NvPCR adicional, es decir, un registro de
+configuración de plataforma (PCR) adicional almacenado en índices no volátiles
+(índices NV).
+
+Normalmente esto significa que la memoria persistente para índices NV del TPM
+está ocupada por otros recursos o es muy limitada. Restablecer el TPM podría
+ayudar a recuperar espacio (pero invalidará todas las claves y los recursos
+vinculados al TPM).
+
+# Subject: TPM NV index backed PCRs not supported on the local TPM
+-- 8f07a5b814ca4762b89fcc3082e48aed
+Subject: El TPM local no admite PCR basados en índices NV
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+La compatibilidad del módulo de plataforma segura (TPM) con los índices NV es
+demasiado limitada para implementar correctamente PCR adicionales basados en
+ellos. Los NvPCR no se asignarán ni se inicializarán, y no estarán disponibles
+en el sistema.
+
+# Subject: An optional dependency for @FEATURE@ is not installed
+-- eac6d394c925493deac2ba99f3c2bb11
+Subject: No está instalada una dependencia opcional de @FEATURE@
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+La función @FEATURE@ solicitada depende de un componente opcional que se carga
+durante la ejecución (por ejemplo, una biblioteca compartida abierta mediante
+dlopen(3)), pero ese componente no está instalado en este sistema.
+
+En consecuencia, @FEATURE@ no está disponible y se omite, se desactiva o se
+degrada a un modo alternativo. Consulte en el mensaje de registro adjunto qué
+dependencia concreta falta e instálela para activar @FEATURE@.
+
+# Subject: Unsupported negative group or ACL permissions
+-- 02728c8edba14c4d998d6c619bab8e3c
+Subject: No se admiten permisos negativos de grupo o de ACL
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: https://systemd.io/UIDS-GIDS
+
+El modo de acceso o la ACL de un archivo o directorio concede a su grupo
+propietario, o a un usuario o grupo incluido en la ACL, menos acceso del que
+los permisos de "otros" conceden a todos los demás.
+
+Estos permisos negativos no se admiten. Los procesos pueden abandonar grupos
+suplementarios o cambiar a otros UID y GID, por ejemplo en un espacio de
+nombres de usuario, y a partir de ese momento se les aplican los permisos de
+"otros". Por tanto, la pertenencia a grupos y las entradas de ACL solo se
+pueden utilizar para conceder acceso, nunca para quitarlo. Para restringir el
+acceso, elimine el permiso de "otros".
