@@ -1679,6 +1679,16 @@ int machine_translate_gid(Machine *machine, gid_t gid, gid_t *ret_host_gid) {
         return machine_translate_uid_internal(machine, "gid_map", (uid_t) gid, (uid_t*) ret_host_gid);
 }
 
+bool machine_needs_userns(const Machine *machine) {
+        assert(machine);
+        assert(machine->manager);
+
+        /* The per-user instance is unprivileged, hence it can join the other namespaces of a container
+         * only after it joined the user namespace that owns them. */
+
+        return machine->manager->runtime_scope == RUNTIME_SCOPE_USER;
+}
+
 int machine_open_root_directory(Machine *machine) {
         int r;
 
@@ -1694,7 +1704,7 @@ int machine_open_root_directory(Machine *machine) {
         }
 
         case MACHINE_CONTAINER: {
-                _cleanup_close_ int mntns_fd = -EBADF, root_fd = -EBADF;
+                _cleanup_close_ int mntns_fd = -EBADF, userns_fd = -EBADF, root_fd = -EBADF;
                 _cleanup_(pidref_done) PidRef child = PIDREF_NULL;
                 _cleanup_close_pair_ int errno_pipe_fd[2] = EBADF_PAIR, fd_pass_socket[2] = EBADF_PAIR;
 
@@ -1702,7 +1712,7 @@ int machine_open_root_directory(Machine *machine) {
                                           /* ret_pidns_fd= */ NULL,
                                           &mntns_fd,
                                           /* ret_netns_fd= */ NULL,
-                                          /* ret_userns_fd= */ NULL,
+                                          machine_needs_userns(machine) ? &userns_fd : NULL,
                                           &root_fd);
                 if (r < 0)
                         return log_debug_errno(r, "Failed to open mount namespace of machine '%s': %m", machine->name);
@@ -1722,7 +1732,7 @@ int machine_open_root_directory(Machine *machine) {
                                 /* pidns_fd= */  -EBADF,
                                 mntns_fd,
                                 /* netns_fd= */  -EBADF,
-                                /* userns_fd= */ -EBADF,
+                                userns_fd,
                                 root_fd,
                                 &child);
                 if (r < 0)

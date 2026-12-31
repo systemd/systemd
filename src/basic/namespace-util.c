@@ -180,7 +180,7 @@ int pidref_namespace_open(
                 const char *root;
 
                 root = procfs_file_alloca(pidref->pid, "root");
-                root_fd = xopenat(AT_FDCWD, root, O_DIRECTORY);
+                root_fd = xopenat(AT_FDCWD, root, O_PATH|O_DIRECTORY);
                 if (root_fd == -ENOENT && proc_mounted() == 0)
                         return -ENOSYS;
                 if (root_fd < 0)
