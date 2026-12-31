@@ -21,7 +21,6 @@ static int check_etc_passwd_collisions(
                 const char *name,
                 uid_t uid) {
 
-        _cleanup_fclose_ FILE *f = NULL;
         int r;
 
         assert(name || uid_is_valid(uid));
@@ -29,26 +28,27 @@ static int check_etc_passwd_collisions(
         if (!directory)
                 return 0;
 
-        r = chase_and_fopen_unlocked("/etc/passwd", directory, CHASE_PREFIX_ROOT, "re", /* ret_path= */ NULL, &f);
-        if (r == -ENOENT)
-                return 0; /* no user database? then no user, hence no collision */
-        if (r < 0)
-                return log_error_errno(r, "Failed to open /etc/passwd of machine: %m");
+        STRV_FOREACH(fname, PASSWD_FILES) {
+                _cleanup_fclose_ FILE *f = NULL;
 
-        for (;;) {
-                struct passwd *pw;
-
-                r = fgetpwent_sane(f, &pw);
+                r = chase_and_fopen_unlocked(*fname, directory, CHASE_PREFIX_ROOT, "re", /* ret_path= */ NULL, &f);
+                if (r == -ENOENT)
+                        continue; /* no user database? then no user, hence no collision */
                 if (r < 0)
-                        return log_error_errno(r, "Failed to iterate through /etc/passwd of machine: %m");
-                if (r == 0) /* EOF */
-                        return 0; /* no collision */
+                        return log_error_errno(r, "Failed to open %s of machine: %m", *fname);
 
-                if (name && streq_ptr(pw->pw_name, name))
-                        return 1; /* name collision */
-                if (uid_is_valid(uid) && pw->pw_uid == uid)
-                        return 1; /* UID collision */
+                struct passwd *pw;
+                while ((r = fgetpwent_sane(f, &pw)) > 0) {
+                        if (name && streq_ptr(pw->pw_name, name))
+                                return 1; /* name collision */
+                        if (uid_is_valid(uid) && pw->pw_uid == uid)
+                                return 1; /* UID collision */
+                }
+                if (r < 0)
+                        return log_error_errno(r, "Failed to iterate through %s of machine: %m", *fname);
         }
+
+        return 0; /* no collision */
 }
 
 static int check_etc_group_collisions(
@@ -56,7 +56,6 @@ static int check_etc_group_collisions(
                 const char *name,
                 gid_t gid) {
 
-        _cleanup_fclose_ FILE *f = NULL;
         int r;
 
         assert(name || gid_is_valid(gid));
@@ -64,26 +63,27 @@ static int check_etc_group_collisions(
         if (!directory)
                 return 0;
 
-        r = chase_and_fopen_unlocked("/etc/group", directory, CHASE_PREFIX_ROOT, "re", /* ret_path= */ NULL, &f);
-        if (r == -ENOENT)
-                return 0; /* no group database? then no group, hence no collision */
-        if (r < 0)
-                return log_error_errno(r, "Failed to open /etc/group of machine: %m");
+        STRV_FOREACH(fname, GROUP_FILES) {
+                _cleanup_fclose_ FILE *f = NULL;
 
-        for (;;) {
-                struct group *gr;
-
-                r = fgetgrent_sane(f, &gr);
+                r = chase_and_fopen_unlocked(*fname, directory, CHASE_PREFIX_ROOT, "re", /* ret_path= */ NULL, &f);
+                if (r == -ENOENT)
+                        continue; /* no group database? then no group, hence no collision */
                 if (r < 0)
-                        return log_error_errno(r, "Failed to iterate through /etc/group of machine: %m");
-                if (r == 0)
-                        return 0; /* no collision */
+                        return log_error_errno(r, "Failed to open %s of machine: %m", *fname);
 
-                if (name && streq_ptr(gr->gr_name, name))
-                        return 1; /* name collision */
-                if (gid_is_valid(gid) && gr->gr_gid == gid)
-                        return 1; /* gid collision */
+                struct group *gr;
+                while ((r = fgetgrent_sane(f, &gr)) > 0) {
+                        if (name && streq_ptr(gr->gr_name, name))
+                                return 1; /* name collision */
+                        if (gid_is_valid(gid) && gr->gr_gid == gid)
+                                return 1; /* GID collision */
+                }
+                if (r < 0)
+                        return log_error_errno(r, "Failed to iterate through %s of machine: %m", *fname);
         }
+
+        return 0; /* no collision */
 }
 
 static int convert_user(
