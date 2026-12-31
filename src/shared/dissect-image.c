@@ -5421,6 +5421,53 @@ int mount_image_privately_full(
         return 0;
 }
 
+int mount_image_privately_as_root(
+                const char *image,
+                const ImagePolicy *image_policy,
+                DissectImageFlags flags,
+                char **root_variable,
+                char **ret_directory,
+                LoopDevice **ret_loop_device) {
+
+        _cleanup_(loop_device_unrefp) LoopDevice *d = NULL;
+        _cleanup_(umount_and_freep) char *dir = NULL;
+        _cleanup_free_ char *copy = NULL;
+        int r;
+
+        assert(root_variable);
+        assert(ret_directory);
+        assert(ret_loop_device);
+
+        /* Common implementation of the --image= switch of our tools: mounts the image like
+         * mount_image_privately_interactively(), and then sets *root_variable (i.e. what --root= would set) to
+         * where we mounted it. Note that the two strings have separate lifecycles: freeing *ret_directory is
+         * supposed to unmount the image, freeing *root_variable is not.
+         *
+         * If no image is specified this is a NOP, and *root_variable is left untouched (it might be set already,
+         * due to --root=). Returns > 0 if an image was mounted, 0 if not. */
+
+        if (!image) {
+                *ret_directory = NULL;
+                *ret_loop_device = NULL;
+                return 0;
+        }
+
+        assert(!*root_variable); /* --image= and --root= are mutually exclusive */
+
+        r = mount_image_privately_interactively(image, image_policy, flags, &dir, /* ret_dir_fd= */ NULL, &d);
+        if (r < 0)
+                return r;
+
+        copy = strdup(dir);
+        if (!copy)
+                return log_oom();
+
+        *root_variable = TAKE_PTR(copy);
+        *ret_directory = TAKE_PTR(dir);
+        *ret_loop_device = TAKE_PTR(d);
+        return 1;
+}
+
 static bool mount_options_relax_extension_release_checks(const MountOptions *options) {
         if (!options)
                 return false;

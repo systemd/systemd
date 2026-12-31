@@ -13502,40 +13502,30 @@ static int run(int argc, char *argv[]) {
         if (r < 0)
                 return r;
 
-        if (arg_image) {
-                assert(!arg_root);
-
-                /* Mount this strictly read-only: we shall modify the partition table, not the file
-                 * systems */
-                r = mount_image_privately_interactively(
-                                arg_image,
-                                arg_image_policy,
-                                DISSECT_IMAGE_MOUNT_READ_ONLY |
-                                (arg_node ? DISSECT_IMAGE_DEVICE_READ_ONLY : 0) | /* If a different node to make changes to is specified let's open the device in read-only mode) */
-                                DISSECT_IMAGE_GPT_ONLY |
-                                DISSECT_IMAGE_RELAX_VAR_CHECK |
-                                DISSECT_IMAGE_USR_NO_ROOT |
-                                DISSECT_IMAGE_REQUIRE_ROOT |
-                                DISSECT_IMAGE_ALLOW_USERSPACE_VERITY,
-                                &mounted_dir,
-                                /* ret_dir_fd= */ NULL,
-                                &loop_device);
-                if (r < 0)
-                        return r;
-
-                arg_root = strdup(mounted_dir);
-                if (!arg_root)
+        /* Mount this strictly read-only: we shall modify the partition table, not the file systems */
+        r = mount_image_privately_as_root(
+                        arg_image,
+                        arg_image_policy,
+                        DISSECT_IMAGE_MOUNT_READ_ONLY |
+                        (arg_node ? DISSECT_IMAGE_DEVICE_READ_ONLY : 0) | /* If a different node to make changes to is specified let's open the device in read-only mode) */
+                        DISSECT_IMAGE_GPT_ONLY |
+                        DISSECT_IMAGE_RELAX_VAR_CHECK |
+                        DISSECT_IMAGE_USR_NO_ROOT |
+                        DISSECT_IMAGE_REQUIRE_ROOT |
+                        DISSECT_IMAGE_ALLOW_USERSPACE_VERITY,
+                        &arg_root,
+                        &mounted_dir,
+                        &loop_device);
+        if (r < 0)
+                return r;
+        if (r > 0 && !arg_node && !arg_node_none) {
+                arg_node = strdup(loop_device->node);
+                if (!arg_node)
                         return log_oom();
 
-                if (!arg_node && !arg_node_none) {
-                        arg_node = strdup(loop_device->node);
-                        if (!arg_node)
-                                return log_oom();
-
-                        /* Remember that the device we are about to manipulate is actually the one we
-                         * allocated here, and thus to increase its backing file we know what to do */
-                        node_is_our_loop = true;
-                }
+                /* Remember that the device we are about to manipulate is actually the one we
+                 * allocated here, and thus to increase its backing file we know what to do */
+                node_is_our_loop = true;
         }
 
         if (!arg_copy_source && arg_root) {
