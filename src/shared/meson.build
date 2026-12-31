@@ -302,6 +302,7 @@ shared_sources = files(
         'wall.c',
         'watchdog.c',
         'wifi-util.c',
+        'worker-pool.c',
         'xattr-match.c',
         'xml.c',
 )
