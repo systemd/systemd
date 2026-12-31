@@ -56,10 +56,15 @@ case "$COMMAND" in
             exit 0
         fi
         [ "$KERNEL_INSTALL_VERBOSE" -gt 0 ] && \
-            echo "Removing ${LOADER_ENTRY%.conf}*.conf"
-        exec rm -f \
+            echo "Removing $LOADER_ENTRY and ${LOADER_ENTRY%.conf}+*.conf"
+        for loaderentry in \
             "$LOADER_ENTRY" \
-            "${LOADER_ENTRY%.conf}"*".conf"
+            "${LOADER_ENTRY%.conf}+"*.conf
+        do
+            [ "$loaderentry" = "${LOADER_ENTRY%.conf}+*.conf" ] && continue
+            rm -f "$loaderentry"
+        done
+        exit 0
         ;;
     add)
         ;;
