@@ -805,7 +805,7 @@ bind_user_cleanup() {
 }
 
 testcase_bind_user() {
-    local root
+    local root dir
 
     root="$(mktemp -d /var/lib/machines/TEST-13-NSPAWN.bind-user.XXX)"
     create_dummy_container "$root"
@@ -833,21 +833,23 @@ testcase_bind_user() {
     chown -R root:root "$root"
 
     # User/group name collision
-    echo "nspawn-bind-user-2:x:1000:1000:nspawn-bind-user-2:/home/nspawn-bind-user-2:/bin/bash" >"$root/etc/passwd"
-    (! systemd-nspawn --directory="$root" \
-                      --private-users=pick \
-                      --bind-user=nspawn-bind-user-1 \
-                      --bind-user=nspawn-bind-user-2 \
-                      true)
-    rm -f "$root/etc/passwd"
+    for dir in etc usr/lib; do
+        echo "nspawn-bind-user-2:x:1000:1000:nspawn-bind-user-2:/home/nspawn-bind-user-2:/bin/bash" >"$root/$dir/passwd"
+        (! systemd-nspawn --directory="$root" \
+                          --private-users=pick \
+                          --bind-user=nspawn-bind-user-1 \
+                          --bind-user=nspawn-bind-user-2 \
+                          true)
+        rm -f "$root/$dir/passwd"
 
-    echo "nspawn-bind-user-2:x:1000:" >"$root/etc/group"
-    (! systemd-nspawn --directory="$root" \
-                      --private-users=pick \
-                      --bind-user=nspawn-bind-user-1 \
-                      --bind-user=nspawn-bind-user-2 \
-                      true)
-    rm -f "$root/etc/group"
+        echo "nspawn-bind-user-2:x:1000:" >"$root/$dir/group"
+        (! systemd-nspawn --directory="$root" \
+                          --private-users=pick \
+                          --bind-user=nspawn-bind-user-1 \
+                          --bind-user=nspawn-bind-user-2 \
+                          true)
+        rm -f "$root/$dir/group"
+    done
 
     rm -fr "$root"
 }
