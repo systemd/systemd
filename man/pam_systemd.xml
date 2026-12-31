@@ -57,7 +57,8 @@
       <listitem><para>The <literal>$TZ</literal>, <literal>$EMAIL</literal> and <literal>$LANG</literal>
       environment variables are configured for the user, based on the respective data from the user's JSON
       record (if it is defined). Moreover, any environment variables explicitly configured in the user record
-      are imported, and the umask, nice level, and resource limits initialized.</para></listitem>
+      are imported, and the umask, nice level, and resource limits initialized. Environment variables initialized
+      by this module itself (see below) take precedence over those configured in the user record.</para></listitem>
     </orderedlist>
 
     <para>On logout, this module ensures the following:</para>

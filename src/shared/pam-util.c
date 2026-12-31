@@ -7,6 +7,7 @@
 
 #include <security/pam_ext.h>
 #include <syslog.h>
+#include <unistd.h>
 
 #include "sd-bus.h"
 
@@ -18,6 +19,7 @@
 #include "process-util.h"
 #include "stdio-util.h"
 #include "string-util.h"
+#include "strv.h"
 
 DLSYM_PROTOTYPE(pam_acct_mgmt) = NULL;
 DLSYM_PROTOTYPE(pam_close_session) = NULL;
@@ -194,6 +196,41 @@ void pam_bus_data_disconnectp(PamBusData **_d) {
         /* Note, the pam_set_data() call will invalidate 'd', don't access here anymore */
 }
 
+static int pam_open_system_bus(sd_bus **ret) {
+        _cleanup_(sd_bus_close_unrefp) sd_bus *bus = NULL;
+        int r;
+
+        assert(ret);
+
+        /* Much like sd_bus_open_system(), but always uses the default address of the system bus, and doesn't
+         * check the environment. PAM modules run within arbitrary programs, which manage their environment
+         * block in their own ways, and we always want to talk to the same services regardless of that. */
+
+        r = sd_bus_new(&bus);
+        if (r < 0)
+                return r;
+
+        r = sd_bus_set_address(bus, DEFAULT_SYSTEM_BUS_ADDRESS);
+        if (r < 0)
+                return r;
+
+        r = sd_bus_set_bus_client(bus, true);
+        if (r < 0)
+                return r;
+
+        /* Set the default timeout explicitly, so that $SYSTEMD_BUS_TIMEOUT is not consulted. */
+        r = sd_bus_set_method_call_timeout(bus, BUS_DEFAULT_TIMEOUT);
+        if (r < 0)
+                return r;
+
+        r = sd_bus_start(bus);
+        if (r < 0)
+                return r;
+
+        *ret = TAKE_PTR(bus);
+        return 0;
+}
+
 int pam_acquire_bus_connection(
                 pam_handle_t *pamh,
                 const char *module_name,
@@ -229,7 +266,7 @@ int pam_acquire_bus_connection(
                 .pam_handle = pamh,
         };
 
-        r = sd_bus_open_system(&d->bus);
+        r = pam_open_system_bus(&d->bus);
         if (r < 0)
                 return pam_syslog_errno(pamh, LOG_ERR, r, "Failed to connect to system bus: %m");
 
@@ -270,6 +307,74 @@ int pam_get_bus_data(pam_handle_t *pamh, const char *module_name, PamBusData **r
 
         *ret = d;
         return PAM_SUCCESS;
+}
+
+static void pam_cleanup_strv(pam_handle_t *pamh, void *data, int error_status) {
+        strv_free(data);
+}
+
+int pam_save_environ(pam_handle_t *pamh) {
+        int r;
+
+        assert(pamh);
+
+        /* Stores a copy of the process' environment block in the PAM handle, so that pam_swap_environ() can
+         * later switch back to it. If there's already a copy stored we'll keep it, i.e. the earliest copy
+         * wins. This is shared between our modules. */
+
+        const void *p = NULL;
+        r = sym_pam_get_data(pamh, "systemd.environ", &p);
+        if (r == PAM_SUCCESS && p)
+                return PAM_SUCCESS;
+        if (!IN_SET(r, PAM_SUCCESS, PAM_NO_MODULE_DATA))
+                return pam_syslog_pam_error(pamh, LOG_ERR, r, "Failed to get saved environment block: @PAMERR@");
+
+        _cleanup_strv_free_ char **copy = strv_copy(environ);
+        if (!copy)
+                return pam_log_oom(pamh);
+
+        r = sym_pam_set_data(pamh, "systemd.environ", copy, pam_cleanup_strv);
+        if (r != PAM_SUCCESS)
+                return pam_syslog_pam_error(pamh, LOG_ERR, r, "Failed to save environment block: @PAMERR@");
+
+        TAKE_PTR(copy);
+        return PAM_SUCCESS;
+}
+
+int pam_swap_environ(pam_handle_t *pamh, char ***ret_previous) {
+        int r;
+
+        assert(pamh);
+        assert(ret_previous);
+
+        /* Switches the process' environment block to the copy saved via pam_save_environ(), if there is one,
+         * and returns the previous one, for use with pam_restore_environp(). If there's no saved copy this is
+         * a NOP, and we return POINTER_MAX (as opposed to NULL, which is a valid value for environ).
+         *
+         * NB: do not call setenv() and friends until the environment block is restored! libc might reallocate
+         * the block it allocated earlier, and thus invalidate the pointer we return here. */
+
+        const void *p = NULL;
+        r = sym_pam_get_data(pamh, "systemd.environ", &p);
+        if (!IN_SET(r, PAM_SUCCESS, PAM_NO_MODULE_DATA))
+                return pam_syslog_pam_error(pamh, LOG_ERR, r, "Failed to get saved environment block: @PAMERR@");
+        if (r == PAM_NO_MODULE_DATA || !p) {
+                *ret_previous = POINTER_MAX;
+                return PAM_SUCCESS;
+        }
+
+        *ret_previous = (char**) p;
+        SWAP_TWO(environ, *ret_previous);
+        return PAM_SUCCESS;
+}
+
+void pam_restore_environp(char ***previous) {
+        assert(previous);
+
+        /* Reverts what pam_swap_environ() did (for use via _cleanup_()) */
+
+        if (*previous != POINTER_MAX)
+                SWAP_TWO(environ, *previous);
 }
 
 void pam_cleanup_free(pam_handle_t *pamh, void *data, int error_status) {
