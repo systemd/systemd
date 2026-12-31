@@ -120,6 +120,87 @@
   </refsect1>
 
   <refsect1>
+    <title>Units expected on all systems</title>
+
+    <para>The following units should be present for the standard boot and shutdown behavior of the system
+    service manager:</para>
+
+    <itemizedlist>
+      <listitem><para>For boot-up: <filename>default.target</filename>,
+      <filename>multi-user.target</filename>,
+      <filename>basic.target</filename>, <filename>sysinit.target</filename>,
+      <filename>local-fs-pre.target</filename>, <filename>local-fs.target</filename>,
+      <filename>swap.target</filename>, <filename>sockets.target</filename>,
+      <filename>timers.target</filename>, <filename>paths.target</filename> and
+      <filename>slices.target</filename>. Usually, <filename>default.target</filename> is a symlink to
+      <filename>multi-user.target</filename> or <filename>graphical.target</filename>.
+      <filename>graphical.target</filename> requires <filename>multi-user.target</filename>; a minimal system
+      that boots to <filename>multi-user.target</filename> does not need
+      <filename>graphical.target</filename>.</para></listitem>
+
+      <listitem><para>For shutdown and reboot: <filename>shutdown.target</filename>,
+      <filename>umount.target</filename> and <filename>final.target</filename>, together with the targets for
+      the operations the system supports: <filename>halt.target</filename>,
+      <filename>poweroff.target</filename>, <filename>reboot.target</filename>,
+      <filename>kexec.target</filename>, <filename>soft-reboot.target</filename> and
+      <filename>exit.target</filename>. Each of these targets requires its corresponding service,
+      <filename>systemd-halt.service</filename>, <filename>systemd-poweroff.service</filename>,
+      <filename>systemd-reboot.service</filename>, <filename>systemd-kexec.service</filename>,
+      <filename>systemd-soft-reboot.service</filename> or
+      <filename>systemd-exit.service</filename>, respectively.</para></listitem>
+
+      <listitem><para>For recovery from boot failures:
+      <filename>rescue.target</filename> with <filename>rescue.service</filename>, and
+      <filename>emergency.target</filename> with <filename>emergency.service</filename>.</para></listitem>
+    </itemizedlist>
+
+    <para>Since version 262, the system service manager contains built-in copies of
+    <filename>basic.target</filename>, <filename>exit.target</filename>, <filename>final.target</filename>,
+    <filename>graphical.target</filename>, <filename>halt.target</filename>, <filename>kexec.target</filename>,
+    <filename>multi-user.target</filename>, <filename>poweroff.target</filename>,
+    <filename>reboot.target</filename>, <filename>shutdown.target</filename>,
+    <filename>sigpwr.target</filename>, <filename>soft-reboot.target</filename>,
+    <filename>sysinit.target</filename>, <filename>umount.target</filename>, and the six shutdown services
+    listed above. It uses these copies only when no corresponding unit file is found on disk. Unit files on
+    disk, including masks, take precedence. The user service manager does not use these built-in copies.
+    <filename>default.target</filename> itself is not built in; if it is missing, systemd falls back to the
+    target configured at build time, as described under <filename>default.target</filename> below.</para>
+
+    <para><varname>Requires=</varname> dependencies must be satisfied: for example,
+    <filename>multi-user.target</filename> requires <filename>basic.target</filename>, which requires
+    <filename>sysinit.target</filename>, and system services require <filename>sysinit.target</filename> by
+    default. A missing unit that is pulled in only by <varname>Wants=</varname>, such as
+    <filename>local-fs.target</filename> or <filename>sockets.target</filename>, does not by itself prevent
+    boot-up. Any units pulled in through the missing target via its <filename>.wants/</filename> or
+    <filename>.requires/</filename> directories are not started through it, however.</para>
+
+    <para><filename>-.mount</filename>, <filename>-.slice</filename>, <filename>system.slice</filename> and
+    <filename>init.scope</filename> are created by the system service manager itself and do not need unit
+    files on disk.</para>
+
+    <para>An initrd that runs systemd should additionally provide <filename>initrd.target</filename>, together
+    with <filename>initrd-fs.target</filename>, <filename>initrd-root-device.target</filename>,
+    <filename>initrd-root-fs.target</filename> and <filename>initrd-usr-fs.target</filename>.
+    <filename>initrd.target</filename> requires <filename>basic.target</filename>. These initrd targets are
+    not built into the service manager. They are only installed if systemd was built with initrd
+    support.</para>
+
+    <para>Other special units are needed only for the corresponding functionality. Some are installed only
+    if the corresponding feature was enabled at build time, for example
+    <filename>cryptsetup.target</filename>, <filename>machines.target</filename> and
+    <filename>sleep.target</filename>. Others are conventions and need to be provided by another component:
+    <filename>dbus.service</filename>, <filename>dbus.socket</filename> and
+    <filename>display-manager.service</filename>. <filename>kbrequest.target</filename> is not installed by
+    systemd and is only used if an administrator or another component creates it.</para>
+
+    <para>The user service manager should be provided with its own
+    <filename>default.target</filename>, <filename>basic.target</filename>,
+    <filename>sockets.target</filename>, <filename>timers.target</filename>,
+    <filename>paths.target</filename>, <filename>shutdown.target</filename>,
+    <filename>exit.target</filename> and <filename>systemd-exit.service</filename>.</para>
+  </refsect1>
+
+  <refsect1>
     <title>Units managed by the system service manager</title>
 
     <refsect2>
