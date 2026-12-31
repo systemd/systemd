@@ -1194,13 +1194,8 @@ int config_parse_duid_type(
                 return 0;
 
         r = extract_first_word(&p, &type_string, ":", /* flags= */ 0);
-        if (r == -ENOMEM)
-                return log_oom();
-        if (r < 0) {
-                log_syntax(unit, LOG_WARNING, filename, line, r,
-                           "Invalid syntax, ignoring: %s", rvalue);
-                return 0;
-        }
+        if (r < 0)
+                return log_syntax_parse_error(unit, filename, line, r, lvalue, rvalue);
         if (r == 0) {
                 log_syntax(unit, LOG_WARNING, filename, line, 0,
                            "Failed to extract DUID type from '%s', ignoring.", rvalue);
@@ -1225,11 +1220,8 @@ int config_parse_duid_type(
         if (!isempty(p)) {
                 usec_t u;
 
-                if (type != DUID_TYPE_LLT) {
-                        log_syntax(unit, LOG_WARNING, filename, line, 0,
-                                   "Invalid syntax, ignoring: %s", rvalue);
-                        return 0;
-                }
+                if (type != DUID_TYPE_LLT)
+                        return log_syntax_parse_error(unit, filename, line, 0, lvalue, rvalue);
 
                 r = parse_timestamp(p, &u);
                 if (r < 0) {
