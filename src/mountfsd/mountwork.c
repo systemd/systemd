@@ -1,16 +1,12 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <linux/loop.h>
-#include <poll.h>
 #include <stdlib.h>
 #include <sys/mount.h>
 #include <unistd.h>
 
-#include "sd-daemon.h"
-#include "sd-event.h"
 #include "sd-varlink.h"
 
-#include "argv-util.h"
 #include "bus-polkit.h"
 #include "chase.h"
 #include "discover-image.h"
@@ -24,7 +20,6 @@
 #include "format-util.h"
 #include "hashmap.h"
 #include "image-policy.h"
-#include "io-util.h"
 #include "iovec-util.h"
 #include "json-util.h"
 #include "loop-util.h"
@@ -44,24 +39,19 @@
 #include "string-util.h"
 #include "strv.h"
 #include "tmpfile-util.h"
-#include "time-util.h"
 #include "uid-classification.h"
 #include "uid-range.h"
 #include "user-util.h"
 #include "varlink-io.systemd.MountFileSystem.h"
 #include "varlink-util.h"
 #include "verbs.h"
+#include "worker-pool.h"
 
 COMMAND(
         "systemd-mountwork\0",
         "Mount disk images on behalf of systemd-mountfsd.",
         .option_namespace = "common",
 );
-
-#define ITERATIONS_MAX 64U
-#define RUNTIME_MAX_USEC (5 * USEC_PER_MINUTE)
-#define PRESSURE_SLEEP_TIME_USEC (50 * USEC_PER_MSEC)
-#define LISTEN_IDLE_USEC (90 * USEC_PER_SEC)
 
 static const ImagePolicy image_policy_untrusted = {
         .n_policies = 2,
@@ -1500,45 +1490,10 @@ fail:
         return r;
 }
 
-static int process_connection(sd_varlink_server *server, int _fd) {
-        _cleanup_close_ int fd = TAKE_FD(_fd); /* always take possession */
-        _cleanup_(sd_varlink_close_unrefp) sd_varlink *vl = NULL;
-        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
-        int r;
-
-        r = sd_event_new(&event);
-        if (r < 0)
-                return r;
-
-        r = sd_varlink_server_attach_event(server, event, /* priority= */ 0);
-        if (r < 0)
-                return log_error_errno(r, "Failed to attach Varlink server to event loop: %m");
-
-        r = sd_varlink_server_add_connection(server, fd, &vl);
-        if (r < 0)
-                return log_error_errno(r, "Failed to add connection: %m");
-
-        TAKE_FD(fd);
-        vl = sd_varlink_ref(vl);
-
-        r = sd_event_loop(event);
-        if (r < 0)
-                return log_error_errno(r, "Failed to run event loop: %m");
-
-        r = sd_varlink_server_detach_event(server);
-        if (r < 0)
-                return log_error_errno(r, "Failed to detach Varlink server from event loop: %m");
-
-        return 0;
-}
-
 static int run(int argc, char *argv[]) {
-        usec_t start_time, listen_idle_usec, last_busy_usec = USEC_INFINITY;
         _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *server = NULL;
         _cleanup_hashmap_free_ Hashmap *polkit_registry = NULL;
-        _cleanup_(pidref_done) PidRef parent = PIDREF_NULL;
-        unsigned n_iterations = 0;
-        int m, listen_fd, r;
+        int r;
 
         LIBBLKID_NOTE(recommended);
         LIBCRYPTO_NOTE(suggested);
@@ -1553,20 +1508,6 @@ static int run(int argc, char *argv[]) {
         r = common_parse_argv_full(argc, argv, /* min_args= */ 0, /* max_args= */ 1, &args);
         if (r <= 0)
                 return r;
-
-        m = sd_listen_fds(/* unset_environment= */ false);
-        if (m < 0)
-                return log_error_errno(m, "Failed to determine number of listening fds: %m");
-        if (m == 0)
-                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "No socket to listen on received.");
-        if (m > 1)
-                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Worker can only listen on a single socket at a time.");
-
-        listen_fd = SD_LISTEN_FDS_START;
-
-        r = fd_nonblock(listen_fd, /* nonblock= */ false);
-        if (r < 0)
-                return log_error_errno(r, "Failed to turn off non-blocking mode for listening socket: %m");
 
         r = varlink_server_new(&server,
                                SD_VARLINK_SERVER_INHERIT_USERDATA|
@@ -1591,79 +1532,11 @@ static int run(int argc, char *argv[]) {
         if (r < 0)
                 return log_error_errno(r, "Failed to enable exit-on-idle mode: %m");
 
-        /* This is state passed to us by our manager rather than a debugging knob, hence use getenv() rather
-         * than secure_getenv() here. */
-        r = getenv_bool("MOUNTFS_FIXED_WORKER");
-        if (r < 0)
-                return log_error_errno(r, "Failed to parse $MOUNTFS_FIXED_WORKER: %m");
-        listen_idle_usec = r ? USEC_INFINITY : LISTEN_IDLE_USEC;
-
-        r = pidref_set_parent(&parent);
-        if (r < 0)
-                return log_error_errno(r, "Failed to acquire pidfd of parent process: %m");
-
-        start_time = now(CLOCK_MONOTONIC);
-
-        for (;;) {
-                _cleanup_close_ int fd = -EBADF;
-                usec_t n;
-
-                /* Exit the worker in regular intervals, to flush out all memory use */
-                if (n_iterations++ > ITERATIONS_MAX) {
-                        log_debug("Exiting worker, processed %u iterations, that's enough.", n_iterations);
-                        break;
-                }
-
-                n = now(CLOCK_MONOTONIC);
-                if (n >= usec_add(start_time, RUNTIME_MAX_USEC)) {
-                        log_debug("Exiting worker, ran for %s, that's enough.",
-                                  FORMAT_TIMESPAN(usec_sub_unsigned(n, start_time), 0));
-                        break;
-                }
-
-                if (last_busy_usec == USEC_INFINITY)
-                        last_busy_usec = n;
-                else if (listen_idle_usec != USEC_INFINITY && n >= usec_add(last_busy_usec, listen_idle_usec)) {
-                        log_debug("Exiting worker, been idle for %s.",
-                                  FORMAT_TIMESPAN(usec_sub_unsigned(n, last_busy_usec), 0));
-                        break;
-                }
-
-                (void) rename_process("systemd-mountwork: waiting...");
-                fd = RET_NERRNO(accept4(listen_fd, NULL, NULL, SOCK_NONBLOCK|SOCK_CLOEXEC));
-                (void) rename_process("systemd-mountwork: processing...");
-
-                if (fd == -EAGAIN)
-                        continue; /* The listening socket has SO_RECVTIMEO set, hence a timeout is expected
-                                   * after a while, let's check if it's time to exit though. */
-                if (fd == -EINTR)
-                        continue; /* Might be that somebody attached via strace, let's just continue in that
-                                   * case */
-                if (fd < 0)
-                        return log_error_errno(fd, "Failed to accept() from listening socket: %m");
-
-                if (now(CLOCK_MONOTONIC) <= usec_add(n, PRESSURE_SLEEP_TIME_USEC)) {
-                        /* We only slept a very short time? If so, let's see if there are more sockets
-                         * pending, and if so, let's ask our parent for more workers */
-
-                        r = fd_wait_for_event(listen_fd, POLLIN, /* timeout= */ 0);
-                        if (r < 0)
-                                return log_error_errno(r, "Failed to test for POLLIN on listening socket: %m");
-
-                        if (FLAGS_SET(r, POLLIN)) {
-                                r = pidref_kill(&parent, SIGUSR2);
-                                if (r == -ESRCH)
-                                        return log_error_errno(r, "Parent already died?");
-                                if (r < 0)
-                                        return log_error_errno(r, "Failed to send SIGUSR2 signal to parent: %m");
-                        }
-                }
-
-                (void) process_connection(server, TAKE_FD(fd));
-                last_busy_usec = USEC_INFINITY;
-        }
-
-        return 0;
+        return worker_run(
+                        server,
+                        "systemd-mountwork",
+                        "MOUNTFS_FIXED_WORKER",
+                        worker_process_connection);
 }
 
 DEFINE_MAIN_FUNCTION(run);
