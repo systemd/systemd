@@ -4595,11 +4595,11 @@ static int uid_shift_pick(uid_t *shift, LockFile *ret_lock_file) {
                 /* Make some superficial checks whether the range is currently known in the user database */
                 if (getpwuid_malloc(candidate, /* ret= */ NULL) >= 0)
                         goto next;
-                if (getpwuid_malloc(candidate + UINT32_C(0xFFFE), /* ret= */ NULL) >= 0)
+                if (getpwuid_malloc(candidate + UID_NOBODY, /* ret= */ NULL) >= 0)
                         goto next;
                 if (getgrgid_malloc(candidate, /* ret= */ NULL) >= 0)
                         goto next;
-                if (getgrgid_malloc(candidate + UINT32_C(0xFFFE), /* ret= */ NULL) >= 0)
+                if (getgrgid_malloc(candidate + GID_NOBODY, /* ret= */ NULL) >= 0)
                         goto next;
 
                 *ret_lock_file = lf;
