@@ -1508,6 +1508,45 @@ TEST(calculate_policy_nv_written) {
         ASSERT_TRUE(digest_check(&d, "af595f3b5b4930da0d29921745c970bea2d8e6cdb9aa7cc40ce4916d0dc185fa"));
 }
 
+TEST(calculate_policy_signed) {
+        TPM2B_DIGEST d;
+
+        DEFINE_HEX_PTR(n, "000be78f74a470dd92e979ca067cdb2293a35f075e8560b436bd2ccea5da21486a07");
+        TPM2B_NAME name = TPM2B_NAME_MAKE(n, n_len);
+
+        digest_init(&d, "0000000000000000000000000000000000000000000000000000000000000000");
+        ASSERT_OK_ZERO(tpm2_calculate_policy_signed(&d, &name));
+        ASSERT_TRUE(digest_check(&d, "bc04b74a35e0b8610fd7610bc883f831f0b7013d0026c1b6f34055b7f5f40f8a"));
+        ASSERT_OK_ZERO(tpm2_calculate_policy_signed(&d, &name));
+        ASSERT_TRUE(digest_check(&d, "74e05ee9cb1b9c730b37d86c5f0d0984dc092fd6d353694c32cbe1cee2e07bc6"));
+}
+
+TEST(calculate_policy_authorize_nv) {
+        TPM2B_DIGEST d;
+
+        DEFINE_HEX_PTR(policy, "c0f52d0be7f6c1666d90a181a99a74b99c5e0bfd00bc52cc27ae0e66d89afcf5");
+        TPM2B_NV_PUBLIC nv_public = {
+                .size = sizeof(TPMS_NV_PUBLIC),
+                .nvPublic = {
+                        .nvIndex = 0x01d10202,
+                        .nameAlg = TPM2_ALG_SHA256,
+                        .attributes = TPMA_NV_OWNERWRITE | TPMA_NV_OWNERREAD,
+                        .authPolicy = TPM2B_DIGEST_MAKE(policy, policy_len),
+                        .dataSize = 32,
+                },
+        };
+
+        digest_init(&d, "0000000000000000000000000000000000000000000000000000000000000000");
+        ASSERT_OK_ZERO(tpm2_calculate_policy_authorize_nv(&nv_public, &d));
+        ASSERT_TRUE(digest_check(&d, "9895f73574c71e58a7505b1903c17af65b6a579d5ceea1d93f9330312634841e"));
+
+        /* TPMA_NV_WRITTEN is implied, hence setting it explicitly must not make a difference */
+        nv_public.nvPublic.attributes |= TPMA_NV_WRITTEN;
+        digest_init(&d, "0000000000000000000000000000000000000000000000000000000000000000");
+        ASSERT_OK_ZERO(tpm2_calculate_policy_authorize_nv(&nv_public, &d));
+        ASSERT_TRUE(digest_check(&d, "9895f73574c71e58a7505b1903c17af65b6a579d5ceea1d93f9330312634841e"));
+}
+
 TEST(calculate_policy_authorize) {
         TPM2B_PUBLIC public;
         TPM2B_DIGEST d;
