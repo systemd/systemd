@@ -340,7 +340,7 @@ static void test_close_all_fds_inner(int (*func)(const int except[], size_t n_ex
         ASSERT_EQ(validate_fds(/* opened= */ true, fds, n_fds), n_fds);
 
         /* Randomized number of fds to keep, but at most every second */
-        n_keep = (random_u64() % (n_fds / 2));
+        n_keep = random_u64_range(n_fds / 2);
 
         /* Now randomly select a number of fds from the array above to keep */
         ASSERT_NOT_NULL(keep = new(int, n_keep));
@@ -348,7 +348,7 @@ static void test_close_all_fds_inner(int (*func)(const int except[], size_t n_ex
                 for (;;) {
                         size_t p;
 
-                        p = random_u64() % n_fds;
+                        p = random_u64_range(n_fds);
                         if (fds[p] >= 0) {
                                 keep[k] = TAKE_FD(fds[p]);
                                 break;

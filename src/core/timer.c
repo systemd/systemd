@@ -359,7 +359,10 @@ static void add_random_delay(Timer *t, usec_t *v) {
         if (*v == USEC_INFINITY)
                 return;
 
-        add = (t->fixed_random_delay ? timer_get_fixed_delay_hash(t) : random_u64()) % t->random_delay_usec;
+        if (t->fixed_random_delay)
+                add = timer_get_fixed_delay_hash(t) % t->random_delay_usec;
+        else
+                add = random_u64_range(t->random_delay_usec);
 
         if (*v + add < *v) /* overflow */
                 *v = (usec_t) -2; /* Highest possible value, that is not USEC_INFINITY */
