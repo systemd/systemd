@@ -686,27 +686,8 @@ bool user_get_idle_hint(User *u, dual_timestamp *ret_timestamp) {
 
         assert(u);
 
-        LIST_FOREACH(sessions_by_user, s, u->sessions) {
-                dual_timestamp k;
-                bool ih;
-
-                if (!SESSION_CLASS_CAN_IDLE(s->class))
-                        continue;
-
-                ih = session_get_idle_hint(s, &k);
-                if (!ih) {
-                        if (!idle_hint) {
-                                if (k.monotonic < ts.monotonic)
-                                        ts = k;
-                        } else {
-                                idle_hint = false;
-                                ts = k;
-                        }
-                } else if (idle_hint) {
-                        if (k.monotonic > ts.monotonic)
-                                ts = k;
-                }
-        }
+        LIST_FOREACH(sessions_by_user, s, u->sessions)
+                session_accumulate_idle_hint(s, &idle_hint, &ts);
 
         if (ret_timestamp)
                 *ret_timestamp = ts;
