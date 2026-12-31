@@ -14,6 +14,7 @@
 # pylint: disable=consider-using-with,wrong-import-position,unspecified-encoding
 # pylint: disable=protected-access,redefined-outer-name
 
+import argparse
 import base64
 import glob
 import hashlib
@@ -172,7 +173,7 @@ def test_apply_config(tmp_path):
     config = tmp_path / 'config1.conf'
     config.write_text(
         textwrap.dedent(
-            f'''
+            '''
         [UKI]
         Linux = LINUX
         Initrd = initrd1 initrd2
@@ -194,7 +195,7 @@ def test_apply_config(tmp_path):
         [PCRSignature:NAME]
         PCRPrivateKey = some/path7
         PCRPublicKey = some/path8
-        Phases = enter-initrd, {':'.join(ukify.KNOWN_PHASES)},
+        Phases = enter-initrd, enter-initrd:leave-initrd:sysinit:ready:shutdown:final,
         '''
         )
     )
@@ -738,12 +739,22 @@ def test_parse_output_invalid(spec):
         ukify.Section.parse_output(spec)
 
 
+def test_parse_phase_paths():
+    assert ukify.parse_phase_paths('enter-initrd, enter-initrd:hibernate-thaw') == [
+        'enter-initrd',
+        'enter-initrd:hibernate-thaw',
+    ]
+
+    with pytest.raises(argparse.ArgumentTypeError):
+        ukify.parse_phase_paths('enter-initrd:foobar')
+
+
 def test_config_priority(tmp_path):
     config = tmp_path / 'config1.conf'
     # config: use pesign and give certdir + certname
     config.write_text(
         textwrap.dedent(
-            f'''
+            '''
         [UKI]
         Linux = LINUX
         Initrd = initrd1 initrd2
@@ -766,7 +777,7 @@ def test_config_priority(tmp_path):
         [PCRSignature:NAME]
         PCRPrivateKey = some/path7
         PCRPublicKey = some/path8
-        Phases = {':'.join(ukify.KNOWN_PHASES)}
+        Phases = enter-initrd:leave-initrd:sysinit:ready:shutdown:final
         '''
         )
     )

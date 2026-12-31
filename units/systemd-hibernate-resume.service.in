@@ -17,7 +17,22 @@ DefaultDependencies=no
 Wants=local-fs-pre.target
 Before=local-fs-pre.target
 
+# We measure the "hibernate-thaw" phase right before resuming, which must happen after "enter-initrd" is
+# measured by systemd-pcrphase-initrd.service. But ordering after that unit here would be a cycle with the
+# software TPM fallback, hence systemd-tpm2-generator adds it where possible. The measurement is made via
+# systemd-pcrextend.socket, which nothing else pulls in in the initrd.
+Wants=systemd-pcrextend.socket
+
+# If the resume succeeds the initrd never gets to the transition to the host, and "leave-initrd" is never
+# measured. Make sure the resume is never attempted once that transition began.
+Conflicts=initrd-switch-root.target
+Before=initrd-switch-root.target
+
 AssertPathExists=/etc/initrd-release
+
+# This only fails if there is a hibernation image, but measuring or resuming didn't work. We cannot continue
+# with a regular boot then, since "hibernate-thaw" might already have been measured.
+FailureAction=reboot-force
 
 [Service]
 Type=oneshot

@@ -45,9 +45,20 @@
     If a stale variable is detected, it would be cleared by
     <filename>systemd-hibernate-clear.service</filename>.</para>
 
-    <para>Failing to initiate a resume is not an error condition. It may mean that there was
-    no resume image (e. g. if the system has been simply powered off and not hibernated).
-    In such cases, the boot is ordinarily continued.</para>
+    <para>Before the resume is initiated it is checked whether the resume device actually contains a
+    hibernation image. If it does not (e.g. because the system has been simply powered off and not
+    hibernated), this is not an error condition, and the boot is ordinarily continued. The same applies if
+    the check fails, or if the kernel does not support hibernation.</para>
+
+    <para>If there is a hibernation image, and the system was booted with a measured unified kernel image
+    (UKI), the string <literal>hibernate-thaw</literal> is measured into TPM2 PCR 11 immediately before the
+    resume is initiated, see
+    <citerefentry><refentrytitle>systemd-pcrphase.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+    for details. The measurement is skipped if no usable TPM2 device is available. If the measurement fails, or
+    if it was made but the system cannot be resumed from the image, the image is invalidated,
+    <filename>systemd-hibernate-resume.service</filename> fails, and the system is rebooted. Specify
+    <varname>noresume</varname> on the kernel command line to boot up without attempting to
+    resume.</para>
   </refsect1>
 
   <refsect1>
@@ -55,6 +66,7 @@
     <para><simplelist type="inline">
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>systemd-hibernate-resume-generator</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd-pcrphase.service</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
     </simplelist></para>
   </refsect1>
 
