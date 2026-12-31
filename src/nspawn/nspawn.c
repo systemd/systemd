@@ -5683,7 +5683,7 @@ static int run_container(
 
                 if (arg_network_veth) {
                         if (arg_userns_mode != USER_NAMESPACE_MANAGED) {
-                                r = setup_veth(arg_machine, pid, veth_name,
+                                r = setup_veth(arg_machine, child_netns_fd, veth_name,
                                                arg_network_bridge || arg_network_zone, &arg_network_provided_mac);
                                 if (r < 0)
                                         return r;
@@ -5729,7 +5729,7 @@ static int run_container(
                         }
                 }
 
-                r = setup_veth_extra(arg_machine, pid, arg_network_veth_extra);
+                r = setup_veth_extra(arg_machine, child_netns_fd, arg_network_veth_extra);
                 if (r < 0)
                         return r;
 
