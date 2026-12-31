@@ -914,8 +914,8 @@ Documentation: https://systemd.io/PORTABLE_SERVICES/
 
 Se ha conectado al sistema un nuevo servicio portátil, @PORTABLE_ROOT@ (con las
 extensiones: @PORTABLE_EXTENSION@), que ya está disponible para usarse. La
-lista de servicios portátiles conectados se puede consultar con "portablectl
-list".
+lista de servicios portátiles conectados se puede consultar con
+"portablectl list".
 
 # Subject: A Portable Service has been detached
 -- 76c5c754d628490d8ecba4c9d042112b
