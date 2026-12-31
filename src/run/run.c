@@ -1441,15 +1441,7 @@ static int transient_service_set_properties(sd_bus_message *m, const char *pty_p
         }
 
         if (!strv_isempty(arg_environment)) {
-                r = sd_bus_message_open_container(m, 'r', "sv");
-                if (r < 0)
-                        return bus_log_create_error(r);
-
-                r = sd_bus_message_append(m, "s", "Environment");
-                if (r < 0)
-                        return bus_log_create_error(r);
-
-                r = sd_bus_message_open_container(m, 'v', "as");
+                r = bus_message_open_property(m, "Environment", "as");
                 if (r < 0)
                         return bus_log_create_error(r);
 
@@ -1457,11 +1449,7 @@ static int transient_service_set_properties(sd_bus_message *m, const char *pty_p
                 if (r < 0)
                         return bus_log_create_error(r);
 
-                r = sd_bus_message_close_container(m);
-                if (r < 0)
-                        return bus_log_create_error(r);
-
-                r = sd_bus_message_close_container(m);
+                r = bus_message_close_property(m);
                 if (r < 0)
                         return bus_log_create_error(r);
         }
