@@ -5492,10 +5492,28 @@ int tpm2_calculate_nv_index_name(const TPMS_NV_PUBLIC *nvpublic, TPM2B_NAME *ret
         return 0;
 }
 
+static int tpm2_marshal_policy_command(TPM2_CC command, uint8_t ret[static sizeof(TPM2_CC)]) {
+        size_t offset = 0;
+        TSS2_RC rc;
+
+        assert(ret);
+
+        /* Serializes the command code the way it is hashed into policy digests */
+
+        rc = sym_Tss2_MU_TPM2_CC_Marshal(command, ret, sizeof(TPM2_CC), &offset);
+        if (rc != TSS2_RC_SUCCESS)
+                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
+                                       "Failed to marshal policy command 0x%" PRIx32 ": %s", command, sym_Tss2_RC_Decode(rc));
+
+        if (offset != sizeof(TPM2_CC))
+                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
+                                       "Offset 0x%zx wrong after marshalling policy command 0x%" PRIx32, offset, command);
+
+        return 0;
+}
+
 /* Extend 'digest' with the PolicyAuthValue calculated hash. */
 int tpm2_calculate_policy_auth_value(TPM2B_DIGEST *digest) {
-        TPM2_CC command = TPM2_CC_PolicyAuthValue;
-        TSS2_RC rc;
         int r;
 
         assert(digest);
@@ -5505,19 +5523,12 @@ int tpm2_calculate_policy_auth_value(TPM2B_DIGEST *digest) {
         if (r < 0)
                 return r;
 
-        uint8_t buf[sizeof(command)];
-        size_t offset = 0;
+        uint8_t command[sizeof(TPM2_CC)];
+        r = tpm2_marshal_policy_command(TPM2_CC_PolicyAuthValue, command);
+        if (r < 0)
+                return r;
 
-        rc = sym_Tss2_MU_TPM2_CC_Marshal(command, buf, sizeof(buf), &offset);
-        if (rc != TSS2_RC_SUCCESS)
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Failed to marshal PolicyAuthValue command: %s", sym_Tss2_RC_Decode(rc));
-
-        if (offset != sizeof(command))
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Offset 0x%zx wrong after marshalling PolicyAuthValue command", offset);
-
-        r = tpm2_digest_buffer(TPM2_ALG_SHA256, digest, buf, offset, /* extend= */ true);
+        r = tpm2_digest_buffer(TPM2_ALG_SHA256, digest, command, sizeof(command), /* extend= */ true);
         if (r < 0)
                 return r;
 
@@ -5554,8 +5565,6 @@ int tpm2_policy_auth_value(
 
 /* Extend 'digest' with the PolicyNvWritten calculated hash. */
 int tpm2_calculate_policy_nv_written(bool written_set, TPM2B_DIGEST *digest) {
-        TPM2_CC command = TPM2_CC_PolicyNvWritten;
-        TSS2_RC rc;
         int r;
 
         assert(digest);
@@ -5565,22 +5574,15 @@ int tpm2_calculate_policy_nv_written(bool written_set, TPM2B_DIGEST *digest) {
         if (r < 0)
                 return r;
 
-        uint8_t buf[sizeof(command)];
-        size_t offset = 0;
-
-        rc = sym_Tss2_MU_TPM2_CC_Marshal(command, buf, sizeof(buf), &offset);
-        if (rc != TSS2_RC_SUCCESS)
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Failed to marshal PolicyNvWritten command: %s", sym_Tss2_RC_Decode(rc));
-
-        if (offset != sizeof(command))
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Offset 0x%zx wrong after marshalling PolicyNvWritten command", offset);
+        uint8_t command[sizeof(TPM2_CC)];
+        r = tpm2_marshal_policy_command(TPM2_CC_PolicyNvWritten, command);
+        if (r < 0)
+                return r;
 
         uint8_t written_byte = written_set ? TPM2_YES : TPM2_NO;
 
         struct iovec data[] = {
-                IOVEC_MAKE(buf, offset),
+                IOVEC_MAKE(command, sizeof(command)),
                 IOVEC_MAKE(&written_byte, sizeof(written_byte)),
         };
         r = tpm2_digest_many(TPM2_ALG_SHA256, digest, data, ELEMENTSOF(data), /* extend= */ true);
@@ -5622,8 +5624,6 @@ int tpm2_policy_nv_written(
 
 /* Extend 'digest' with the PolicySigned calculated hash. */
 int tpm2_calculate_policy_signed(TPM2B_DIGEST *digest, const TPM2B_NAME *name) {
-        TPM2_CC command = TPM2_CC_PolicySigned;
-        TSS2_RC rc;
         int r;
 
         assert(digest);
@@ -5634,20 +5634,13 @@ int tpm2_calculate_policy_signed(TPM2B_DIGEST *digest, const TPM2B_NAME *name) {
         if (r < 0)
                 return r;
 
-        uint8_t buf[sizeof(command)];
-        size_t offset = 0;
-
-        rc = sym_Tss2_MU_TPM2_CC_Marshal(command, buf, sizeof(buf), &offset);
-        if (rc != TSS2_RC_SUCCESS)
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Failed to marshal PolicySigned command: %s", sym_Tss2_RC_Decode(rc));
-
-        if (offset != sizeof(command))
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Offset 0x%zx wrong after marshalling PolicySigned command", offset);
+        uint8_t command[sizeof(TPM2_CC)];
+        r = tpm2_marshal_policy_command(TPM2_CC_PolicySigned, command);
+        if (r < 0)
+                return r;
 
         struct iovec data[] = {
-                IOVEC_MAKE(buf, offset),
+                IOVEC_MAKE(command, sizeof(command)),
                 IOVEC_MAKE(name->name, name->size),
         };
 
@@ -5808,8 +5801,6 @@ int tpm2_policy_secret(
 int tpm2_calculate_policy_authorize_nv(
                 const TPM2B_NV_PUBLIC *public_info,
                 TPM2B_DIGEST *digest) {
-        TPM2_CC command = TPM2_CC_PolicyAuthorizeNV;
-        TSS2_RC rc;
         int r;
 
         assert(public_info);
@@ -5820,17 +5811,10 @@ int tpm2_calculate_policy_authorize_nv(
         if (r < 0)
                 return r;
 
-        uint8_t buf[sizeof(command)];
-        size_t offset = 0;
-
-        rc = sym_Tss2_MU_TPM2_CC_Marshal(command, buf, sizeof(buf), &offset);
-        if (rc != TSS2_RC_SUCCESS)
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Failed to marshal PolicyAuthorizeNV command: %s", sym_Tss2_RC_Decode(rc));
-
-        if (offset != sizeof(command))
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Offset 0x%zx wrong after marshalling PolicyAuthorizeNV command", offset);
+        uint8_t command[sizeof(TPM2_CC)];
+        r = tpm2_marshal_policy_command(TPM2_CC_PolicyAuthorizeNV, command);
+        if (r < 0)
+                return r;
 
         TPM2B_NV_PUBLIC public_info_copy = *public_info; /* Make a copy, since we must set TPMA_NV_WRITTEN for the calculation */
         public_info_copy.nvPublic.attributes |= TPMA_NV_WRITTEN;
@@ -5841,7 +5825,7 @@ int tpm2_calculate_policy_authorize_nv(
                 return r;
 
         struct iovec data[] = {
-                IOVEC_MAKE(buf, offset),
+                IOVEC_MAKE(command, sizeof(command)),
                 IOVEC_MAKE(name.name, name.size),
         };
 
@@ -5966,8 +5950,6 @@ static int tpm2_calculate_policy_or_flat(
                 size_t n_branches,
                 TPM2B_DIGEST *digest) {
 
-        TPM2_CC command = TPM2_CC_PolicyOR;
-        TSS2_RC rc;
         int r;
 
         assert(digest);
@@ -5984,22 +5966,16 @@ static int tpm2_calculate_policy_or_flat(
         if (r < 0)
                 return r;
 
-        uint8_t buf[sizeof(command)];
-        size_t offset = 0;
+        uint8_t command[sizeof(TPM2_CC)];
+        r = tpm2_marshal_policy_command(TPM2_CC_PolicyOR, command);
+        if (r < 0)
+                return log_error_errno(r, "Failed to marshal PolicyOR command: %m");
 
-        rc = sym_Tss2_MU_TPM2_CC_Marshal(command, buf, sizeof(buf), &offset);
-        if (rc != TSS2_RC_SUCCESS)
-                return log_error_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Failed to marshal PolicyOR command: %s", sym_Tss2_RC_Decode(rc));
-
-        if (offset != sizeof(command))
-                return log_error_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Offset 0x%zx wrong after marshalling PolicyOR command", offset);
         _cleanup_free_ struct iovec *data = new(struct iovec, 1 + n_branches);
         if (!data)
                 return log_oom();
 
-        data[0] = IOVEC_MAKE(buf, offset);
+        data[0] = IOVEC_MAKE(command, sizeof(command));
         for (size_t i = 0; i < n_branches; i++) {
                 data[1 + i] = IOVEC_MAKE((void*) branches[i].buffer, branches[i].size);
 
@@ -6237,7 +6213,6 @@ int tpm2_calculate_policy_pcr(
                 size_t n_pcr_values,
                 TPM2B_DIGEST *digest) {
 
-        TPM2_CC command = TPM2_CC_PolicyPCR;
         TSS2_RC rc;
         int r;
 
@@ -6261,17 +6236,17 @@ int tpm2_calculate_policy_pcr(
         if (r < 0)
                 return r;
 
+        uint8_t command[sizeof(TPM2_CC)];
+        r = tpm2_marshal_policy_command(TPM2_CC_PolicyPCR, command);
+        if (r < 0)
+                return r;
+
         _cleanup_free_ uint8_t *buf = NULL;
-        size_t size = 0, maxsize = sizeof(command) + sizeof(pcr_selection);
+        size_t size = 0, maxsize = sizeof(pcr_selection);
 
         buf = malloc(maxsize);
         if (!buf)
                 return log_oom_debug();
-
-        rc = sym_Tss2_MU_TPM2_CC_Marshal(command, buf, maxsize, &size);
-        if (rc != TSS2_RC_SUCCESS)
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Failed to marshal PolicyPCR command: %s", sym_Tss2_RC_Decode(rc));
 
         rc = sym_Tss2_MU_TPML_PCR_SELECTION_Marshal(&pcr_selection, buf, maxsize, &size);
         if (rc != TSS2_RC_SUCCESS)
@@ -6279,6 +6254,7 @@ int tpm2_calculate_policy_pcr(
                                        "Failed to marshal PCR selection: %s", sym_Tss2_RC_Decode(rc));
 
         struct iovec data[] = {
+                IOVEC_MAKE(command, sizeof(command)),
                 IOVEC_MAKE(buf, size),
                 IOVEC_MAKE(hash.buffer, hash.size),
         };
@@ -6329,8 +6305,6 @@ int tpm2_calculate_policy_authorize(
                 const TPM2B_NONCE *policy_ref,
                 TPM2B_DIGEST *digest) {
 
-        TPM2_CC command = TPM2_CC_PolicyAuthorize;
-        TSS2_RC rc;
         int r;
 
         assert(public);
@@ -6341,17 +6315,10 @@ int tpm2_calculate_policy_authorize(
         if (r < 0)
                 return r;
 
-        uint8_t buf[sizeof(command)];
-        size_t offset = 0;
-
-        rc = sym_Tss2_MU_TPM2_CC_Marshal(command, buf, sizeof(buf), &offset);
-        if (rc != TSS2_RC_SUCCESS)
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Failed to marshal PolicyAuthorize command: %s", sym_Tss2_RC_Decode(rc));
-
-        if (offset != sizeof(command))
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOTRECOVERABLE),
-                                       "Offset 0x%zx wrong after marshalling PolicyAuthorize command", offset);
+        uint8_t command[sizeof(TPM2_CC)];
+        r = tpm2_marshal_policy_command(TPM2_CC_PolicyAuthorize, command);
+        if (r < 0)
+                return r;
 
         TPM2B_NAME name = {};
         r = tpm2_calculate_pubkey_name(&public->publicArea, &name);
@@ -6362,7 +6329,7 @@ int tpm2_calculate_policy_authorize(
         zero(digest->buffer);
 
         struct iovec data[] = {
-                IOVEC_MAKE(buf, offset),
+                IOVEC_MAKE(command, sizeof(command)),
                 IOVEC_MAKE(name.name, name.size),
         };
         r = tpm2_digest_many(TPM2_ALG_SHA256, digest, data, ELEMENTSOF(data), /* extend= */ true);
