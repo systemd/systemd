@@ -402,7 +402,7 @@ static int custom_mount_check_all(void) {
                                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                                        "--private-users-ownership=%s may not be combined with custom root mounts.",
                                                        user_namespace_ownership_to_string(arg_userns_ownership));
-                        if (arg_uid_shift == UID_INVALID)
+                        if (!uid_is_valid(arg_uid_shift))
                                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                                        "--private-users with automatic UID shift may not be combined with custom root mounts.");
                 }
@@ -3187,7 +3187,7 @@ static int determine_uid_shift(const char *directory) {
                 return 0;
         }
 
-        if (arg_uid_shift == UID_INVALID) {
+        if (!uid_is_valid(arg_uid_shift)) {
                 struct stat st;
 
                 /* Read the UID shift off the image. Maybe we can reuse this to avoid chowning. */

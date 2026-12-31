@@ -242,7 +242,7 @@ int cg_set_access(
 
         assert(path);
 
-        if (uid == UID_INVALID && gid == GID_INVALID)
+        if (!uid_is_valid(uid) && !gid_is_valid(gid))
                 return 0;
 
         /* Configure access to the cgroup itself */

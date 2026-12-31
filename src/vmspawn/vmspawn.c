@@ -987,10 +987,10 @@ static int parse_argv(int argc, char *argv[]) {
         if (arg_firmware_interface == FIRMWARE_INTERFACE_SVSM && arg_confidential_computing != COCO_SEV_SNP)
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "--firmware-interface=svsm requires --coco=sev-snp.");
 
-        if (arg_uid_shift != UID_INVALID && !arg_directory)
+        if (uid_is_valid(arg_uid_shift) && !arg_directory)
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "--private-users= is only supported in combination with --directory=.");
 
-        if (arg_directory && arg_uid_shift == UID_INVALID) {
+        if (arg_directory && !uid_is_valid(arg_uid_shift)) {
                 struct stat st;
                 if (stat(arg_directory, &st) < 0)
                         return log_error_errno(errno, "Failed to stat '%s': %m", arg_directory);

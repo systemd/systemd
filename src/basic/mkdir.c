@@ -71,12 +71,12 @@ int mkdirat_safe_internal(
                                       "Directory \"%s\" already exists, but has mode %04o that is too permissive (%04o was requested), refusing.",
                                       path, st.st_mode & 0777, mode);
 
-        if ((uid != UID_INVALID && st.st_uid != uid) ||
-            (gid != GID_INVALID && st.st_gid != gid))
+        if ((uid_is_valid(uid) && st.st_uid != uid) ||
+            (gid_is_valid(gid) && st.st_gid != gid))
                 return log_full_errno(flags & MKDIR_WARN_MODE ? LOG_WARNING : LOG_DEBUG, SYNTHETIC_ERRNO(EEXIST),
                                       "Directory \"%s\" already exists, but is owned by "UID_FMT":"GID_FMT" (%s:%s was requested), refusing.",
-                                      path, st.st_uid, st.st_gid, uid != UID_INVALID ? FORMAT_UID(uid) : "-",
-                                      gid != GID_INVALID ? FORMAT_GID(gid) : "-");
+                                      path, st.st_uid, st.st_gid, uid_is_valid(uid) ? FORMAT_UID(uid) : "-",
+                                      gid_is_valid(gid) ? FORMAT_GID(gid) : "-");
 
         return 0;
 }

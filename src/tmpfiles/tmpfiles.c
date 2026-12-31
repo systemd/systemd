@@ -1963,7 +1963,7 @@ static int apply_fcaps(int fd, const char *path, bool append, const FCapsUpdate 
                         if ((val.data[n].permitted | val.data[n].inheritable) != effective[n])
                                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Inconsistent effective bits");
 
-        if (set->rootuid != UID_INVALID)
+        if (uid_is_valid(set->rootuid))
                 val.rootid = htole32(set->rootuid);
 
         log_action("Would try to set", "Trying to set",

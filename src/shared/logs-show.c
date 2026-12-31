@@ -1887,7 +1887,7 @@ int add_matches_for_user_unit_full(sd_journal *j, MatchUnitFlag flags, uid_t uid
         assert(j);
         assert(unit);
 
-        if (uid == UID_INVALID)
+        if (!uid_is_valid(uid))
                 uid = getuid();
 
         (void) (

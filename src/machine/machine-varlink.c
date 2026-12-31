@@ -726,7 +726,7 @@ int vl_method_map_from(sd_varlink *link, sd_json_variant *parameters, sd_varlink
         if (machine->class != MACHINE_CONTAINER)
                 return sd_varlink_error(link, VARLINK_ERROR_MACHINE_NOT_SUPPORTED, /* parameters= */ NULL);
 
-        if (p.uid != UID_INVALID) {
+        if (uid_is_valid(p.uid)) {
                 r = machine_translate_uid(machine, p.uid, &converted_uid);
                 if (r == -ESRCH)
                         return sd_varlink_error(link, VARLINK_ERROR_MACHINE_NO_SUCH_USER, /* parameters= */ NULL);
@@ -734,7 +734,7 @@ int vl_method_map_from(sd_varlink *link, sd_json_variant *parameters, sd_varlink
                         return log_debug_errno(r, "Failed to map uid=%u for machine '%s': %m", p.uid, machine->name);
         }
 
-        if (p.gid != GID_INVALID) {
+        if (gid_is_valid(p.gid)) {
                 r = machine_translate_gid(machine, p.gid, &converted_gid);
                 if (r == -ESRCH)
                         return sd_varlink_error(link, VARLINK_ERROR_MACHINE_NO_SUCH_GROUP, /* parameters= */ NULL);
@@ -778,13 +778,13 @@ int vl_method_map_to(sd_varlink *link, sd_json_variant *parameters, sd_varlink_m
         if (r != 0)
                 return r;
 
-        if (p.uid != UID_INVALID && p.uid < USERNS_RANGE_SIZE)
+        if (uid_is_valid(p.uid) && p.uid < USERNS_RANGE_SIZE)
                 return sd_varlink_error(link, VARLINK_ERROR_MACHINE_USER_IN_HOST_RANGE, /* parameters= */ NULL);
 
-        if (p.gid != GID_INVALID && p.gid < USERNS_RANGE_SIZE)
+        if (gid_is_valid(p.gid) && p.gid < USERNS_RANGE_SIZE)
                 return sd_varlink_error(link, VARLINK_ERROR_MACHINE_GROUP_IN_HOST_RANGE, /* parameters= */ NULL);
 
-        if (p.uid != UID_INVALID) {
+        if (uid_is_valid(p.uid)) {
                 r = manager_find_machine_for_uid(manager, p.uid, &machine_by_uid, &converted_uid);
                 if (r < 0)
                         return log_debug_errno(r, "Failed to find machine for uid=%u: %m", p.uid);
@@ -792,7 +792,7 @@ int vl_method_map_to(sd_varlink *link, sd_json_variant *parameters, sd_varlink_m
                         return sd_varlink_error(link, VARLINK_ERROR_MACHINE_NO_SUCH_USER, /* parameters= */ NULL);
         }
 
-        if (p.gid != GID_INVALID) {
+        if (gid_is_valid(p.gid)) {
                 r = manager_find_machine_for_gid(manager, p.gid, &machine_by_gid, &converted_gid);
                 if (r < 0)
                         return log_debug_errno(r, "Failed to find machine for gid=%u: %m", p.gid);
