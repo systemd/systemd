@@ -4617,12 +4617,13 @@ static int uid_shift_pick(uid_t *shift, LockFile *ret_lock_file) {
                         };
 
                         candidate = (uid_t) siphash24(arg_machine, strlen(arg_machine), hash_key);
+                        candidate %= CONTAINER_UID_BASE_MAX - CONTAINER_UID_BASE_MIN;
 
                         tried_hashed = true;
                 } else
-                        random_bytes(&candidate, sizeof(candidate));
+                        candidate = random_u64_range(CONTAINER_UID_BASE_MAX - CONTAINER_UID_BASE_MIN);
 
-                candidate = (candidate % (CONTAINER_UID_BASE_MAX - CONTAINER_UID_BASE_MIN)) + CONTAINER_UID_BASE_MIN;
+                candidate += CONTAINER_UID_BASE_MIN;
                 candidate &= (uid_t) UINT32_C(0xFFFF0000);
         }
 }

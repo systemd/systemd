@@ -92,7 +92,7 @@ static int journal_corrupt_and_append(uint64_t start_offset, uint64_t step) {
                         return log_error_errno(r, "Failed to write to the journal: %m");
         }
 
-        start = start_offset == UINT64_MAX ? random_u64() % mj->last_stat.st_size : start_offset;
+        start = start_offset == UINT64_MAX ? random_u64_range(mj->last_stat.st_size) : start_offset;
         end = (uint64_t) mj->last_stat.st_size;
 
         /* Print the initial offset at which we start flipping bits, which can be
