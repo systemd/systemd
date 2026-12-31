@@ -1780,8 +1780,11 @@ evdev:atkbd:dmi:bvn*:bvr*:bd*:svnMicro-Star*:pn*:*
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnMICRO-STAR*:pnGF63*:*
  KEYBOARD_KEY_85=touchpad_toggle                        # Toggle touchpad, sends meta+ctrl+toggle
 
-# MSI GS66 Stealth toggles touchpad using Fn+F3 where the keyboard key is 76
-evdev:atkbd:dmi:bvn*:bvr*:bd*:svnMICRO-STAR*:pn*Stealth GS66*:*
+# MSI GS66 Stealth and Stealth GS66 use Fn+F3 to toggle the touchpad
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnMICRO-STAR*:pnGS66Stealth*:*
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnMICRO-STAR*:pnStealthGS66*:*
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnMicro-Star*:pnGS66Stealth*:*
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnMicro-Star*:pnStealthGS66*:*
  KEYBOARD_KEY_76=touchpad_toggle                        # Toggle touchpad
 
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnMICRO-STAR*:pnGE60*:*
