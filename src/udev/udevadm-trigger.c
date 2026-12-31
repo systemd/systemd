@@ -39,31 +39,14 @@ static bool arg_settle = false;
 static ScanType arg_scan_type = SCAN_TYPE_DEVICES;
 static sd_device_action_t arg_action = SD_DEVICE_CHANGE;
 static char **arg_devices = NULL;
-static char **arg_attr_match = NULL;
-static char **arg_attr_nomatch = NULL;
-static char **arg_name_match = NULL;
-static char **arg_parent_match = NULL;
-static char **arg_property_match = NULL;
-static char **arg_subsystem_match = NULL;
-static char **arg_subsystem_nomatch = NULL;
-static char **arg_sysname_match = NULL;
-static char **arg_tag_match = NULL;
+static DeviceMatches arg_device_matches = DEVICE_MATCHES_NULL;
 static char **arg_prioritized_subsystems = NULL;
-static int arg_initialized_match = -1;
 static bool arg_include_parents = false;
 static bool arg_ping = false;
 static usec_t arg_ping_timeout_usec = 5 * USEC_PER_SEC;
 
 STATIC_DESTRUCTOR_REGISTER(arg_devices, strv_freep);
-STATIC_DESTRUCTOR_REGISTER(arg_attr_match, strv_freep);
-STATIC_DESTRUCTOR_REGISTER(arg_attr_nomatch, strv_freep);
-STATIC_DESTRUCTOR_REGISTER(arg_name_match, strv_freep);
-STATIC_DESTRUCTOR_REGISTER(arg_parent_match, strv_freep);
-STATIC_DESTRUCTOR_REGISTER(arg_property_match, strv_freep);
-STATIC_DESTRUCTOR_REGISTER(arg_subsystem_match, strv_freep);
-STATIC_DESTRUCTOR_REGISTER(arg_subsystem_nomatch, strv_freep);
-STATIC_DESTRUCTOR_REGISTER(arg_sysname_match, strv_freep);
-STATIC_DESTRUCTOR_REGISTER(arg_tag_match, strv_freep);
+STATIC_DESTRUCTOR_REGISTER(arg_device_matches, device_matches_done);
 STATIC_DESTRUCTOR_REGISTER(arg_prioritized_subsystems, strv_freep);
 
 static const char *scan_type_table[_SCAN_TYPE_MAX] = {
@@ -206,117 +189,25 @@ static int device_monitor_handler(sd_device_monitor *m, sd_device *dev, void *us
         return 0;
 }
 
-static int add_device_match(sd_device_enumerator *e, const char *s, const char *prefix) {
-        _cleanup_(sd_device_unrefp) sd_device *dev = NULL;
-        int r;
-
-        assert(e);
-        assert(s);
-
-        r = find_device(s, prefix, &dev);
-        if (r < 0)
-                return log_error_errno(r, "Failed to open the device '%s': %m", s);
-
-        r = device_enumerator_add_match_parent_incremental(e, dev);
-        if (r < 0)
-                return log_error_errno(r, "Failed to add parent match '%s': %m", s);
-
-        return 0;
-}
-
 static int setup_matches(sd_device_enumerator *e) {
         int r;
 
         assert(e);
 
         STRV_FOREACH(d, arg_devices) {
-                r = add_device_match(e, *d, /* prefix= */ NULL);
+                r = device_enumerator_add_match_parent_by_id(e, *d, /* prefix= */ NULL);
                 if (r < 0)
                         return r;
         }
 
-        STRV_FOREACH(n, arg_name_match) {
-                r = add_device_match(e, *n, "/dev/");
-                if (r < 0)
-                        return r;
-        }
-
-        STRV_FOREACH(p, arg_parent_match) {
-                r = add_device_match(e, *p, "/sys/");
-                if (r < 0)
-                        return r;
-        }
-
-        STRV_FOREACH(s, arg_subsystem_match) {
-                r = sd_device_enumerator_add_match_subsystem(e, *s, /* match= */ true);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to add subsystem match '%s': %m", *s);
-        }
-
-        STRV_FOREACH(s, arg_subsystem_nomatch) {
-                r = sd_device_enumerator_add_match_subsystem(e, *s, /* match= */ false);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to add negative subsystem match '%s': %m", *s);
-        }
-
-        STRV_FOREACH(a, arg_attr_match) {
-                _cleanup_free_ char *k = NULL, *v = NULL;
-
-                r = parse_key_value_argument(*a, /* require_value= */ false, &k, &v);
-                if (r < 0)
-                        return r;
-
-                r = sd_device_enumerator_add_match_sysattr(e, k, v, /* match= */ true);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to add sysattr match '%s=%s': %m", k, v);
-        }
-
-        STRV_FOREACH(a, arg_attr_nomatch) {
-                _cleanup_free_ char *k = NULL, *v = NULL;
-
-                r = parse_key_value_argument(*a, /* require_value= */ false, &k, &v);
-                if (r < 0)
-                        return r;
-
-                r = sd_device_enumerator_add_match_sysattr(e, k, v, /* match= */ false);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to add negative sysattr match '%s=%s': %m", k, v);
-        }
-
-        STRV_FOREACH(p, arg_property_match) {
-                _cleanup_free_ char *k = NULL, *v = NULL;
-
-                r = parse_key_value_argument(*p, /* require_value= */ true, &k, &v);
-                if (r < 0)
-                        return r;
-
-                r = sd_device_enumerator_add_match_property(e, k, v);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to add property match '%s=%s': %m", k, v);
-        }
-
-        STRV_FOREACH(t, arg_tag_match) {
-                r = sd_device_enumerator_add_match_tag(e, *t);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to add tag match '%s': %m", *t);
-        }
-
-        STRV_FOREACH(s, arg_sysname_match) {
-                r = sd_device_enumerator_add_match_sysname(e, *s);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to add sysname match '%s': %m", *s);
-        }
+        r = device_enumerator_add_matches(e, &arg_device_matches, /* property_required= */ false);
+        if (r < 0)
+                return r;
 
         STRV_FOREACH(p, arg_prioritized_subsystems) {
                 r = device_enumerator_add_prioritized_subsystem(e, *p);
                 if (r < 0)
                         return log_error_errno(r, "Failed to add prioritized subsystem '%s': %m", *p);
-        }
-
-        if (arg_initialized_match != -1) {
-                r = device_enumerator_add_match_is_initialized(e, arg_initialized_match);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to set initialized filter: %m");
         }
 
         if (arg_include_parents) {
@@ -376,59 +267,59 @@ static int parse_argv(int argc, char *argv[]) {
 
                 OPTION('s', "subsystem-match", "SUBSYSTEM",
                        "Trigger devices from a matching subsystem"):
-                        r = strv_extend(&arg_subsystem_match, opts.arg);
+                        r = strv_extend(&arg_device_matches.subsystem, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
 
                 OPTION('S', "subsystem-nomatch", "SUBSYSTEM",
                        "Exclude devices from a matching subsystem"):
-                        r = strv_extend(&arg_subsystem_nomatch, opts.arg);
+                        r = strv_extend(&arg_device_matches.subsystem_nomatch, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
 
                 OPTION('a', "attr-match", "FILE[=VALUE]",
                        "Trigger devices with a matching attribute"):
-                        r = strv_extend(&arg_attr_match, opts.arg);
+                        r = strv_extend(&arg_device_matches.attr, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
 
                 OPTION('A', "attr-nomatch", "FILE[=VALUE]",
                        "Exclude devices with a matching attribute"):
-                        r = strv_extend(&arg_attr_nomatch, opts.arg);
+                        r = strv_extend(&arg_device_matches.attr_nomatch, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
 
                 OPTION('p', "property-match", "KEY=VALUE",
                        "Trigger devices with a matching property"):
-                        r = strv_extend(&arg_property_match, opts.arg);
+                        r = strv_extend(&arg_device_matches.property, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
 
                 OPTION('g', "tag-match", "TAG", "Trigger devices with a matching tag"):
-                        r = strv_extend(&arg_tag_match, opts.arg);
+                        r = strv_extend(&arg_device_matches.tag, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
 
                 OPTION('y', "sysname-match", "NAME", "Trigger devices with this /sys path"):
-                        r = strv_extend(&arg_sysname_match, opts.arg);
+                        r = strv_extend(&arg_device_matches.sysname, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
 
                 OPTION_LONG("name-match", "NAME", "Trigger devices with this /dev name"):
-                        r = strv_extend(&arg_name_match, opts.arg);
+                        r = strv_extend(&arg_device_matches.name, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
 
                 OPTION('b', "parent-match", "NAME", "Trigger devices with that parent device"):
-                        r = strv_extend(&arg_parent_match, opts.arg);
+                        r = strv_extend(&arg_device_matches.parent, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
@@ -439,12 +330,12 @@ static int parse_argv(int argc, char *argv[]) {
 
                 OPTION_LONG("initialized-match", NULL,
                             "Trigger devices that are already initialized"):
-                        arg_initialized_match = MATCH_INITIALIZED_YES;
+                        arg_device_matches.initialized = MATCH_INITIALIZED_YES;
                         break;
 
                 OPTION_LONG("initialized-nomatch", NULL,
                             "Trigger devices that are not initialized yet"):
-                        arg_initialized_match = MATCH_INITIALIZED_NO;
+                        arg_device_matches.initialized = MATCH_INITIALIZED_NO;
                         break;
 
                 OPTION('w', "settle", NULL, "Wait for the triggered events to complete"):

@@ -7,6 +7,7 @@
 #include "bus-util.h"
 #include "conf-files.h"
 #include "constants.h"
+#include "device-enumerator-private.h"
 #include "device-private.h"
 #include "errno-util.h"
 #include "extract-word.h"
@@ -318,5 +319,125 @@ int search_rules_files(char * const *a, const char *root, ConfFile ***ret_files,
 
         *ret_files = TAKE_PTR(files);
         *ret_n_files = n_files;
+        return 0;
+}
+
+void device_matches_done(DeviceMatches *m) {
+        assert(m);
+
+        m->name = strv_free(m->name);
+        m->parent = strv_free(m->parent);
+        m->subsystem = strv_free(m->subsystem);
+        m->subsystem_nomatch = strv_free(m->subsystem_nomatch);
+        m->attr = strv_free(m->attr);
+        m->attr_nomatch = strv_free(m->attr_nomatch);
+        m->property = strv_free(m->property);
+        m->tag = strv_free(m->tag);
+        m->sysname = strv_free(m->sysname);
+}
+
+int device_enumerator_add_match_parent_by_id(sd_device_enumerator *e, const char *id, const char *prefix) {
+        _cleanup_(sd_device_unrefp) sd_device *dev = NULL;
+        int r;
+
+        assert(e);
+        assert(id);
+
+        r = find_device(id, prefix, &dev);
+        if (r < 0)
+                return log_error_errno(r, "Failed to open the device '%s': %m", id);
+
+        r = device_enumerator_add_match_parent_incremental(e, dev);
+        if (r < 0)
+                return log_error_errno(r, "Failed to add parent match '%s': %m", id);
+
+        return 0;
+}
+
+int device_enumerator_add_matches(sd_device_enumerator *e, const DeviceMatches *m, bool property_required) {
+        int r;
+
+        assert(e);
+        assert(m);
+
+        STRV_FOREACH(n, m->name) {
+                r = device_enumerator_add_match_parent_by_id(e, *n, "/dev/");
+                if (r < 0)
+                        return r;
+        }
+
+        STRV_FOREACH(p, m->parent) {
+                r = device_enumerator_add_match_parent_by_id(e, *p, "/sys/");
+                if (r < 0)
+                        return r;
+        }
+
+        STRV_FOREACH(s, m->subsystem) {
+                r = sd_device_enumerator_add_match_subsystem(e, *s, /* match= */ true);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to add subsystem match '%s': %m", *s);
+        }
+
+        STRV_FOREACH(s, m->subsystem_nomatch) {
+                r = sd_device_enumerator_add_match_subsystem(e, *s, /* match= */ false);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to add negative subsystem match '%s': %m", *s);
+        }
+
+        STRV_FOREACH(a, m->attr) {
+                _cleanup_free_ char *k = NULL, *v = NULL;
+
+                r = parse_key_value_argument(*a, /* require_value= */ false, &k, &v);
+                if (r < 0)
+                        return r;
+
+                r = sd_device_enumerator_add_match_sysattr(e, k, v, /* match= */ true);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to add sysattr match '%s=%s': %m", k, v);
+        }
+
+        STRV_FOREACH(a, m->attr_nomatch) {
+                _cleanup_free_ char *k = NULL, *v = NULL;
+
+                r = parse_key_value_argument(*a, /* require_value= */ false, &k, &v);
+                if (r < 0)
+                        return r;
+
+                r = sd_device_enumerator_add_match_sysattr(e, k, v, /* match= */ false);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to add negative sysattr match '%s=%s': %m", k, v);
+        }
+
+        STRV_FOREACH(p, m->property) {
+                _cleanup_free_ char *k = NULL, *v = NULL;
+
+                r = parse_key_value_argument(*p, /* require_value= */ true, &k, &v);
+                if (r < 0)
+                        return r;
+
+                r = property_required ? sd_device_enumerator_add_match_property_required(e, k, v) :
+                                        sd_device_enumerator_add_match_property(e, k, v);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to add property match '%s=%s': %m", k, v);
+        }
+
+        STRV_FOREACH(t, m->tag) {
+                r = sd_device_enumerator_add_match_tag(e, *t);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to add tag match '%s': %m", *t);
+        }
+
+        STRV_FOREACH(s, m->sysname) {
+                r = sd_device_enumerator_add_match_sysname(e, *s);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to add sysname match '%s': %m", *s);
+        }
+
+        if (m->initialized >= 0) {
+                r = device_enumerator_add_match_is_initialized(e, m->initialized);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to set initialized filter: %m");
+        }
+
         return 0;
 }

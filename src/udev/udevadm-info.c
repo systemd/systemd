@@ -65,29 +65,12 @@ static ActionType arg_action_type = ACTION_QUERY;
 static QueryType arg_query = QUERY_ALL;
 static char **arg_devices = NULL;
 static char *arg_name = NULL;
-static char **arg_attr_match = NULL;
-static char **arg_attr_nomatch = NULL;
-static char **arg_name_match = NULL;
-static char **arg_parent_match = NULL;
-static char **arg_property_match = NULL;
-static char **arg_subsystem_match = NULL;
-static char **arg_subsystem_nomatch = NULL;
-static char **arg_sysname_match = NULL;
-static char **arg_tag_match = NULL;
-static int arg_initialized_match = -1;
+static DeviceMatches arg_device_matches = DEVICE_MATCHES_NULL;
 
 STATIC_DESTRUCTOR_REGISTER(arg_properties, strv_freep);
 STATIC_DESTRUCTOR_REGISTER(arg_devices, strv_freep);
 STATIC_DESTRUCTOR_REGISTER(arg_name, freep);
-STATIC_DESTRUCTOR_REGISTER(arg_attr_match, strv_freep);
-STATIC_DESTRUCTOR_REGISTER(arg_attr_nomatch, strv_freep);
-STATIC_DESTRUCTOR_REGISTER(arg_name_match, strv_freep);
-STATIC_DESTRUCTOR_REGISTER(arg_parent_match, strv_freep);
-STATIC_DESTRUCTOR_REGISTER(arg_property_match, strv_freep);
-STATIC_DESTRUCTOR_REGISTER(arg_subsystem_match, strv_freep);
-STATIC_DESTRUCTOR_REGISTER(arg_subsystem_nomatch, strv_freep);
-STATIC_DESTRUCTOR_REGISTER(arg_sysname_match, strv_freep);
-STATIC_DESTRUCTOR_REGISTER(arg_tag_match, strv_freep);
+STATIC_DESTRUCTOR_REGISTER(arg_device_matches, device_matches_done);
 
 /* Put a limit on --tree descent level to not exhaust our stack */
 #define TREE_DEPTH_MAX 64
@@ -479,110 +462,6 @@ static int stat_device(void) {
         return 0;
 }
 
-static int add_match_parent(sd_device_enumerator *e, const char *s, const char *prefix) {
-        _cleanup_(sd_device_unrefp) sd_device *dev = NULL;
-        int r;
-
-        assert(e);
-        assert(s);
-
-        r = find_device(s, prefix, &dev);
-        if (r < 0)
-                return log_error_errno(r, "Failed to open the device '%s': %m", s);
-
-        r = device_enumerator_add_match_parent_incremental(e, dev);
-        if (r < 0)
-                return log_error_errno(r, "Failed to add parent match '%s': %m", s);
-
-        return 0;
-}
-
-static int setup_matches(sd_device_enumerator *e) {
-        int r;
-
-        assert(e);
-
-        STRV_FOREACH(n, arg_name_match) {
-                r = add_match_parent(e, *n, "/dev");
-                if (r < 0)
-                        return r;
-        }
-
-        STRV_FOREACH(p, arg_parent_match) {
-                r = add_match_parent(e, *p, "/sys");
-                if (r < 0)
-                        return r;
-        }
-
-        STRV_FOREACH(s, arg_subsystem_match) {
-                r = sd_device_enumerator_add_match_subsystem(e, *s, /* match= */ true);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to add subsystem match '%s': %m", *s);
-        }
-
-        STRV_FOREACH(s, arg_subsystem_nomatch) {
-                r = sd_device_enumerator_add_match_subsystem(e, *s, /* match= */ false);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to add negative subsystem match '%s': %m", *s);
-        }
-
-        STRV_FOREACH(a, arg_attr_match) {
-                _cleanup_free_ char *k = NULL, *v = NULL;
-
-                r = parse_key_value_argument(*a, /* require_value= */ false, &k, &v);
-                if (r < 0)
-                        return r;
-
-                r = sd_device_enumerator_add_match_sysattr(e, k, v, /* match= */ true);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to add sysattr match '%s=%s': %m", k, v);
-        }
-
-        STRV_FOREACH(a, arg_attr_nomatch) {
-                _cleanup_free_ char *k = NULL, *v = NULL;
-
-                r = parse_key_value_argument(*a, /* require_value= */ false, &k, &v);
-                if (r < 0)
-                        return r;
-
-                r = sd_device_enumerator_add_match_sysattr(e, k, v, /* match= */ false);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to add negative sysattr match '%s=%s': %m", k, v);
-        }
-
-        STRV_FOREACH(p, arg_property_match) {
-                _cleanup_free_ char *k = NULL, *v = NULL;
-
-                r = parse_key_value_argument(*p, /* require_value= */ true, &k, &v);
-                if (r < 0)
-                        return r;
-
-                r = sd_device_enumerator_add_match_property_required(e, k, v);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to add property match '%s=%s': %m", k, v);
-        }
-
-        STRV_FOREACH(t, arg_tag_match) {
-                r = sd_device_enumerator_add_match_tag(e, *t);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to add tag match '%s': %m", *t);
-        }
-
-        STRV_FOREACH(s, arg_sysname_match) {
-                r = sd_device_enumerator_add_match_sysname(e, *s);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to add sysname match '%s': %m", *s);
-        }
-
-        if (arg_initialized_match != -1) {
-                r = device_enumerator_add_match_is_initialized(e, arg_initialized_match);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to set initialized filter: %m");
-        }
-
-        return 0;
-}
-
 static int export_devices(void) {
         _cleanup_(sd_device_enumerator_unrefp) sd_device_enumerator *e = NULL;
         sd_device *d;
@@ -596,7 +475,7 @@ static int export_devices(void) {
         if (r < 0)
                 return log_error_errno(r, "Failed to allow uninitialized devices: %m");
 
-        r = setup_matches(e);
+        r = device_enumerator_add_matches(e, &arg_device_matches, /* property_required= */ true);
         if (r < 0)
                 return r;
 
@@ -1089,28 +968,28 @@ static int parse_argv(int argc, char *argv[]) {
 
                 OPTION_LONG("subsystem-match", "SUBSYSTEM",
                             "Query devices matching a subsystem"):
-                        r = strv_extend(&arg_subsystem_match, opts.arg);
+                        r = strv_extend(&arg_device_matches.subsystem, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
 
                 OPTION_LONG("subsystem-nomatch", "SUBSYSTEM",
                             "Query devices not matching a subsystem"):
-                        r = strv_extend(&arg_subsystem_nomatch, opts.arg);
+                        r = strv_extend(&arg_device_matches.subsystem_nomatch, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
 
                 OPTION_LONG("attr-match", "FILE[=VALUE]",
                             "Query devices that match an attribute"):
-                        r = strv_extend(&arg_attr_match, opts.arg);
+                        r = strv_extend(&arg_device_matches.attr, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
 
                 OPTION_LONG("attr-nomatch", "FILE[=VALUE]",
                             "Query devices that do not match an attribute"):
-                        r = strv_extend(&arg_attr_nomatch, opts.arg);
+                        r = strv_extend(&arg_device_matches.attr_nomatch, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
@@ -1121,43 +1000,43 @@ static int parse_argv(int argc, char *argv[]) {
                                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                                 "Expected <PROPERTY>=<value> instead of '%s'", opts.arg);
 
-                        r = strv_extend(&arg_property_match, opts.arg);
+                        r = strv_extend(&arg_device_matches.property, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
 
                 OPTION_LONG("tag-match", "TAG", "Query devices with a matching tag"):
-                        r = strv_extend(&arg_tag_match, opts.arg);
+                        r = strv_extend(&arg_device_matches.tag, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
 
                 OPTION_LONG("sysname-match", "NAME", "Query devices with this /sys path"):
-                        r = strv_extend(&arg_sysname_match, opts.arg);
+                        r = strv_extend(&arg_device_matches.sysname, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
 
                 OPTION_LONG("name-match", "NAME", "Query devices with this /dev name"):
-                        r = strv_extend(&arg_name_match, opts.arg);
+                        r = strv_extend(&arg_device_matches.name, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
 
                 OPTION_LONG("parent-match", "NAME", "Query devices with this parent device"):
-                        r = strv_extend(&arg_parent_match, opts.arg);
+                        r = strv_extend(&arg_device_matches.parent, opts.arg);
                         if (r < 0)
                                 return log_oom();
                         break;
 
                 OPTION_LONG("initialized-match", NULL,
                             "Query devices that are already initialized"):
-                        arg_initialized_match = MATCH_INITIALIZED_YES;
+                        arg_device_matches.initialized = MATCH_INITIALIZED_YES;
                         break;
 
                 OPTION_LONG("initialized-nomatch", NULL,
                             "Query devices that are not initialized yet"):
-                        arg_initialized_match = MATCH_INITIALIZED_NO;
+                        arg_device_matches.initialized = MATCH_INITIALIZED_NO;
                         break;
 
                 OPTION_COMMON_INTROSPECT_CLI:
