@@ -1683,8 +1683,8 @@ bool machine_needs_userns(const Machine *machine) {
         assert(machine);
         assert(machine->manager);
 
-        /* The per-user instance is unprivileged, hence it can join the other namespaces of a container only after
-         * it joined the user namespace that owns them. */
+        /* The per-user instance is unprivileged, hence it can join the other namespaces of a container
+         * only after it joined the user namespace that owns them. */
 
         return machine->manager->runtime_scope == RUNTIME_SCOPE_USER;
 }

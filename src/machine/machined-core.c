@@ -300,7 +300,7 @@ int machine_get_addresses(Machine *machine, struct local_address **ret_addresses
                                           /* ret_pidns_fd= */ NULL,
                                           /* ret_mntns_fd= */ NULL,
                                           &netns_fd,
-                                          &userns_fd,
+                                          machine_needs_userns(machine) ? &userns_fd : NULL,
                                           /* ret_root_fd= */ NULL);
                 if (r < 0)
                         return log_debug_errno(r, "Failed to open namespace: %m");
