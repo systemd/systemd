@@ -696,7 +696,8 @@ bool user_get_idle_hint(User *u, dual_timestamp *ret_timestamp) {
                 ih = session_get_idle_hint(s, &k);
                 if (!ih) {
                         if (!idle_hint) {
-                                if (k.monotonic < ts.monotonic)
+                                if (!dual_timestamp_is_set(&ts) ||
+                                    (dual_timestamp_is_set(&k) && k.monotonic < ts.monotonic))
                                         ts = k;
                         } else {
                                 idle_hint = false;
