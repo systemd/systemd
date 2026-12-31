@@ -1822,7 +1822,7 @@ static int add_matches_for_coredump_uid(sd_journal *j, MatchUnitFlag flags, cons
         if (cached_uid == 0) {
                 r = get_user_creds("systemd-coredump", /* flags= */ 0, /* ret_username= */ NULL, &cached_uid, /* ret_gid= */ NULL, /* ret_home= */ NULL, /* ret_shell= */ NULL);
                 if (r < 0) {
-                        log_debug_errno(r, "Failed to resolve systemd-coredump user, ignoring: %m");
+                        log_debug_errno(r, "Failed to resolve systemd-coredump user, ignoring: %s", STRERROR_USER(r));
                         cached_uid = UID_INVALID;
                 } else if (cached_uid == 0) /* Huh? Let's handle that gracefully. */
                         cached_uid = UID_INVALID;

@@ -189,7 +189,7 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
                         if (r == -ESRCH) /* If the user doesn't exist, then accept it anyway as numeric */
                                 r = parse_uid(opts.arg, &arg_uid);
                         if (r < 0)
-                                return log_error_errno(r, "Can't resolve user %s: %m", opts.arg);
+                                return log_error_errno(r, "Can't resolve user '%s': %s", opts.arg, STRERROR_USER(r));
                         break;
 
                 OPTION_LONG("status", "TEXT", "Set status text"):
