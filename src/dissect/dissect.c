@@ -1700,12 +1700,16 @@ static int action_with(DissectedImage *m, LoopDevice *d) {
                 }
 
                 if (strv_isempty(arg_argv)) {
-                        const char *sh;
+                        _cleanup_free_ char *sh = NULL;
 
-                        sh = secure_getenv("SHELL");
-                        if (sh) {
+                        r = get_shell(&sh);
+                        if (r < 0)
+                                log_warning_errno(r, "Failed to determine shell, falling back to /bin/sh: %s", STRERROR_USER(r));
+                        else if (shell_is_placeholder(sh))
+                                log_debug("Shell '%s' does not permit logins, falling back to /bin/sh.", sh);
+                        else {
                                 r = execvp_safe(sh, STRV_MAKE(sh));
-                                log_warning_errno(r, "Failed to execute $SHELL, falling back to /bin/sh: %m");
+                                log_warning_errno(r, "Failed to execute '%s', falling back to /bin/sh: %m", sh);
                         }
 
                         execl("/bin/sh", "sh", NULL);

@@ -27,6 +27,9 @@ test "$SHA256SUM1" != ""
 read -r SHA256SUM2 _ < <(systemd-dissect --read-only --with "$MINIMAL_IMAGE.raw" sha256sum etc/os-release)
 test "$SHA256SUM2" != ""
 test "$SHA256SUM1" = "$SHA256SUM2"
+# Without a command the user's shell is invoked, and placeholder shells are replaced by /bin/sh
+echo 'test -e etc/os-release' | SHELL=/bin/sh systemd-dissect --read-only --with "$MINIMAL_IMAGE.raw"
+echo 'test -e etc/os-release' | SHELL=/bin/false systemd-dissect --read-only --with "$MINIMAL_IMAGE.raw"
 
 if systemctl --version | grep -F -- "+LIBARCHIVE"  >/dev/null; then
     # Make sure tarballs are reproducible
