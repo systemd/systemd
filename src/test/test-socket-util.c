@@ -234,7 +234,8 @@ TEST(getpeercred_getpeergroups) {
 
         if (r == 0) {
                 static const gid_t gids[] = { 3, 4, 5, 6, 7 };
-                gid_t *test_gids;
+                _cleanup_free_ gid_t *our_gids = NULL;
+                const gid_t *test_gids;
                 size_t n_test_gids;
                 uid_t test_uid;
                 gid_t test_gid;
@@ -244,7 +245,7 @@ TEST(getpeercred_getpeergroups) {
                 if (geteuid() == 0 && !userns_has_single_user()) {
                         test_uid = 1;
                         test_gid = 2;
-                        test_gids = (gid_t*) gids;
+                        test_gids = gids;
                         n_test_gids = ELEMENTSOF(gids);
 
                         ASSERT_OK(fully_set_uid_gid(test_uid, test_gid, test_gids, n_test_gids));
@@ -252,11 +253,8 @@ TEST(getpeercred_getpeergroups) {
                         test_uid = getuid();
                         test_gid = getgid();
 
-                        int ngroups_max = ASSERT_OK_POSITIVE(sysconf_ngroups_max());
-
-                        test_gids = newa(gid_t, ngroups_max);
-
-                        r = ASSERT_OK_ERRNO(getgroups(ngroups_max, test_gids));
+                        r = ASSERT_OK(getgroups_alloc(&our_gids));
+                        test_gids = our_gids;
                         n_test_gids = (size_t) r;
                 }
 
