@@ -163,8 +163,9 @@
     <filename>sysinit.target</filename>, <filename>umount.target</filename>, and the six shutdown services
     listed above. It uses these copies only when no corresponding unit file is found on disk. Unit files on
     disk, including masks, take precedence. The user service manager does not use these built-in copies.
-    <filename>default.target</filename> itself is not built in; if it is missing, systemd falls back to the
-    target configured at build time, as described under <filename>default.target</filename> below.</para>
+    <filename>default.target</filename> itself is not built in; if it is missing, the system service manager
+    falls back to <filename>&FALLBACK_DEFAULT_TARGET;</filename>, as described under
+    <filename>default.target</filename> below.</para>
 
     <para><varname>Requires=</varname> dependencies must be satisfied: for example,
     <filename>multi-user.target</filename> requires <filename>basic.target</filename>, which requires
@@ -181,9 +182,14 @@
     <para>An initrd that runs systemd should additionally provide <filename>initrd.target</filename>, together
     with <filename>initrd-fs.target</filename>, <filename>initrd-root-device.target</filename>,
     <filename>initrd-root-fs.target</filename> and <filename>initrd-usr-fs.target</filename>.
-    <filename>initrd.target</filename> requires <filename>basic.target</filename>. These initrd targets are
-    not built into the service manager. They are only installed if systemd was built with initrd
-    support.</para>
+    <filename>initrd.target</filename> requires <filename>basic.target</filename>. To leave the initrd,
+    <filename>initrd.target</filename> pulls in <filename>initrd-parse-etc.service</filename>, which on
+    success starts <filename>initrd-cleanup.service</filename>. That service isolates
+    <filename>initrd-switch-root.target</filename>, which pulls in
+    <filename>initrd-switch-root.service</filename>. See
+    <citerefentry><refentrytitle>bootup</refentrytitle><manvolnum>7</manvolnum></citerefentry> for the full
+    sequence. These initrd units are not built into the service manager. They are only installed if systemd
+    was built with initrd support.</para>
 
     <para>Other special units are needed only for the corresponding functionality. Some are installed only
     if the corresponding feature was enabled at build time, for example
