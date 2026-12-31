@@ -20,7 +20,7 @@ static void prefix_random(const char *name, char **ret) {
 
         assert(ret);
 
-        u = 1 + (random_u64() & 3);
+        u = 1 + random_u64_range(4);
 
         for (i = 0; i < u; i++) {
                 _cleanup_free_ char *b = NULL;

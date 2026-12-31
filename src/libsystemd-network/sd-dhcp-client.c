@@ -665,7 +665,7 @@ static void client_stop(sd_dhcp_client *client, int error) {
 /* RFC2131 section 4.1:
  * retransmission delays should include -1 to +1 sec of random 'fuzz'. */
 #define RFC2131_RANDOM_FUZZ \
-        ((int64_t)(random_u64() % (2 * USEC_PER_SEC)) - (int64_t)USEC_PER_SEC)
+        ((int64_t) random_u64_range(2 * USEC_PER_SEC) - (int64_t) USEC_PER_SEC)
 
 /* RFC2131 section 4.1:
  * for retransmission delays, timeout should start at 4s then double
