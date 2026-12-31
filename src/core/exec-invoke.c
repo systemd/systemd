@@ -2949,7 +2949,7 @@ static int setup_private_users(
                 return 0; /* Early exit */
 
         case PRIVATE_USERS_MANAGED: {
-                if (uid_is_valid(*uid) || uid_is_valid(*gid))
+                if (uid_is_valid(*uid) || gid_is_valid(*gid))
                         return log_debug_errno(SYNTHETIC_ERRNO(EPERM), "When allocating dynamic user namespace range, target UID/GID must be root, refusing.");
 
                 _cleanup_close_ int userns_fd = nsresource_allocate_userns(
