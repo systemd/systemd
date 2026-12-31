@@ -23,8 +23,7 @@ void locale_context_clear(LocaleContext *c) {
 
         c->st = (struct stat) {};
 
-        for (LocaleVariable i = 0; i < _VARIABLE_LC_MAX; i++)
-                c->locale[i] = mfree(c->locale[i]);
+        free_many_charp(c->locale, _VARIABLE_LC_MAX);
 }
 
 static int locale_context_load_proc(LocaleContext *c, LocaleLoadFlag flag) {

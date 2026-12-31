@@ -149,9 +149,7 @@ static int link_parse_wol_password(LinkConfig *config, const char *str) {
         if (r < 0)
                 return r;
 
-        erase_and_free(config->wol_password);
-        config->wol_password = TAKE_PTR(p);
-        return 0;
+        return free_and_replace_full(config->wol_password, p, erase_and_free);
 }
 
 static int link_read_wol_password_from_file(LinkConfig *config) {

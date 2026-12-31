@@ -67,12 +67,9 @@ static int comment_append(char **pending, const char *comment) {
                 return r;
 
         STRV_FOREACH(line, lines) {
-                char *trimmed = strdup(strstrip(*line));
-                if (!trimmed)
-                        return -ENOMEM;
-
-                free(*line);
-                *line = trimmed;
+                r = free_and_strdup(line, strstrip(*line));
+                if (r < 0)
+                        return r;
         }
 
         normalized = strv_join(lines, "\n");

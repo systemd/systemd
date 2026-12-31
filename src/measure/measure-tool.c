@@ -61,8 +61,7 @@ STATIC_DESTRUCTOR_REGISTER(arg_phase, strv_freep);
 STATIC_DESTRUCTOR_REGISTER(arg_append, freep);
 
 static void free_sections(char*(*sections)[_UNIFIED_SECTION_MAX]) {
-        for (UnifiedSection c = 0; c < _UNIFIED_SECTION_MAX; c++)
-                free((*sections)[c]);
+        free_many_charp(*sections, _UNIFIED_SECTION_MAX);
 }
 
 STATIC_DESTRUCTOR_REGISTER(arg_sections, free_sections);

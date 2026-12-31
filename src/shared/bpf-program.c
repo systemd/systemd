@@ -217,11 +217,8 @@ int bpf_program_add_instructions(BPFProgram *p, const struct bpf_insn *instructi
         if (p->kernel_fd >= 0) /* don't allow modification after we uploaded things to the kernel */
                 return -EBUSY;
 
-        if (!GREEDY_REALLOC(p->instructions, p->n_instructions + count))
+        if (!GREEDY_REALLOC_APPEND(p->instructions, p->n_instructions, instructions, count))
                 return -ENOMEM;
-
-        memcpy(p->instructions + p->n_instructions, instructions, sizeof(struct bpf_insn) * count);
-        p->n_instructions += count;
 
         return 0;
 }
@@ -558,11 +555,7 @@ int bpf_program_deserialize_attachment(const char *v, FDSet *fds, BPFProgram **b
                 .attached_type = at,
         };
 
-        if (*bpfp)
-                bpf_program_free(*bpfp);
-
-        *bpfp = TAKE_PTR(p);
-        return 0;
+        return free_and_replace_full(*bpfp, p, bpf_program_free);
 }
 
 int bpf_program_deserialize_attachment_set(const char *v, FDSet *fds, Set **bpfsetp) {

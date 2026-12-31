@@ -12150,8 +12150,7 @@ static int parse_argv(int argc, char *argv[]) {
                                         return log_oom();
                         }
 
-                        free(arg_tpm2_device);
-                        arg_tpm2_device = TAKE_PTR(device);
+                        free_and_replace(arg_tpm2_device, device);
                         break;
                 }
 

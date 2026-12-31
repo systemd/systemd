@@ -385,11 +385,9 @@ static int manager_deserialize_route(Manager *manager, sd_json_variant *v) {
         memcpy_safe(&p.route.nexthop.gw, p.gw.iov_base, p.gw.iov_len);
 
         p.route.metric.n_metrics = p.metrics.iov_len / sizeof(uint32_t);
-        p.route.metric.metrics = new(uint32_t, p.route.metric.n_metrics);
+        p.route.metric.metrics = newdup(uint32_t, p.metrics.iov_base, p.route.metric.n_metrics);
         if (!p.route.metric.metrics)
                 return log_oom_debug();
-
-        memcpy_safe(p.route.metric.metrics, p.metrics.iov_base, p.metrics.iov_len);
 
         Route *route;
         r = route_get(manager, &p.route, &route);

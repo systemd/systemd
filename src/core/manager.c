@@ -1814,8 +1814,7 @@ Manager* manager_free(Manager *m) {
         hashmap_free(m->uid_refs);
         hashmap_free(m->gid_refs);
 
-        FOREACH_ARRAY(i, m->prefix, _EXEC_DIRECTORY_TYPE_MAX)
-                free(*i);
+        free_many_charp(m->prefix, _EXEC_DIRECTORY_TYPE_MAX);
 
         free(m->received_credentials_directory);
         free(m->received_encrypted_credentials_directory);
@@ -4080,8 +4079,7 @@ int manager_reload(Manager *m) {
         /* Discard the bus track information produced by this reload, since the bus stays connected. Preserve
          * any validation state that was already pending before the reload, so its asynchronous GetId reply can
          * still consume it when we return to the event loop. */
-        m->subscribed_as_strv = strv_free(m->subscribed_as_strv);
-        m->subscribed_as_strv = TAKE_PTR(saved_subscribed_as_strv);
+        strv_free_and_replace(m->subscribed_as_strv, saved_subscribed_as_strv);
         m->deserialized_bus_id = saved_deserialized_bus_id;
 
         /* Third, fire things up! */

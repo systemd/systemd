@@ -428,8 +428,7 @@ static int parse_one_option(const char *option) {
                         if (r < 0)
                                 return log_error_errno(r, "Failed to decode FIDO2 CID data: %m");
 
-                        free(arg_fido2_cid);
-                        arg_fido2_cid = TAKE_PTR(cid);
+                        free_and_replace(arg_fido2_cid, cid);
                         arg_fido2_cid_size = cid_size;
                 }
 
@@ -1002,8 +1001,7 @@ static int get_password(
                         return log_oom();
 
                 strncpy(c, *p, arg_key_size);
-                erase_and_free(*p);
-                *p = TAKE_PTR(c);
+                free_and_replace_full(*p, c, erase_and_free);
         }
 
         *ret = TAKE_PTR(passwords);

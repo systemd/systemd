@@ -3849,8 +3849,7 @@ static int handle_mount_from_grandchild(
 
                 (*fd_layers)[(*n_fd_layers)++] = TAKE_FD(tree_fd);
         }
-        m->overlay_layers = strv_free(m->overlay_layers);
-        m->overlay_layers = TAKE_PTR(new_layers);
+        strv_free_and_replace(m->overlay_layers, new_layers);
 
         layers = strv_join(m->overlay_layers, ":");
         if (!layers)
@@ -3912,8 +3911,7 @@ static int refresh_apply_and_prune(const NamespaceParameters *p, MountList *ml) 
                                                         if (r < 0)
                                                                 return log_oom_debug();
                                                 }
-                                        strv_free(m->overlay_layers);
-                                        m->overlay_layers = TAKE_PTR(pruned);
+                                        strv_free_and_replace(m->overlay_layers, pruned);
                                 }
                                 mount_entry_done(f);
                                 continue;
