@@ -2,7 +2,7 @@
 #pragma once
 
 #include "forward.h"
-#include "ratelimit.h"
+#include "worker-pool.h"
 
 #define USERDB_WORKERS_MIN 3
 #define USERDB_WORKERS_MAX 4096
@@ -10,14 +10,9 @@
 typedef struct Manager {
         sd_event *event;
 
-        Set *workers_fixed;    /* Workers 0…USERDB_WORKERS_MIN */
-        Set *workers_dynamic;  /* Workers USERD_WORKERS_MIN+1…USERDB_WORKERS_MAX */
+        WorkerPool worker_pool;
 
         int listen_fd;
-
-        RateLimit worker_ratelimit;
-
-        sd_event_source *deferred_start_worker_event_source;
 } Manager;
 
 int manager_new(Manager **ret);
