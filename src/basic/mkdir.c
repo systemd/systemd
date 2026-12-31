@@ -76,7 +76,7 @@ int mkdirat_safe_internal(
                 return log_full_errno(flags & MKDIR_WARN_MODE ? LOG_WARNING : LOG_DEBUG, SYNTHETIC_ERRNO(EEXIST),
                                       "Directory \"%s\" already exists, but is owned by "UID_FMT":"GID_FMT" (%s:%s was requested), refusing.",
                                       path, st.st_uid, st.st_gid, uid != UID_INVALID ? FORMAT_UID(uid) : "-",
-                                      gid != UID_INVALID ? FORMAT_GID(gid) : "-");
+                                      gid != GID_INVALID ? FORMAT_GID(gid) : "-");
 
         return 0;
 }

@@ -740,7 +740,7 @@ int vl_method_map_from(sd_varlink *link, sd_json_variant *parameters, sd_varlink
                         return log_debug_errno(r, "Failed to map uid=%u for machine '%s': %m", p.uid, machine->name);
         }
 
-        if (p.gid != UID_INVALID) {
+        if (p.gid != GID_INVALID) {
                 r = machine_translate_gid(machine, p.gid, &converted_gid);
                 if (r == -ESRCH)
                         return sd_varlink_error(link, VARLINK_ERROR_MACHINE_NO_SUCH_GROUP, /* parameters= */ NULL);
