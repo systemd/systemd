@@ -7,6 +7,7 @@ in_files = [
         'systemd.catalog',
         'systemd.da.catalog',
         'systemd.de.catalog',
+        'systemd.es.catalog',
         'systemd.fr.catalog',
         'systemd.hr.catalog',
         'systemd.hu.catalog',
