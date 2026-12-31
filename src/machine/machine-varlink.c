@@ -717,12 +717,6 @@ int vl_method_map_from(sd_varlink *link, sd_json_variant *parameters, sd_varlink
         if (r != 0)
                 return r;
 
-        if (p.uid != UID_INVALID && !uid_is_valid(p.uid))
-                return sd_varlink_error_invalid_parameter_name(link, "uid");
-
-        if (p.gid != GID_INVALID && !gid_is_valid(p.gid))
-                return sd_varlink_error_invalid_parameter_name(link, "gid");
-
         r = lookup_machine_by_name_or_pidref(link, manager, p.name, &p.pidref, &machine);
         if (r == -ESRCH)
                 return sd_varlink_error(link, VARLINK_ERROR_MACHINE_NO_SUCH_MACHINE, /* parameters= */ NULL);
@@ -784,19 +778,11 @@ int vl_method_map_to(sd_varlink *link, sd_json_variant *parameters, sd_varlink_m
         if (r != 0)
                 return r;
 
-        if (p.uid != UID_INVALID) {
-                if (!uid_is_valid(p.uid))
-                        return sd_varlink_error_invalid_parameter_name(link, "uid");
-                if (p.uid < USERNS_RANGE_SIZE)
-                        return sd_varlink_error(link, VARLINK_ERROR_MACHINE_USER_IN_HOST_RANGE, /* parameters= */ NULL);
-        }
+        if (p.uid != UID_INVALID && p.uid < USERNS_RANGE_SIZE)
+                return sd_varlink_error(link, VARLINK_ERROR_MACHINE_USER_IN_HOST_RANGE, /* parameters= */ NULL);
 
-        if (p.gid != GID_INVALID) {
-                if (!gid_is_valid(p.gid))
-                        return sd_varlink_error_invalid_parameter_name(link, "gid");
-                if (p.gid < USERNS_RANGE_SIZE)
-                        return sd_varlink_error(link, VARLINK_ERROR_MACHINE_GROUP_IN_HOST_RANGE, /* parameters= */ NULL);
-        }
+        if (p.gid != GID_INVALID && p.gid < USERNS_RANGE_SIZE)
+                return sd_varlink_error(link, VARLINK_ERROR_MACHINE_GROUP_IN_HOST_RANGE, /* parameters= */ NULL);
 
         if (p.uid != UID_INVALID) {
                 r = manager_find_machine_for_uid(manager, p.uid, &machine_by_uid, &converted_uid);
