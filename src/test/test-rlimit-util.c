@@ -166,8 +166,7 @@ TEST(pid_getrlimit) {
                         /* child */
 
                         /* Drop privs, so that prlimit() doesn't work anymore */
-                        (void) setresgid(GID_NOBODY, GID_NOBODY, GID_NOBODY);
-                        (void) setresuid(UID_NOBODY, UID_NOBODY, UID_NOBODY);
+                        (void) fully_set_uid_gid(UID_NOBODY, GID_NOBODY, /* supplementary_gids= */ NULL, /* n_supplementary_gids= */ 0);
 
                         ASSERT_OK(pid_getrlimit(getppid(), resource, &indirect));
 
