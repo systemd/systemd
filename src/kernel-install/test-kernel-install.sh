@@ -110,6 +110,22 @@ test ! -e "$entry"
 test ! -e "$BOOT_ROOT/the-token/1.1.1/linux"
 test ! -e "$BOOT_ROOT/the-token/1.1.1/initrd"
 
+# Removing a kernel version must not remove loader entries of another version sharing a prefix
+"$kernel_install" -v add 2.1.1 "$D/sources/linux" "$D/sources/initrd"
+"$kernel_install" -v add 2.1.10 "$D/sources/linux" "$D/sources/initrd"
+"$kernel_install" -v add 2.1.1-r1 "$D/sources/linux" "$D/sources/initrd"
+test -f "$BOOT_ROOT/loader/entries/the-token-2.1.1.conf"
+test -f "$BOOT_ROOT/loader/entries/the-token-2.1.10.conf"
+test -f "$BOOT_ROOT/loader/entries/the-token-2.1.1-r1.conf"
+"$kernel_install" -v remove 2.1.1
+test ! -e "$BOOT_ROOT/loader/entries/the-token-2.1.1.conf"
+test -f "$BOOT_ROOT/loader/entries/the-token-2.1.10.conf"
+test -f "$BOOT_ROOT/loader/entries/the-token-2.1.1-r1.conf"
+"$kernel_install" -v remove 2.1.10
+"$kernel_install" -v remove 2.1.1-r1
+test ! -e "$BOOT_ROOT/loader/entries/the-token-2.1.10.conf"
+test ! -e "$BOOT_ROOT/loader/entries/the-token-2.1.1-r1.conf"
+
 # Invoke kernel-install as installkernel
 ln -s --relative -v "$kernel_install" "$D/sources/installkernel"
 "$D/sources/installkernel" -v 1.1.2 "$D/sources/linux" System.map /somedirignored
@@ -169,6 +185,24 @@ for dt in '' $'\n'; do
     check_refused "Error: '$D/sources/devicetree' is empty or cannot be read."
 done
 echo 'subdir/whatever.dtb' >"$D/sources/devicetree"
+
+# Removing a boot-counting kernel version must not remove entries of another version sharing a prefix
+"$kernel_install" -v add 2.1.1 "$D/sources/linux" "$D/sources/initrd"
+"$kernel_install" -v add 2.1.10 "$D/sources/linux" "$D/sources/initrd"
+"$kernel_install" -v add 2.1.1-r1 "$D/sources/linux" "$D/sources/initrd"
+: >"$BOOT_ROOT/loader/entries/the-token-2.1.1+55-1.conf"
+test -f "$BOOT_ROOT/loader/entries/the-token-2.1.1+56.conf"
+test -f "$BOOT_ROOT/loader/entries/the-token-2.1.10+56.conf"
+test -f "$BOOT_ROOT/loader/entries/the-token-2.1.1-r1+56.conf"
+"$kernel_install" -v remove 2.1.1
+test ! -e "$BOOT_ROOT/loader/entries/the-token-2.1.1+56.conf"
+test ! -e "$BOOT_ROOT/loader/entries/the-token-2.1.1+55-1.conf"
+test -f "$BOOT_ROOT/loader/entries/the-token-2.1.10+56.conf"
+test -f "$BOOT_ROOT/loader/entries/the-token-2.1.1-r1+56.conf"
+"$kernel_install" -v remove 2.1.10
+"$kernel_install" -v remove 2.1.1-r1
+test ! -e "$BOOT_ROOT/loader/entries/the-token-2.1.10+56.conf"
+test ! -e "$BOOT_ROOT/loader/entries/the-token-2.1.1-r1+56.conf"
 
 # Install UKI
 if [ -f "$ukify" ]; then
