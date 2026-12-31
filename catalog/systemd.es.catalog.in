@@ -693,7 +693,7 @@ El sistema actual tiene las etiquetas @TAINT@.
 
 # Subject: A process of @UNIT@ unit has been killed by the OOM killer.
 -- fe6faa94e7774663a0da52717891d8ef
-Subject: El OOM killer ha matado un proceso de la unidad @UNIT@
+Subject: El OOM killer ha matado un proceso de la unidad @​UNIT@​.
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
