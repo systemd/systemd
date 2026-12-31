@@ -21,6 +21,7 @@
 #include "fd-util.h"
 #include "format-util.h"
 #include "fs-util.h"
+#include "glyph-util.h"
 #include "hexdecoct.h"
 #include "import-common.h"
 #include "import-util.h"
@@ -33,13 +34,16 @@
 #include "nsresource.h"
 #include "os-util.h"
 #include "pidref.h"
+#include "pretty-print.h"
 #include "process-util.h"
+#include "ratelimit.h"
 #include "rm-rf.h"
 #include "selinux-util.h"
 #include "socket-util.h"
 #include "stat-util.h"
 #include "string-util.h"
 #include "tar-util.h"
+#include "terminal-util.h"
 #include "time-util.h"
 #include "tmpfile-util.h"
 
@@ -906,4 +910,38 @@ char* import_progress_format(const ImportProgress *p) {
                        p->bytes_per_sec != UINT64_MAX ? FORMAT_BYTES(p->bytes_per_sec) : "",
                        p->bytes_per_sec != UINT64_MAX ? "/s" : "",
                        ")");
+}
+
+void import_progress_report(ImportProgress *p, const char *verb, uint64_t done_bytes, uint64_t total_bytes) {
+        unsigned percent;
+
+        assert(p);
+        assert(verb);
+
+        if (done_bytes >= total_bytes)
+                percent = 100;
+        else
+                percent = (unsigned) ((done_bytes * UINT64_C(100)) / total_bytes);
+
+        if (percent == p->percent)
+                return;
+
+        if (!ratelimit_below(&p->ratelimit))
+                return;
+
+        import_progress_update(p, percent, done_bytes, total_bytes, done_bytes, total_bytes);
+        import_progress_notify(p);
+
+        _cleanup_free_ char *suffix = import_progress_format(p);
+
+        if (isatty_safe(STDERR_FILENO))
+                (void) draw_progress_barf(
+                                percent,
+                                "%s %s/%s%s",
+                                glyph(GLYPH_ARROW_RIGHT),
+                                FORMAT_BYTES(done_bytes),
+                                FORMAT_BYTES(total_bytes),
+                                strempty(suffix));
+        else
+                log_info("%s %u%%%s.", verb, percent, strempty(suffix));
 }

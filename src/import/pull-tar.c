@@ -26,7 +26,6 @@
 #include "rm-rf.h"
 #include "string-util.h"
 #include "terminal-util.h"
-#include "time-util.h"
 #include "tmpfile-util.h"
 #include "uid-classification.h"
 #include "web-util.h"
@@ -68,8 +67,6 @@ typedef struct TarPull {
         int tree_fd;
         int userns_fd;
 
-        unsigned last_percent;
-        RateLimit progress_ratelimit;
         ImportProgress progress;
 } TarPull;
 
@@ -145,8 +142,7 @@ int tar_pull_new(
                 .tar_commit_fd = -EBADF,
                 .tree_fd = -EBADF,
                 .userns_fd = -EBADF,
-                .last_percent = UINT_MAX,
-                .progress_ratelimit = { 100 * USEC_PER_MSEC, 1 },
+                .progress = IMPORT_PROGRESS_INIT,
         };
 
         *ret = TAKE_PTR(p);
@@ -205,10 +201,10 @@ static void tar_pull_report_progress(TarPull *p, TarProgress progress) {
                 assert_not_reached();
         }
 
-        if (percent == p->last_percent)
+        if (percent == p->progress.percent)
                 return;
 
-        if (!ratelimit_below(&p->progress_ratelimit))
+        if (!ratelimit_below(&p->progress.ratelimit))
                 return;
 
         /* Only estimate the time left while downloading, since that's where the time typically goes, and
@@ -231,8 +227,6 @@ static void tar_pull_report_progress(TarPull *p, TarProgress progress) {
                 (void) draw_progress_barf(percent, "Total%s:", strempty(suffix));
 
         log_debug("Combined progress %u%%", percent);
-
-        p->last_percent = percent;
 }
 
 static int tar_pull_determine_path(
