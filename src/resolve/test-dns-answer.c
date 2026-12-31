@@ -728,4 +728,73 @@ TEST(dns_answer_order_by_scope) {
                      "\tc.example.com IN A 169.254.254.255\t; ttl=3600 ifindex=3 cacheable\n");
 }
 
+/* ================================================================
+ * dns_answer_randomize()
+ * ================================================================ */
+
+TEST(dns_answer_randomize) {
+        enum {
+                N_ROUNDS = 60000,
+                N_ORDERS = 6, /* 3! */
+                N_EXPECTED = N_ROUNDS / N_ORDERS,
+                N_TOLERANCE = 600, /* more than 6 standard deviations, i.e. practically never hit by chance */
+        };
+
+        _cleanup_(dns_answer_unrefp) DnsAnswer *source = prepare_answer();
+        DnsResourceRecord *rrs[3], *rr;
+        unsigned counters[3][3] = {};
+        size_t n = 0;
+
+        ASSERT_EQ(dns_answer_size(source), ELEMENTSOF(rrs));
+        DNS_ANSWER_FOREACH(rr, source)
+                rrs[n++] = rr;
+
+        for (unsigned i = 0; i < N_ROUNDS; i++) {
+                _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+                size_t order[3];
+
+                /* Always start from the same order: shuffling the same answer over and over again would hide
+                 * any bias of the individual shuffle. */
+                ASSERT_NOT_NULL(answer = dns_answer_new(ELEMENTSOF(rrs)));
+                FOREACH_ELEMENT(p, rrs)
+                        ASSERT_OK_POSITIVE(dns_answer_add(answer, *p, 1, DNS_ANSWER_CACHEABLE, /* rrsig= */ NULL));
+
+                dns_answer_randomize(answer);
+
+                /* All RRs must still be there, exactly once */
+                ASSERT_EQ(dns_answer_size(answer), ELEMENTSOF(rrs));
+                FOREACH_ELEMENT(p, rrs)
+                        ASSERT_TRUE(dns_answer_contains(answer, *p));
+
+                n = 0;
+                DNS_ANSWER_FOREACH(rr, answer) {
+                        size_t k;
+
+                        for (k = 0; k < ELEMENTSOF(rrs); k++)
+                                if (rrs[k] == rr)
+                                        break;
+
+                        ASSERT_LT(k, ELEMENTSOF(rrs));
+                        order[n++] = k;
+                }
+                ASSERT_EQ(n, ELEMENTSOF(rrs));
+
+                /* The first two items determine the third */
+                counters[order[0]][order[1]]++;
+        }
+
+        /* All orders must be equally likely */
+        for (size_t i = 0; i < ELEMENTSOF(rrs); i++)
+                for (size_t j = 0; j < ELEMENTSOF(rrs); j++) {
+                        if (i == j) {
+                                ASSERT_EQ(counters[i][j], 0u);
+                                continue;
+                        }
+
+                        log_debug("Order %zu, %zu, %zu: %u times", i, j, 3 - i - j, counters[i][j]);
+                        ASSERT_GT(counters[i][j], (unsigned) (N_EXPECTED - N_TOLERANCE));
+                        ASSERT_LT(counters[i][j], (unsigned) (N_EXPECTED + N_TOLERANCE));
+                }
+}
+
 DEFINE_TEST_MAIN(LOG_DEBUG);
