@@ -1134,6 +1134,57 @@ TEST(calculate_pubkey_name) {
         check_name(&name, "000b302787187ba19c82011c987bd2dcdbb652b3a543ccc5cb0b49c33d4caae604a6");
 }
 
+/* Marshals the structure, unmarshals it again, and checks that truncated data and trailing garbage are refused */
+#define CHECK_MARSHAL(type, value, marshal_func, unmarshal_func)                                \
+        ({                                                                                      \
+                _cleanup_free_ void *_buf = NULL, *_buf2 = NULL;                                \
+                size_t _size, _size2;                                                           \
+                type _v;                                                                        \
+                                                                                                \
+                ASSERT_OK(marshal_func(value, &_buf, &_size));                                  \
+                ASSERT_GT(_size, 0U);                                                           \
+                ASSERT_OK(unmarshal_func(_buf, _size, &_v));                                    \
+                ASSERT_OK(marshal_func(&_v, &_buf2, &_size2));                                  \
+                ASSERT_MEMEQ_NN(_buf, _size, _buf2, _size2);                                    \
+                                                                                                \
+                ASSERT_ERROR(unmarshal_func(_buf, _size - 1, &_v), ENOTRECOVERABLE);            \
+                                                                                                \
+                _cleanup_free_ uint8_t *_longer = ASSERT_NOT_NULL(new0(uint8_t, _size + 1));    \
+                memcpy(_longer, _buf, _size);                                                   \
+                ASSERT_ERROR(unmarshal_func(_longer, _size + 1, &_v), ENOTRECOVERABLE);         \
+        })
+
+TEST(marshal) {
+        TPM2B_PUBLIC public;
+
+        /* RSA */
+        tpm2b_public_rsa_init(&public, "9ec7341c52093ac40a1965a5df10432513c539adcf905e30577ab6ebc88ffe53cd08cef12ed9bec6125432f4fada3629b8b96d31b8f507aa35029188fe396da823fcb236027f7fbb01b0da3d87be7f999390449ced604bdf7e26c48657cc0671000f1147da195c3861c96642e54427cb7a11572e07567ec3fd6316978abc4bd92b27bb0a0e4958e599804eeb41d682b3b7fc1f960209f80a4fb8a1b64abfd96bf5d554e73cdd6ad1c8becb4fcf5e8f0c3e621d210e5e2f308f6520ad9a966779231b99f06c5989e5a23a9415c8808ab89ce81117632e2f8461cd4428bded40979236aeadafe8de3f51660a45e1dbc87694e6a36360201cca3ff9e7263e712727");
+        CHECK_MARSHAL(TPM2B_PUBLIC, &public, tpm2_marshal_public, tpm2_unmarshal_public);
+
+        /* ECC */
+        tpm2b_public_ecc_init(&public, TPM2_ECC_NIST_P256, "238e02ee4fd5598add6b502429f1815418515e4b0d6551c8e816b38cb15451d1", "70c2d491769775ec43ccd5a571c429233e9d30cf0f486c2e01acd6cb32ba93b6");
+        CHECK_MARSHAL(TPM2B_PUBLIC, &public, tpm2_marshal_public, tpm2_unmarshal_public);
+
+        TPM2B_PRIVATE private = {
+                .size = 4,
+                .buffer = { 1, 2, 3, 4 },
+        };
+        CHECK_MARSHAL(TPM2B_PRIVATE, &private, tpm2_marshal_private, tpm2_unmarshal_private);
+
+        DEFINE_HEX_PTR(policy, "c0f52d0be7f6c1666d90a181a99a74b99c5e0bfd00bc52cc27ae0e66d89afcf5");
+        TPM2B_NV_PUBLIC nv_public = {
+                .size = sizeof(TPMS_NV_PUBLIC),
+                .nvPublic = {
+                        .nvIndex = 0x01d10202,
+                        .nameAlg = TPM2_ALG_SHA256,
+                        .attributes = TPMA_NV_OWNERWRITE | TPMA_NV_OWNERREAD,
+                        .authPolicy = TPM2B_DIGEST_MAKE(policy, policy_len),
+                        .dataSize = 32,
+                },
+        };
+        CHECK_MARSHAL(TPM2B_NV_PUBLIC, &nv_public, tpm2_marshal_nv_public, tpm2_unmarshal_nv_public);
+}
+
 TEST(calculate_policy_auth_value) {
         TPM2B_DIGEST d;
 
