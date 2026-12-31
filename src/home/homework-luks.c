@@ -44,6 +44,7 @@
 #include "homework-mount.h"
 #include "homework-password-cache.h"
 #include "io-util.h"
+#include "iovec-util.h"
 #include "json-util.h"
 #include "keyring-util.h"
 #include "loop-util.h"
@@ -988,7 +989,8 @@ static int format_luks_token_text(
         int r, encrypted_size_out1 = 0, encrypted_size_out2 = 0, iv_size, key_size;
         _cleanup_(EVP_CIPHER_CTX_freep) EVP_CIPHER_CTX *context = NULL;
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
-        _cleanup_free_ void *iv = NULL, *encrypted = NULL;
+        _cleanup_(iovec_done) struct iovec iv = {};
+        _cleanup_free_ void *encrypted = NULL;
         size_t text_length, encrypted_size;
         _cleanup_free_ char *text = NULL;
         const EVP_CIPHER *cc;
@@ -1006,11 +1008,7 @@ static int format_luks_token_text(
         iv_size = sym_EVP_CIPHER_get_iv_length(cc);
 
         if (iv_size > 0) {
-                iv = malloc(iv_size);
-                if (!iv)
-                        return log_oom();
-
-                r = crypto_random_bytes(iv, iv_size);
+                r = crypto_random_bytes_allocate_iovec(iv_size, &iv);
                 if (r < 0)
                         return log_error_errno(r, "Failed to generate IV: %m");
         }
@@ -1019,7 +1017,7 @@ static int format_luks_token_text(
         if (!context)
                 return log_oom();
 
-        if (sym_EVP_EncryptInit_ex(context, cc, /* impl= */ NULL, volume_key, iv) != 1)
+        if (sym_EVP_EncryptInit_ex(context, cc, /* impl= */ NULL, volume_key, iv.iov_base) != 1)
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Failed to initialize encryption context.");
 
         r = sd_json_variant_format(hr->json, /* flags= */ 0, &text);
@@ -1048,7 +1046,7 @@ static int format_luks_token_text(
                         SD_JSON_BUILD_PAIR("type", JSON_BUILD_CONST_STRING("systemd-homed")),
                         SD_JSON_BUILD_PAIR("keyslots", SD_JSON_BUILD_EMPTY_ARRAY),
                         SD_JSON_BUILD_PAIR("record", SD_JSON_BUILD_BASE64(encrypted, encrypted_size_out1 + encrypted_size_out2)),
-                        SD_JSON_BUILD_PAIR("iv", SD_JSON_BUILD_BASE64(iv, iv_size)));
+                        JSON_BUILD_PAIR_IOVEC_BASE64("iv", &iv));
         if (r < 0)
                 return log_error_errno(r, "Failed to prepare LUKS JSON token object: %m");
 
@@ -1801,10 +1799,9 @@ static int luks_format(
 
         _cleanup_(user_record_unrefp) UserRecord *reduced = NULL;
         _cleanup_(crypt_freep) struct crypt_device *cd = NULL;
-        _cleanup_(erase_and_freep) void *volume_key = NULL;
+        _cleanup_(iovec_done_erase) struct iovec volume_key = {};
         struct crypt_pbkdf_type good_pbkdf, minimal_pbkdf;
         _cleanup_free_ char *text = NULL;
-        size_t volume_key_size;
         int slot = 0, r;
 
         assert(node);
@@ -1822,12 +1819,7 @@ static int luks_format(
          * can't extract the volume key from the library again, but we need it in order to encrypt the JSON
          * record. Hence, let's generate it on our own, so that we can keep track of it. */
 
-        volume_key_size = user_record_luks_volume_key_size(hr);
-        volume_key = malloc(volume_key_size);
-        if (!volume_key)
-                return log_oom();
-
-        r = crypto_random_bytes(volume_key, volume_key_size);
+        r = crypto_random_bytes_allocate_iovec(user_record_luks_volume_key_size(hr), &volume_key);
         if (r < 0)
                 return log_error_errno(r, "Failed to generate volume key: %m");
 
@@ -1845,8 +1837,8 @@ static int luks_format(
                         user_record_luks_cipher(hr),
                         user_record_luks_cipher_mode(hr),
                         SD_ID128_TO_UUID_STRING(uuid),
-                        volume_key,
-                        volume_key_size,
+                        volume_key.iov_base,
+                        volume_key.iov_len,
                         &(struct crypt_params_luks2) {
                                 .label = label,
                                 .subsystem = "systemd-home",
@@ -1873,8 +1865,8 @@ static int luks_format(
                 r = sym_crypt_keyslot_add_by_volume_key(
                                 cd,
                                 slot,
-                                volume_key,
-                                volume_key_size,
+                                volume_key.iov_base,
+                                volume_key.iov_len,
                                 *pp,
                                 strlen(*pp));
                 if (r < 0)
@@ -1888,7 +1880,7 @@ static int luks_format(
         if (r < 0)
                 return log_error_errno(r, "Failed to prepare home record for LUKS: %m");
 
-        r = format_luks_token_text(cd, reduced, volume_key, &text);
+        r = format_luks_token_text(cd, reduced, volume_key.iov_base, &text);
         if (r < 0)
                 return r;
 
@@ -1903,8 +1895,8 @@ static int luks_format(
         r = sym_crypt_activate_by_volume_key(
                         cd,
                         dm_name,
-                        volume_key,
-                        volume_key_size,
+                        volume_key.iov_base,
+                        volume_key.iov_len,
                         discard ? CRYPT_ACTIVATE_ALLOW_DISCARDS : 0);
         if (r < 0)
                 return log_error_errno(r, "Failed to activate LUKS superblock: %m");

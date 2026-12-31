@@ -1310,12 +1310,7 @@ int home_create_fscrypt(
         if (r != -ENODATA)
                 return r;
 
-        volume_key.iov_len = 512 / 8;
-        volume_key.iov_base = malloc(volume_key.iov_len);
-        if (!volume_key.iov_base)
-                return log_oom();
-
-        r = crypto_random_bytes(volume_key.iov_base, volume_key.iov_len);
+        r = crypto_random_bytes_allocate_iovec(512 / 8, &volume_key);
         if (r < 0)
                 return log_error_errno(r, "Failed to acquire volume key: %m");
 
