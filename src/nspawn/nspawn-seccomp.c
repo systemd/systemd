@@ -203,12 +203,9 @@ int setup_seccomp(
                 if (r < 0)
                         return r;
 
-                r = sym_seccomp_load(seccomp);
-                if (ERRNO_IS_NEG_SECCOMP_FATAL(r))
-                        return log_error_errno(r, "Failed to install seccomp filter: %m");
+                r = seccomp_load_for_arch(seccomp, arch, "filter set");
                 if (r < 0)
-                        log_debug_errno(r, "Failed to install filter set for architecture %s, skipping: %m",
-                                        seccomp_arch_to_string(arch));
+                        return log_error_errno(r, "Failed to install seccomp filter: %m");
         }
 
         SECCOMP_FOREACH_LOCAL_ARCH(arch) {
@@ -240,12 +237,9 @@ int setup_seccomp(
                         continue;
                 }
 
-                r = sym_seccomp_load(seccomp);
-                if (ERRNO_IS_NEG_SECCOMP_FATAL(r))
-                        return log_error_errno(r, "Failed to install seccomp audit filter: %m");
+                r = seccomp_load_for_arch(seccomp, arch, "audit filter");
                 if (r < 0)
-                        log_debug_errno(r, "Failed to install filter set for architecture %s, skipping: %m",
-                                        seccomp_arch_to_string(arch));
+                        return log_error_errno(r, "Failed to install seccomp audit filter: %m");
         }
 
         if (restrict_address_families_is_allowlist || !set_isempty(restrict_address_families)) {
