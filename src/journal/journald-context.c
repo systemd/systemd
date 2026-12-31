@@ -222,6 +222,7 @@ static void client_context_reset(Manager *m, ClientContext *c) {
 
         c->log_filter_allowed_patterns = set_free(c->log_filter_allowed_patterns);
         c->log_filter_denied_patterns = set_free(c->log_filter_denied_patterns);
+        c->log_filter_suspended_until = 0;
 
         c->capability_quintet = CAPABILITY_QUINTET_NULL;
 }

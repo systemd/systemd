@@ -21,8 +21,14 @@ extern DLSYM_PROTOTYPE(pcre2_compile);
 extern DLSYM_PROTOTYPE(pcre2_get_error_message);
 extern DLSYM_PROTOTYPE(pcre2_match);
 extern DLSYM_PROTOTYPE(pcre2_get_ovector_pointer);
+extern DLSYM_PROTOTYPE(pcre2_match_context_create);
+extern DLSYM_PROTOTYPE(pcre2_match_context_free);
+extern DLSYM_PROTOTYPE(pcre2_pattern_info);
+extern DLSYM_PROTOTYPE(pcre2_set_callout);
+extern DLSYM_PROTOTYPE(pcre2_set_heap_limit);
 
 DEFINE_TRIVIAL_CLEANUP_FUNC_FULL_RENAME(pcre2_match_data*, sym_pcre2_match_data_free, pcre2_match_data_freep, NULL);
+DEFINE_TRIVIAL_CLEANUP_FUNC_FULL_RENAME(pcre2_match_context*, sym_pcre2_match_context_free, pcre2_match_context_freep, NULL);
 #else
 
 typedef struct pcre2_code pcre2_code;
@@ -47,5 +53,9 @@ typedef enum PatternCompileCase {
 
 int pattern_compile_and_log(const char *pattern, PatternCompileCase case_, pcre2_code **ret);
 int pattern_matches_and_log(pcre2_code *compiled_pattern, const char *message, size_t size, size_t *ret_ovec);
+
+/* Variants of the above for patterns from untrusted sources, with bounds on the resources they may consume */
+int pattern_compile_untrusted(const char *pattern, size_t *size_left, pcre2_code **ret);
+int pattern_matches_untrusted(pcre2_code *compiled_pattern, const char *message, size_t size, usec_t cpu_deadline);
 
 int dlopen_pcre2(int log_level) _dlopen_loader_;

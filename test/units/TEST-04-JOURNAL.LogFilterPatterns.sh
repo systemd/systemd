@@ -45,6 +45,7 @@ run_service_and_fetch_logs() {
 
 at_exit() {
     rm -rf /run/systemd/system/{logs-filtering,delegated-cgroup-filtering}.service.d
+    rm -f /run/systemd/system/logs-filtering-budget.service /run/logs-filtering-budget.sh
     systemctl daemon-reload
 }
 
@@ -137,8 +138,58 @@ test_delegate() {
     [[ -z "$LOGS" ]]
 }
 
+test_budget() {
+    local service="logs-filtering-budget.service"
+
+    # The process the stdout stream was opened by exits early on, i.e. journald cannot read the patterns again
+    # later. Wait for the first message to be processed before that, so that it can read them at least once.
+    cat >/run/logs-filtering-budget.sh <<'EOF'
+#!/usr/bin/env bash
+set -e
+
+echo "first"
+journalctl --sync
+
+(
+    # Make sure our parent is gone, and that the cached metadata is considered outdated
+    sleep 3
+    printf '%sz\n' "$(head -c 20000 /dev/zero | tr '\0' a)"
+    journalctl --sync
+    # Wait until filtering is resumed
+    sleep 3
+    echo "second z"
+    echo "last"
+    journalctl --sync
+) &
+EOF
+    chmod +x /run/logs-filtering-budget.sh
+
+    # The deny pattern matches everything that contains a "z", but takes excessively long to get there for the
+    # long line.
+    cat >"/run/systemd/system/$service" <<'EOF'
+[Service]
+Type=forking
+ExecStart=/run/logs-filtering-budget.sh
+SyslogLevel=notice
+LogLevelMax=info
+LogFilterPatterns=~(a+)+[xy]|z
+EOF
+    systemctl daemon-reload
+    systemctl start "$service"
+    timeout 60 bash -c "while systemctl --quiet is-active '$service'; do sleep .5; done"
+    journalctl --sync
+
+    journalctl -q -u "$service" -I -o cat | grep -x "first" >/dev/null
+    # The message is kept if we run out of budget
+    journalctl -q -u "$service" -I -o cat | grep -xE "a+z" >/dev/null
+    # And afterwards filtering is resumed
+    (! journalctl -q -u "$service" -I -o cat | grep -x "second z" >/dev/null)
+    journalctl -q -u "$service" -I -o cat | grep -x "last" >/dev/null
+}
+
 test_service logs-filtering.service
 test_service logs-filtering-syslog.service
 test_delegate delegated-cgroup-filtering.service
+test_budget
 
 systemctl log-level "$SAVED_LOG_LEVEL"
