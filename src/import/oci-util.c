@@ -200,17 +200,19 @@ int oci_ref_normalize(char **protocol, char **registry, char **image, char **tag
          *   defaults to "latest".
          */
 
+        /* Note that the drop-in file names use an older escaping scheme (lowercase hex digits, "~" escaped
+         * too), which we keep for compatibility with existing files. */
         _cleanup_free_ char *fn = NULL;
         if (*registry) {
                 /* If a registry is specified, we'll always respect it, and use it as only search key */
-                _cleanup_free_ char *e = urlescape(*registry);
+                _cleanup_free_ char *e = urlescape_full(*registry, URL_ESCAPE_TILDE|URL_ESCAPE_LOWERCASE);
                 if (!e)
                         return -ENOMEM;
 
                 fn = strjoin("registry.", e, ".oci-registry");
         } else {
                 /* If no registry is specified, let's go by image name */
-                _cleanup_free_ char *e = urlescape(*image);
+                _cleanup_free_ char *e = urlescape_full(*image, URL_ESCAPE_TILDE|URL_ESCAPE_LOWERCASE);
                 if (!e)
                         return -ENOMEM;
 

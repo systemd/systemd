@@ -791,6 +791,19 @@
       </varlistentry>
 
       <varlistentry>
+        <term><varname>systemd.storagetm.nvme=</varname></term>
+        <term><varname>rd.systemd.storagetm.nvme=</varname></term>
+        <term><varname>systemd.storagetm.http=</varname></term>
+        <term><varname>rd.systemd.storagetm.http=</varname></term>
+
+        <listitem><para>Controls whether and how
+        <citerefentry><refentrytitle>systemd-storagetm.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+        exposes devices via NVMe-TCP and HTTP(S).</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
         <term><varname>ifname=</varname></term>
         <term><varname>net.ifname_policy=</varname></term>
 

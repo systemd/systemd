@@ -12,6 +12,7 @@
 #include "errno-util.h"
 #include "libcrypt-util.h"
 #include "log.h"
+#include "memory-util.h"
 #include "string-util.h"
 #include "strv.h"
 
@@ -120,7 +121,10 @@ int test_password_one(const char *hashed_password, const char *password) {
         if (r < 0) /* Unknown or unavailable hashing method or string too short */
                 return 0;
 
-        return streq(k, hashed_password);
+        /* The length is public anyway (it is defined by the hash method, which is encoded in the
+         * prefix), but the hash itself is not, hence compare in constant time. */
+        size_t l = strlen(k);
+        return l == strlen(hashed_password) && memeq_constant_time(k, hashed_password, l);
 }
 
 int test_password_many(char **hashed_password, const char *password) {

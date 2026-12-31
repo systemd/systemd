@@ -31,3 +31,12 @@ unsigned ratelimit_num_dropped(const RateLimit *rl);
 
 usec_t ratelimit_end(const RateLimit *rl);
 usec_t ratelimit_left(const RateLimit *rl);
+
+/* Returns true if the limit was exceeded in the time window that is current at the specified CLOCK_BOOTTIME
+ * timestamp, i.e. if ratelimit_below_at() returned false in it. Doesn't count as an event itself. */
+bool ratelimit_exceeded_at(const RateLimit *rl, usec_t ts);
+
+/* Restarts the current time window at the specified CLOCK_BOOTTIME timestamp, keeping the number of events
+ * counted so far. Useful for locking something out for a whole window from the moment the limit was
+ * exceeded, rather than only for the rest of the window opened by the first event. */
+void ratelimit_restart_window_at(RateLimit *rl, usec_t ts);
