@@ -1299,7 +1299,7 @@ static int vl_method_mount_directory(
                         break;
                 case MOUNT_MAP_FOREIGN:
                         r = strextendf(&new_uid_map, UID_FMT " " UID_FMT " " UID_FMT,
-                                       (uid_t) FOREIGN_UID_MIN, start, (uid_t) 0x10000);
+                                       (uid_t) FOREIGN_UID_MIN, start, (uid_t) USERNS_RANGE_SIZE);
                         break;
                 default:
                         assert_not_reached();

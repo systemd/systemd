@@ -175,7 +175,7 @@ static ConsoleMode arg_console_mode = CONSOLE_INTERACTIVE;
 static ConsoleTransport arg_console_transport = CONSOLE_TRANSPORT_VIRTIO;
 static NetworkStack arg_network_stack = NETWORK_STACK_NONE;
 static MachineCredentialContext arg_credentials = {};
-static uid_t arg_uid_shift = UID_INVALID, arg_uid_range = 0x10000U;
+static uid_t arg_uid_shift = UID_INVALID, arg_uid_range = USERNS_RANGE_SIZE;
 static RuntimeMountContext arg_runtime_mounts = {};
 static char *arg_firmware = NULL;
 static Firmware arg_firmware_type = _FIRMWARE_INVALID;
@@ -1000,7 +1000,7 @@ static int parse_argv(int argc, char *argv[]) {
                         return log_error_errno(r, "'%s' is not a directory: %m", arg_directory);
 
                 arg_uid_shift = st.st_uid;
-                arg_uid_range = 0x10000;
+                arg_uid_range = USERNS_RANGE_SIZE;
         }
 
         char **args = option_parser_get_args(&opts);
@@ -1879,7 +1879,7 @@ static int start_virtiofsd(
 
         if (source_uid == FOREIGN_UID_MIN) {
                 assert(target_uid == 0);
-                assert(uid_range == 0x10000);
+                assert(uid_range == USERNS_RANGE_SIZE);
 
                 userns_fd = nsresource_allocate_userns(/* vl= */ NULL, /* name= */ NULL, NSRESOURCE_UIDS_64K);
                 if (userns_fd < 0)

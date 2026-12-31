@@ -1563,7 +1563,7 @@ static int action_manifest_or_copy_or_make_archive(DissectedImage *m, LoopDevice
         }
 
         case ACTION_SHIFT:
-                r = path_patch_uid(root, arg_uid_base, 0x10000);
+                r = path_patch_uid(root, arg_uid_base, USERNS_RANGE_SIZE);
                 if (r < 0)
                         return log_error_errno(r, "Failed to shift UID base: %m");
 
