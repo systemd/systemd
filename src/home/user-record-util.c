@@ -924,18 +924,22 @@ int user_record_set_token_pin(UserRecord *h, char **pin, bool prepend) {
         return user_record_set_secret_strv(h, "tokenPin", &h->token_pin, pin, prepend);
 }
 
-int user_record_set_pkcs11_protected_authentication_path_permitted(UserRecord *h, int b) {
+static int user_record_set_secret_tristate(UserRecord *h, const char *field, int *p, int b) {
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *w = NULL;
         int r;
 
         assert(h);
+        assert(field);
+        assert(p);
+
+        /* Same as above, but for a tristate */
 
         w = sd_json_variant_ref(sd_json_variant_by_key(h->json, "secret"));
 
         if (b < 0)
-                r = sd_json_variant_filter(&w, STRV_MAKE("pkcs11ProtectedAuthenticationPathPermitted"));
+                r = sd_json_variant_filter(&w, STRV_MAKE(field));
         else
-                r = sd_json_variant_set_field_boolean(&w, "pkcs11ProtectedAuthenticationPathPermitted", b);
+                r = sd_json_variant_set_field_boolean(&w, field, b);
         if (r < 0)
                 return r;
 
@@ -949,72 +953,40 @@ int user_record_set_pkcs11_protected_authentication_path_permitted(UserRecord *h
         if (r < 0)
                 return r;
 
-        h->pkcs11_protected_authentication_path_permitted = b;
+        *p = b;
 
         SET_FLAG(h->mask, USER_RECORD_SECRET, !sd_json_variant_is_blank_object(w));
         return 0;
+}
+
+int user_record_set_pkcs11_protected_authentication_path_permitted(UserRecord *h, int b) {
+        assert(h);
+
+        return user_record_set_secret_tristate(
+                        h,
+                        "pkcs11ProtectedAuthenticationPathPermitted",
+                        &h->pkcs11_protected_authentication_path_permitted,
+                        b);
 }
 
 int user_record_set_fido2_user_presence_permitted(UserRecord *h, int b) {
-        _cleanup_(sd_json_variant_unrefp) sd_json_variant *w = NULL;
-        int r;
-
         assert(h);
 
-        w = sd_json_variant_ref(sd_json_variant_by_key(h->json, "secret"));
-
-        if (b < 0)
-                r = sd_json_variant_filter(&w, STRV_MAKE("fido2UserPresencePermitted"));
-        else
-                r = sd_json_variant_set_field_boolean(&w, "fido2UserPresencePermitted", b);
-        if (r < 0)
-                return r;
-
-        if (sd_json_variant_is_blank_object(w))
-                r = sd_json_variant_filter(&h->json, STRV_MAKE("secret"));
-        else {
-                sd_json_variant_sensitive(w);
-
-                r = sd_json_variant_set_field(&h->json, "secret", w);
-        }
-        if (r < 0)
-                return r;
-
-        h->fido2_user_presence_permitted = b;
-
-        SET_FLAG(h->mask, USER_RECORD_SECRET, !sd_json_variant_is_blank_object(w));
-        return 0;
+        return user_record_set_secret_tristate(
+                        h,
+                        "fido2UserPresencePermitted",
+                        &h->fido2_user_presence_permitted,
+                        b);
 }
 
 int user_record_set_fido2_user_verification_permitted(UserRecord *h, int b) {
-        _cleanup_(sd_json_variant_unrefp) sd_json_variant *w = NULL;
-        int r;
-
         assert(h);
 
-        w = sd_json_variant_ref(sd_json_variant_by_key(h->json, "secret"));
-
-        if (b < 0)
-                r = sd_json_variant_filter(&w, STRV_MAKE("fido2UserVerificationPermitted"));
-        else
-                r = sd_json_variant_set_field_boolean(&w, "fido2UserVerificationPermitted", b);
-        if (r < 0)
-                return r;
-
-        if (sd_json_variant_is_blank_object(w))
-                r = sd_json_variant_filter(&h->json, STRV_MAKE("secret"));
-        else {
-                sd_json_variant_sensitive(w);
-
-                r = sd_json_variant_set_field(&h->json, "secret", w);
-        }
-        if (r < 0)
-                return r;
-
-        h->fido2_user_verification_permitted = b;
-
-        SET_FLAG(h->mask, USER_RECORD_SECRET, !sd_json_variant_is_blank_object(w));
-        return 0;
+        return user_record_set_secret_tristate(
+                        h,
+                        "fido2UserVerificationPermitted",
+                        &h->fido2_user_verification_permitted,
+                        b);
 }
 
 static bool per_machine_entry_empty(sd_json_variant *v) {
