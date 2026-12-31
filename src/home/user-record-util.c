@@ -1106,23 +1106,36 @@ int user_record_merge_secret(UserRecord *h, UserRecord *secret) {
         return 0;
 }
 
-int user_record_good_authentication(UserRecord *h) {
+static int user_record_count_authentication(
+                UserRecord *h,
+                const char *counter_field,
+                const char *usec_field,
+                uint64_t *p_counter,
+                uint64_t *p_usec) {
+
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL, *w = NULL, *z = NULL;
         uint64_t counter, usec;
         sd_id128_t mid;
         int r;
 
         assert(h);
+        assert(counter_field);
+        assert(usec_field);
+        assert(p_counter);
+        assert(p_usec);
 
-        switch (h->good_authentication_counter) {
+        /* Increases an authentication counter in the "status" section, and updates the matching timestamp,
+         * both in the JSON object and in the parsed fields */
+
+        switch (*p_counter) {
         case UINT64_MAX:
                 counter = 1;
                 break;
         case UINT64_MAX-1:
-                counter = h->good_authentication_counter; /* saturate */
+                counter = *p_counter; /* saturate */
                 break;
         default:
-                counter = h->good_authentication_counter + 1;
+                counter = *p_counter + 1;
         }
 
         usec = now(CLOCK_REALTIME);
@@ -1135,11 +1148,11 @@ int user_record_good_authentication(UserRecord *h) {
         w = sd_json_variant_ref(sd_json_variant_by_key(v, "status"));
         z = sd_json_variant_ref(sd_json_variant_by_key(w, SD_ID128_TO_STRING(mid)));
 
-        r = sd_json_variant_set_field_unsigned(&z, "goodAuthenticationCounter", counter);
+        r = sd_json_variant_set_field_unsigned(&z, counter_field, counter);
         if (r < 0)
                 return r;
 
-        r = sd_json_variant_set_field_unsigned(&z, "lastGoodAuthenticationUSec", usec);
+        r = sd_json_variant_set_field_unsigned(&z, usec_field, usec);
         if (r < 0)
                 return r;
 
@@ -1151,61 +1164,32 @@ int user_record_good_authentication(UserRecord *h) {
         if (r < 0)
                 return r;
 
-        h->good_authentication_counter = counter;
-        h->last_good_authentication_usec = usec;
+        *p_counter = counter;
+        *p_usec = usec;
         h->mask |= USER_RECORD_STATUS;
         return json_variant_unref_and_replace(h->json, v);
 }
 
-int user_record_bad_authentication(UserRecord *h) {
-        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL, *w = NULL, *z = NULL;
-        uint64_t counter, usec;
-        sd_id128_t mid;
-        int r;
-
+int user_record_good_authentication(UserRecord *h) {
         assert(h);
 
-        switch (h->bad_authentication_counter) {
-        case UINT64_MAX:
-                counter = 1;
-                break;
-        case UINT64_MAX-1:
-                counter = h->bad_authentication_counter; /* saturate */
-                break;
-        default:
-                counter = h->bad_authentication_counter + 1;
-        }
+        return user_record_count_authentication(
+                        h,
+                        "goodAuthenticationCounter",
+                        "lastGoodAuthenticationUSec",
+                        &h->good_authentication_counter,
+                        &h->last_good_authentication_usec);
+}
 
-        usec = now(CLOCK_REALTIME);
+int user_record_bad_authentication(UserRecord *h) {
+        assert(h);
 
-        r = sd_id128_get_machine(&mid);
-        if (r < 0)
-                return r;
-
-        v = sd_json_variant_ref(h->json);
-        w = sd_json_variant_ref(sd_json_variant_by_key(v, "status"));
-        z = sd_json_variant_ref(sd_json_variant_by_key(w, SD_ID128_TO_STRING(mid)));
-
-        r = sd_json_variant_set_field_unsigned(&z, "badAuthenticationCounter", counter);
-        if (r < 0)
-                return r;
-
-        r = sd_json_variant_set_field_unsigned(&z, "lastBadAuthenticationUSec", usec);
-        if (r < 0)
-                return r;
-
-        r = sd_json_variant_set_field(&w, SD_ID128_TO_STRING(mid), z);
-        if (r < 0)
-                return r;
-
-        r = sd_json_variant_set_field(&v, "status", w);
-        if (r < 0)
-                return r;
-
-        h->bad_authentication_counter = counter;
-        h->last_bad_authentication_usec = usec;
-        h->mask |= USER_RECORD_STATUS;
-        return json_variant_unref_and_replace(h->json, v);
+        return user_record_count_authentication(
+                        h,
+                        "badAuthenticationCounter",
+                        "lastBadAuthenticationUSec",
+                        &h->bad_authentication_counter,
+                        &h->last_bad_authentication_usec);
 }
 
 int user_record_ratelimit(UserRecord *h) {
