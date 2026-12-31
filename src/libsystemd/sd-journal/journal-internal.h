@@ -101,6 +101,8 @@ typedef struct sd_journal {
         char *unique_field;
         JournalFile *unique_file;
         uint64_t unique_offset;
+        Set *unique_keys;
+        uint8_t *unique_bloom;
 
         /* Iterating through known fields */
         JournalFile *fields_file;
