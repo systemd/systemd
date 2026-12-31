@@ -666,7 +666,7 @@ int parse_userns_uid_range(const char *s, uid_t *ret_uid_shift, uid_t *ret_uid_r
         _cleanup_free_ char *buffer = NULL;
         const char *range, *shift;
         int r;
-        uid_t uid_shift, uid_range = 65536;
+        uid_t uid_shift, uid_range = USERNS_RANGE_SIZE;
 
         assert(s);
 

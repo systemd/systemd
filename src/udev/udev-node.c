@@ -733,7 +733,7 @@ int static_node_apply_permissions(
 
         assert(name);
 
-        if (uid == UID_INVALID && gid == GID_INVALID && mode == MODE_INVALID && !tags)
+        if (!uid_is_valid(uid) && !gid_is_valid(gid) && mode == MODE_INVALID && !tags)
                 return 0;
 
         devnode = strjoina("/dev/", name);

@@ -1338,7 +1338,7 @@ static int validate_target_and_size(sd_varlink *link, uid_t target, uint32_t siz
                 if (!IN_SET(target, UID_INVALID, 0))
                         return sd_varlink_error_invalid_parameter_name(link, "target");
         } else {
-                if (!IN_SET(size, 1U, 0x10000))
+                if (!IN_SET(size, 1U, USERNS_RANGE_SIZE))
                         return sd_varlink_error_invalid_parameter_name(link, "size");
 
                 if (!uid_is_valid(target) || target > UINT32_MAX - size)

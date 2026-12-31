@@ -32,7 +32,7 @@ static int access_check_var_log_journal(sd_journal *j, bool want_other_users) {
          * access too. */
         r = in_group("systemd-journal");
         if (r < 0)
-                return log_error_errno(r, "Failed to check if we are in the 'systemd-journal' group: %m");
+                return log_error_errno(r, "Failed to check if we are in the 'systemd-journal' group: %s", STRERROR_GROUP(r));
         if (r > 0)
                 return 0;
 

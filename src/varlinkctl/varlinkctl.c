@@ -2089,7 +2089,7 @@ static int verb_monitor(int argc, char *argv[], uintptr_t _data, void *userdata)
                         return log_error_errno(r, "Failed to open reference to PID " PID_FMT ": %m", arg_pid);
         }
 
-        bool has_filters = arg_uid != UID_INVALID || arg_pid > 0 || arg_socket_path || arg_socket_path_anonymous;
+        bool has_filters = uid_is_valid(arg_uid) || arg_pid > 0 || arg_socket_path || arg_socket_path_anonymous;
 
         (void) polkit_agent_open_if_enabled(BUS_TRANSPORT_LOCAL, arg_ask_password);
 
@@ -2100,7 +2100,7 @@ static int verb_monitor(int argc, char *argv[], uintptr_t _data, void *userdata)
                         SD_JSON_BUILD_PAIR_CONDITION(has_filters, "filters",
                                 SD_JSON_BUILD_ARRAY(
                                         SD_JSON_BUILD_OBJECT(
-                                                SD_JSON_BUILD_PAIR_CONDITION(arg_uid != UID_INVALID, "uid", SD_JSON_BUILD_UNSIGNED(arg_uid)),
+                                                SD_JSON_BUILD_PAIR_CONDITION(uid_is_valid(arg_uid), "uid", SD_JSON_BUILD_UNSIGNED(arg_uid)),
                                                 SD_JSON_BUILD_PAIR_CONDITION(arg_pid > 0, "pid", JSON_BUILD_PIDREF(&pidref)),
                                                 SD_JSON_BUILD_PAIR_CONDITION(!!arg_socket_path, "path", SD_JSON_BUILD_STRING(arg_socket_path)),
                                                 SD_JSON_BUILD_PAIR_CONDITION(arg_socket_path_anonymous, "path", JSON_BUILD_CONST_STRING(""))))));

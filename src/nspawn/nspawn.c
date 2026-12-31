@@ -228,7 +228,7 @@ static ExposePort *arg_expose_ports = NULL;
 static char **arg_property = NULL;
 static sd_bus_message *arg_property_message = NULL;
 static UserNamespaceMode arg_userns_mode = _USER_NAMESPACE_MODE_INVALID;
-static uid_t arg_uid_shift = UID_INVALID, arg_uid_range = 0x10000U;
+static uid_t arg_uid_shift = UID_INVALID, arg_uid_range = USERNS_RANGE_SIZE;
 static unsigned arg_delegate_container_ranges = 0;
 static UserNamespaceOwnership arg_userns_ownership = _USER_NAMESPACE_OWNERSHIP_INVALID;
 static int arg_kill_signal = 0;
@@ -354,13 +354,13 @@ static int parse_private_users(
                 /* no: User namespacing off */
                 *ret_userns_mode = USER_NAMESPACE_NO;
                 *ret_uid_shift = UID_INVALID;
-                *ret_uid_range = UINT32_C(0x10000);
+                *ret_uid_range = USERNS_RANGE_SIZE;
 
         } else if (boolean > 0) {
                 /* yes: User namespacing on, UID range is read from root dir */
                 *ret_userns_mode = USER_NAMESPACE_FIXED;
                 *ret_uid_shift = UID_INVALID;
-                *ret_uid_range = UINT32_C(0x10000);
+                *ret_uid_range = USERNS_RANGE_SIZE;
 
         } else if (streq(s, "pick")) {
                 /* pick: User namespacing on, UID range is picked randomly */
@@ -368,7 +368,7 @@ static int parse_private_users(
                                                          * implied by USER_NAMESPACE_PICK
                                                          * further down. */
                 *ret_uid_shift = UID_INVALID;
-                *ret_uid_range = UINT32_C(0x10000);
+                *ret_uid_range = USERNS_RANGE_SIZE;
 
         } else if (streq(s, "identity")) {
                 /* identity: User namespaces on, UID range is map of the 0…0xFFFF range to
@@ -376,13 +376,13 @@ static int parse_private_users(
                  * isolation of capability sets. */
                 *ret_userns_mode = USER_NAMESPACE_FIXED;
                 *ret_uid_shift = 0;
-                *ret_uid_range = UINT32_C(0x10000);
+                *ret_uid_range = USERNS_RANGE_SIZE;
 
         } else if (streq(s, "managed")) {
                 /* managed: User namespace on, and acquire it from systemd-nsresourced */
                 *ret_userns_mode = USER_NAMESPACE_MANAGED;
                 *ret_uid_shift = UID_INVALID;
-                *ret_uid_range = UINT32_C(0x10000);
+                *ret_uid_range = USERNS_RANGE_SIZE;
 
         } else {
                 /* anything else: User namespacing on, UID range is explicitly configured */
@@ -402,7 +402,7 @@ static int custom_mount_check_all(void) {
                                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                                        "--private-users-ownership=%s may not be combined with custom root mounts.",
                                                        user_namespace_ownership_to_string(arg_userns_ownership));
-                        if (arg_uid_shift == UID_INVALID)
+                        if (!uid_is_valid(arg_uid_shift))
                                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                                        "--private-users with automatic UID shift may not be combined with custom root mounts.");
                 }
@@ -914,7 +914,7 @@ static int parse_argv(int argc, char *argv[]) {
                         if (userns_supported()) {
                                 arg_userns_mode = _USER_NAMESPACE_MODE_INVALID;
                                 arg_uid_shift = UID_INVALID;
-                                arg_uid_range = UINT32_C(0x10000);
+                                arg_uid_range = USERNS_RANGE_SIZE;
                                 arg_settings_mask |= SETTING_USERNS;
                         }
                         break;
@@ -3187,7 +3187,7 @@ static int determine_uid_shift(const char *directory) {
                 return 0;
         }
 
-        if (arg_uid_shift == UID_INVALID) {
+        if (!uid_is_valid(arg_uid_shift)) {
                 struct stat st;
 
                 /* Read the UID shift off the image. Maybe we can reuse this to avoid chowning. */
@@ -3201,7 +3201,7 @@ static int determine_uid_shift(const char *directory) {
                         return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                                "UID and GID base of %s don't match.", directory);
 
-                arg_uid_range = UINT32_C(0x10000);
+                arg_uid_range = USERNS_RANGE_SIZE;
 
                 if (arg_uid_shift != 0) {
                         /* If the image is shifted already, then we'll fall back to classic chowning, for
@@ -4091,7 +4091,7 @@ static int outer_child(
                 chown_range = arg_uid_range;
         } else {
                 chown_uid = 0;
-                chown_range = UINT32_C(0x10000);
+                chown_range = USERNS_RANGE_SIZE;
         }
 
         if (arg_userns_mode != USER_NAMESPACE_NO) {
@@ -4567,7 +4567,7 @@ static int uid_shift_pick(uid_t *shift, LockFile *ret_lock_file) {
         assert(shift);
         assert(ret_lock_file);
         assert(arg_userns_mode == USER_NAMESPACE_PICK);
-        assert(arg_uid_range == 0x10000U);
+        assert(arg_uid_range == USERNS_RANGE_SIZE);
 
         candidate = *shift;
 
@@ -4595,11 +4595,11 @@ static int uid_shift_pick(uid_t *shift, LockFile *ret_lock_file) {
                 /* Make some superficial checks whether the range is currently known in the user database */
                 if (getpwuid_malloc(candidate, /* ret= */ NULL) >= 0)
                         goto next;
-                if (getpwuid_malloc(candidate + UINT32_C(0xFFFE), /* ret= */ NULL) >= 0)
+                if (getpwuid_malloc(candidate + UID_NOBODY, /* ret= */ NULL) >= 0)
                         goto next;
                 if (getgrgid_malloc(candidate, /* ret= */ NULL) >= 0)
                         goto next;
-                if (getgrgid_malloc(candidate + UINT32_C(0xFFFE), /* ret= */ NULL) >= 0)
+                if (getgrgid_malloc(candidate + GID_NOBODY, /* ret= */ NULL) >= 0)
                         goto next;
 
                 *ret_lock_file = lf;

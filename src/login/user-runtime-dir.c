@@ -194,11 +194,7 @@ static int do_umount(const char *user) {
         if (parse_uid(user, &uid) < 0) {
                 r = get_user_creds(user, /* flags= */ 0, /* ret_username= */ NULL, &uid, /* ret_gid= */ NULL, /* ret_home= */ NULL, /* ret_shell= */ NULL);
                 if (r < 0)
-                        return log_error_errno(r,
-                                               r == -ESRCH ? "No such user \"%s\"" :
-                                               r == -ENOMSG ? "UID \"%s\" is invalid or has an invalid main group"
-                                                            : "Failed to look up user \"%s\": %m",
-                                               user);
+                        return log_error_errno(r, "Failed to look up user '%s': %s", user, STRERROR_USER(r));
         }
 
         xsprintf(runtime_path, "/run/user/" UID_FMT, uid);

@@ -234,7 +234,7 @@ static int acquire_user_record(pam_handle_t *pamh, UserRecord **ret_record) {
                 /* Request the record ourselves */
                 r = userdb_by_name(username, /* match= */ NULL, /* flags= */ 0, &ur);
                 if (r < 0) {
-                        pam_syslog_errno(pamh, LOG_ERR, r, "Failed to get user record: %m");
+                        pam_syslog_errno(pamh, LOG_ERR, r, "Failed to get user record: %s", STRERROR_USER(r));
                         return PAM_USER_UNKNOWN;
                 }
 

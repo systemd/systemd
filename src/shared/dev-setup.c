@@ -50,7 +50,7 @@ int dev_setup(const char *prefix, uid_t uid, gid_t gid) {
                 if (r < 0)
                         log_debug_errno(r, "Failed to symlink %s to %s: %m", j, n);
 
-                if (uid != UID_INVALID || gid != GID_INVALID)
+                if (uid_is_valid(uid) || gid_is_valid(gid))
                         if (lchown(n, uid, gid) < 0)
                                 log_debug_errno(errno, "Failed to chown %s: %m", n);
         }

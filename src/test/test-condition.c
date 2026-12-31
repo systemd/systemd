@@ -1294,9 +1294,9 @@ TEST(condition_test_user) {
 TEST(condition_test_group) {
         Condition *condition;
         char gid[DECIMAL_STR_MAX(uint32_t)];
-        gid_t *gids, max_gid;
+        _cleanup_free_ gid_t *gids = NULL;
+        gid_t max_gid;
         int ngroups, r, i;
-        int ngroups_max;
 
         xsprintf(gid, "%u", UINT32_C(0xFFFF));
         ASSERT_NOT_NULL((condition = condition_new(CONDITION_GROUP, gid, /* trigger= */ false, /* negate= */ false)));
@@ -1312,12 +1312,7 @@ TEST(condition_test_group) {
         ASSERT_OK_POSITIVE(r);
         condition_free(condition);
 
-        ngroups_max = ASSERT_OK(sysconf_ngroups_max());
-        ASSERT_GT(ngroups_max, 0);
-
-        gids = newa(gid_t, ngroups_max);
-
-        ngroups = ASSERT_OK_ERRNO(getgroups(ngroups_max, gids));
+        ngroups = ASSERT_OK(getgroups_alloc(&gids));
 
         max_gid = getgid();
         for (i = 0; i < ngroups; i++) {
