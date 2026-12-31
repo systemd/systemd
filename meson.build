@@ -1624,6 +1624,7 @@ libxkbcommon_cflags = declare_dependency(
 conf.set10('HAVE_XKBCOMMON', libxkbcommon.found())
 
 libpcre2 = dependency('libpcre2-8',
+                      version : '>= 10.34',
                       required : get_option('pcre2'))
 libpcre2_cflags = declare_dependency(
         dependencies : libpcre2.partial_dependency(includes: true, compile_args: true),
