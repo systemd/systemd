@@ -959,8 +959,8 @@ propietario, en la de aprobación o en ambas.
 
 En esos casos no se admite el registro automático de la EK en el TPM. Para
 quitar la protección por PIN o contraseña de la jerarquía de propietario o de
-aprobación, ejecute una orden como la siguiente: 'tpm2_changeauth -c <o,e> -p
-<OLDPW> ""'.
+aprobación, ejecute una orden como la siguiente:
+'tpm2_changeauth -c <o,e> -p <OLDPW> ""'.
 
 # Subject: A foreign process changed a sysctl systemd-networkd manages
 -- 9cf56b8baf9546cf9478783a8de42113
