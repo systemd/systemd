@@ -1066,7 +1066,7 @@ se ha agotado).
 
 # Subject: Sending a keep-alive to the hardware watchdog device failed
 -- 8739789eca064325af15a8ed0ecfc556
-Subject: No se ha podido enviar la señal de actividad al dispositivo watchdog de hardware
+Subject: No se ha podido enviar el mensaje de actividad al dispositivo watchdog de hardware
 Defined-By: systemd
 Support: %SUPPORT_URL%
 Documentation: man:systemd(1)
