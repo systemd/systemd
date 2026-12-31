@@ -625,11 +625,11 @@ static int run(int argc, char* argv[]) {
            the effective UID in effect (which is 0 for this to work). That's because we want the privileges to fake the
            ucred data, and sd_pid_notify() uses the real UID for filling in ucred. */
 
-        if (arg_gid != GID_INVALID &&
+        if (gid_is_valid(arg_gid) &&
             setregid(arg_gid, GID_INVALID) < 0)
                 return log_error_errno(errno, "Failed to change GID: %m");
 
-        if (arg_uid != UID_INVALID &&
+        if (uid_is_valid(arg_uid) &&
             setreuid(arg_uid, UID_INVALID) < 0)
                 return log_error_errno(errno, "Failed to change UID: %m");
 

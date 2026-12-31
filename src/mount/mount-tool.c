@@ -513,7 +513,7 @@ static int transient_mount_set_properties(sd_bus_message *m) {
         _cleanup_free_ char *options = NULL;
 
         /* Prepend uid=…,gid=… if arg_uid is set */
-        if (arg_uid != UID_INVALID) {
+        if (uid_is_valid(arg_uid)) {
                 r = strextendf_with_separator(&options, ",",
                                               "uid="UID_FMT",gid="GID_FMT, arg_uid, arg_gid);
                 if (r < 0)
@@ -1552,7 +1552,7 @@ static int run(int argc, char* argv[]) {
          */
         if (arg_mount_type &&
             !streq(arg_mount_type, "auto") &&
-            arg_uid != UID_INVALID &&
+            uid_is_valid(arg_uid) &&
             !fstype_can_uid_gid(arg_mount_type))
                 return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
                                        "File system type %s is not known to support uid=/gid=, refusing.",
