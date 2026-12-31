@@ -1,11 +1,16 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <poll.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "sd-daemon.h"
 #include "sd-event.h"
+#include "sd-varlink.h"
 
+#include "alloc-util.h"
+#include "argv-util.h"
 #include "build-path.h"
 #include "env-util.h"
 #include "errno-util.h"
@@ -13,6 +18,7 @@
 #include "exit-status.h"
 #include "fd-util.h"
 #include "format-util.h"
+#include "io-util.h"
 #include "log.h"
 #include "pidfd-util.h"
 #include "pidref.h"
@@ -23,7 +29,19 @@
 #include "time-util.h"
 #include "worker-pool.h"
 
+/* The timeout for accept() on the listening socket, i.e. how often idle workers wake up to check if it's time to
+ * exit */
 #define LISTEN_TIMEOUT_USEC (25 * USEC_PER_SEC)
+
+/* Workers exit after processing this many connections, or running for this long, to flush out all memory use */
+#define WORKER_ITERATIONS_MAX 64U
+#define WORKER_RUNTIME_MAX_USEC (5 * USEC_PER_MINUTE)
+
+/* Workers ask for more workers if they waited for a connection for less than this, and more are pending */
+#define WORKER_PRESSURE_SLEEP_TIME_USEC (50 * USEC_PER_MSEC)
+
+/* Dynamic workers exit after not seeing any connection for this long */
+#define WORKER_LISTEN_IDLE_USEC (90 * USEC_PER_SEC)
 
 static int start_workers(WorkerPool *pool, bool explicit_request);
 
@@ -285,4 +303,157 @@ void worker_pool_done(WorkerPool *pool) {
         pool->event = sd_event_unref(pool->event);
 
         pool->listen_fd = -EBADF; /* Not owned by us */
+}
+
+int worker_process_connection(sd_varlink_server *server, int _fd) {
+        _cleanup_close_ int fd = TAKE_FD(_fd); /* always take possession */
+        _cleanup_(sd_varlink_close_unrefp) sd_varlink *vl = NULL;
+        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+        int r;
+
+        /* Generic implementation of worker_process_connection_t: processes a single connection in a private event
+         * loop, until it is terminated. This requires that sd_varlink_server_set_exit_on_idle() is enabled for the
+         * server. */
+
+        assert(server);
+        assert(fd >= 0);
+
+        r = sd_event_new(&event);
+        if (r < 0)
+                return r;
+
+        r = sd_varlink_server_attach_event(server, event, /* priority= */ 0);
+        if (r < 0)
+                return log_error_errno(r, "Failed to attach Varlink server to event loop: %m");
+
+        r = sd_varlink_server_add_connection(server, fd, &vl);
+        if (r < 0)
+                return log_error_errno(r, "Failed to add connection: %m");
+
+        TAKE_FD(fd);
+        vl = sd_varlink_ref(vl);
+
+        r = sd_event_loop(event);
+        if (r < 0)
+                return log_error_errno(r, "Failed to run event loop: %m");
+
+        r = sd_varlink_server_detach_event(server);
+        if (r < 0)
+                return log_error_errno(r, "Failed to detach Varlink server from event loop: %m");
+
+        return 0;
+}
+
+int worker_run(
+                sd_varlink_server *server,
+                const char *worker_name,
+                const char *fixed_worker_env,
+                worker_process_connection_t process_connection) {
+
+        usec_t start_time, listen_idle_usec, last_busy_usec = USEC_INFINITY;
+        _cleanup_free_ char *title_waiting = NULL, *title_processing = NULL;
+        _cleanup_(pidref_done) PidRef parent = PIDREF_NULL;
+        unsigned n_iterations = 0;
+        int n_fds, r;
+
+        assert(server);
+        assert(worker_name);
+        assert(fixed_worker_env);
+        assert(process_connection);
+
+        /* Implements the main loop of a worker process: accepts connections on the listening socket passed in by
+         * the WorkerPool object of our parent and processes them, until it's time to exit. */
+
+        n_fds = sd_listen_fds(/* unset_environment= */ false);
+        if (n_fds < 0)
+                return log_error_errno(n_fds, "Failed to determine number of listening fds: %m");
+        if (n_fds == 0)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "No socket to listen on received.");
+        if (n_fds > 1)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Worker can only listen on a single socket at a time.");
+
+        r = fd_nonblock(SD_LISTEN_FDS_START, /* nonblock= */ false);
+        if (r < 0)
+                return log_error_errno(r, "Failed to turn off non-blocking mode for listening socket: %m");
+
+        /* This is state passed to us by our manager rather than a debugging knob, hence use getenv() rather
+         * than secure_getenv() here. */
+        r = getenv_bool(fixed_worker_env);
+        if (r < 0)
+                return log_error_errno(r, "Failed to parse $%s: %m", fixed_worker_env);
+        listen_idle_usec = r ? USEC_INFINITY : WORKER_LISTEN_IDLE_USEC;
+
+        r = pidref_set_parent(&parent);
+        if (r < 0)
+                return log_error_errno(r, "Failed to acquire pidfd of parent process: %m");
+        if (parent.pid == 1) /* We got reparented away from our daemon? */
+                return log_error_errno(SYNTHETIC_ERRNO(ESRCH), "Parent already died, exiting.");
+
+        title_waiting = strjoin(worker_name, ": waiting...");
+        title_processing = strjoin(worker_name, ": processing...");
+        if (!title_waiting || !title_processing)
+                return log_oom();
+
+        start_time = now(CLOCK_MONOTONIC);
+
+        for (;;) {
+                _cleanup_close_ int fd = -EBADF;
+                usec_t n;
+
+                /* Exit the worker in regular intervals, to flush out all memory use */
+                if (n_iterations++ > WORKER_ITERATIONS_MAX) {
+                        log_debug("Exiting worker, processed %u iterations, that's enough.", n_iterations);
+                        break;
+                }
+
+                n = now(CLOCK_MONOTONIC);
+                if (n >= usec_add(start_time, WORKER_RUNTIME_MAX_USEC)) {
+                        log_debug("Exiting worker, ran for %s, that's enough.",
+                                  FORMAT_TIMESPAN(usec_sub_unsigned(n, start_time), 0));
+                        break;
+                }
+
+                if (last_busy_usec == USEC_INFINITY)
+                        last_busy_usec = n;
+                else if (listen_idle_usec != USEC_INFINITY && n >= usec_add(last_busy_usec, listen_idle_usec)) {
+                        log_debug("Exiting worker, been idle for %s.",
+                                  FORMAT_TIMESPAN(usec_sub_unsigned(n, last_busy_usec), 0));
+                        break;
+                }
+
+                (void) rename_process(title_waiting);
+                fd = RET_NERRNO(accept4(SD_LISTEN_FDS_START, NULL, NULL, SOCK_NONBLOCK|SOCK_CLOEXEC));
+                (void) rename_process(title_processing);
+
+                if (fd == -EAGAIN)
+                        continue; /* The listening socket has SO_RECVTIMEO set, hence a timeout is expected
+                                   * after a while, let's check if it's time to exit though. */
+                if (fd == -EINTR)
+                        continue; /* Might be that somebody attached via strace, let's just continue in that
+                                   * case */
+                if (fd < 0)
+                        return log_error_errno(fd, "Failed to accept() from listening socket: %m");
+
+                if (now(CLOCK_MONOTONIC) <= usec_add(n, WORKER_PRESSURE_SLEEP_TIME_USEC)) {
+                        /* We only slept a very short time? If so, let's see if there are more sockets
+                         * pending, and if so, let's ask our parent for more workers */
+
+                        r = fd_wait_for_event(SD_LISTEN_FDS_START, POLLIN, /* timeout= */ 0);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to test for POLLIN on listening socket: %m");
+
+                        if (FLAGS_SET(r, POLLIN)) {
+                                r = pidref_kill(&parent, SIGUSR2);
+                                if (r == -ESRCH)
+                                        return log_error_errno(r, "Parent already died?");
+                                if (r < 0)
+                                        return log_error_errno(r, "Failed to send SIGUSR2 signal to parent: %m");
+                        }
+                }
+
+                (void) process_connection(server, TAKE_FD(fd));
+                last_busy_usec = USEC_INFINITY;
+        }
+
+        return 0;
 }

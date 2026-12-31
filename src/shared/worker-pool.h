@@ -9,6 +9,8 @@
  * of "fixed" workers is kept around all the time, additional "dynamic" workers are started when the existing ones
  * tell us via SIGUSR2 that they are busy, and exit on their own when they are idle for a while.
  *
+ * The WorkerPool object implements the daemon side of this, worker_run() the worker side.
+ *
  * Note that unlike most of our shared code these calls log on their own, since they implement what otherwise would
  * be the main logic of the daemons and their workers. */
 
@@ -37,3 +39,13 @@ typedef struct WorkerPool {
 int worker_pool_setup(WorkerPool *pool, sd_event *event);
 int worker_pool_start(WorkerPool *pool, int listen_fd);
 void worker_pool_done(WorkerPool *pool);
+
+typedef int (*worker_process_connection_t)(sd_varlink_server *server, int fd);
+
+int worker_process_connection(sd_varlink_server *server, int fd);
+
+int worker_run(
+                sd_varlink_server *server,
+                const char *worker_name,
+                const char *fixed_worker_env,
+                worker_process_connection_t process_connection);
