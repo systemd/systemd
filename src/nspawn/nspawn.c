@@ -4620,7 +4620,7 @@ static int uid_shift_pick(uid_t *shift, LockFile *ret_lock_file) {
 
                         tried_hashed = true;
                 } else
-                        random_bytes(&candidate, sizeof(candidate));
+                        candidate = random_u32();
 
                 candidate = (candidate % (CONTAINER_UID_BASE_MAX - CONTAINER_UID_BASE_MIN)) + CONTAINER_UID_BASE_MIN;
                 candidate &= (uid_t) UINT32_C(0xFFFF0000);

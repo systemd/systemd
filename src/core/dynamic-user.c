@@ -224,8 +224,7 @@ static int pick_uid(char **suggested_paths, const char *name, uid_t *ret_uid) {
                 case PHASE_RANDOM:
 
                         /* Pick another random UID, and see if that works for us. */
-                        random_bytes(&candidate, sizeof(candidate));
-                        candidate = UID_CLAMP_INTO_RANGE(candidate);
+                        candidate = UID_CLAMP_INTO_RANGE(random_u32());
                         break;
 
                 default:
