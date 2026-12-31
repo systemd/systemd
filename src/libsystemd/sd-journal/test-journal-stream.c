@@ -11,9 +11,11 @@
 #include "journal-file-util.h"
 #include "journal-internal.h"
 #include "parse-util.h"
+#include "path-util.h"
 #include "rm-rf.h"
 #include "tests.h"
 #include "time-util.h"
+#include "tmpfile-util.h"
 
 #define N_ENTRIES 200u
 
@@ -200,6 +202,73 @@ TEST(journal_stream_not_compact) {
 TEST(journal_stream_compact) {
         ASSERT_OK_ERRNO(setenv("SYSTEMD_JOURNAL_COMPACT", "1", 1));
         run_test();
+}
+
+TEST(unique_across_files) {
+        /* Cross the exact set limit, then encounter the same values in two other files.
+         * Use binary keys to exercise embedded NULs, plus a separate long field. */
+        static const char long_field[] = "LONG=0123456789012345678901234567890123456789012345678901234567890123456789";
+        enum { N_VALUES = 4100 };
+        _cleanup_(rm_rf_physical_and_freep) char *dir = NULL;
+        _cleanup_(mmap_cache_unrefp) MMapCache *m = NULL;
+        _cleanup_(sd_journal_closep) sd_journal *j = NULL;
+        const void *data;
+        size_t size;
+
+        ASSERT_OK(mkdtemp_malloc("/var/tmp/journal-unique-XXXXXX", &dir));
+        ASSERT_NOT_NULL(m = mmap_cache_new());
+
+        FOREACH_STRING(name, "a.journal", "b.journal", "c.journal") {
+                _cleanup_(journal_file_offline_closep) JournalFile *f = NULL;
+                _cleanup_free_ char *path = NULL;
+
+                ASSERT_NOT_NULL(path = path_join(dir, name));
+                ASSERT_OK(journal_file_open(-EBADF, path, O_RDWR|O_CREAT, 0, 0600, UINT64_MAX,
+                                            /* metrics= */ NULL, m, /* template= */ NULL, &f));
+
+                for (uint32_t i = 0; i < N_VALUES; i++) {
+                        uint8_t field[STRLEN("ID=") + sizeof(i)] = "ID=";
+                        struct iovec iov[] = {
+                                IOVEC_MAKE(field, sizeof(field)),
+                                IOVEC_MAKE_STRING(long_field),
+                        };
+
+                        memcpy(field + STRLEN("ID="), &i, sizeof(i));
+                        ASSERT_OK(journal_file_append_entry(f, /* ts= */ NULL, /* boot_id= */ NULL,
+                                                            iov, ELEMENTSOF(iov), /* seqnum= */ NULL,
+                                                            /* seqnum_id= */ NULL, /* ret_object= */ NULL,
+                                                            /* ret_offset= */ NULL));
+                }
+        }
+
+        ASSERT_OK(sd_journal_open_directory(&j, dir, SD_JOURNAL_ASSUME_IMMUTABLE));
+        ASSERT_OK(sd_journal_set_data_threshold(j, 1));
+        ASSERT_OK(sd_journal_query_unique(j, "ID"));
+
+        /* Restart once with a partial set and once after migration to the filter. */
+        const unsigned limits[] = { 10, 4097, N_VALUES };
+        FOREACH_ELEMENT(limit, limits) {
+                bool seen[N_VALUES] = {};
+
+                sd_journal_restart_unique(j);
+                for (unsigned i = 0; i < *limit; i++) {
+                        uint32_t id;
+
+                        ASSERT_OK_POSITIVE(sd_journal_enumerate_unique(j, &data, &size));
+                        ASSERT_EQ(size, STRLEN("ID=") + sizeof(id));
+                        ASSERT_MEMEQ(data, "ID=", STRLEN("ID="));
+                        memcpy(&id, (const uint8_t*) data + STRLEN("ID="), sizeof(id));
+                        ASSERT_LT(id, (uint32_t) N_VALUES);
+                        ASSERT_FALSE(seen[id]);
+                        seen[id] = true;
+                }
+        }
+        ASSERT_OK_ZERO(sd_journal_enumerate_unique(j, &data, &size));
+
+        ASSERT_OK(sd_journal_query_unique(j, "LONG"));
+        ASSERT_OK_POSITIVE(sd_journal_enumerate_unique(j, &data, &size));
+        ASSERT_MEMEQ_NN(data, size, long_field, sizeof(long_field) - 1);
+        ASSERT_OK_ZERO(sd_journal_enumerate_unique(j, &data, &size));
 }
 
 static int intro(void) {
