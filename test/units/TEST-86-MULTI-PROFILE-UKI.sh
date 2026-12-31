@@ -118,24 +118,13 @@ EOF
 # This function checks that the certificate from the trusted key addon is a system credential, and that
 # systemd-keyring-setup enrolled it into the .dm-verity keyring before the switch to the host.
 tofu_keys_check() {
-    local enrolled switched
-    local pem="/run/voa/[^/]+/kernel-keyring/dm-verity/x509/tofu-key-certificate.pem"
-    local re="^Enrolled .$pem. into keyring .dm-verity"
-
     cmp <(systemd-creds --system cat keyring-setup.dm-verity.tofu-key) "$TOFU_CRT"
-    keyctl list %:.dm-verity >/tmp/tofu-keyring.list
-    grep -F tofu-enrolled-key /tmp/tofu-keyring.list >/dev/null
+    keyctl list %:.dm-verity | grep -F tofu-enrolled-key >/dev/null
 
     # journalctl -u does not find the messages of the initrd run, because the process has exited by the
     # time journald reads them, and they hence carry no _SYSTEMD_UNIT= field.
-    journalctl -b -o json -t systemd-keyring-setup >/tmp/tofu-keyring-setup.json
-    enrolled="$(jq -rn --arg re "$re" 'first(inputs | select(.MESSAGE | test($re)) | .__MONOTONIC_TIMESTAMP)' \
-        /tmp/tofu-keyring-setup.json)"
-    journalctl -b -o json _PID=1 >/tmp/tofu-pid1.json
-    switched="$(jq -rn 'first(inputs | select(.MESSAGE | startswith("Switching root")) | .__MONOTONIC_TIMESTAMP)' \
-        /tmp/tofu-pid1.json)"
-    rm -f /tmp/tofu-keyring.list /tmp/tofu-keyring-setup.json /tmp/tofu-pid1.json
-    [[ -n "$enrolled" && -n "$switched" && "$enrolled" -lt "$switched" ]]
+    journalctl -b -o cat -t systemd-keyring-setup _RUNTIME_SCOPE=initrd |
+        grep -E "^Enrolled '/run/voa/[^/]+/kernel-keyring/dm-verity/x509/tofu-key-certificate\.pem' into keyring \.dm-verity" >/dev/null
 }
 
 # This function checks which addons the stub trusted on first use on a boot where the modified addon is
