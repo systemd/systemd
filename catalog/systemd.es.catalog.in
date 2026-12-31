@@ -252,11 +252,11 @@ conseguido.
 
 # Subject: Init execution froze
 -- 645c735537634ae0a32b15a7c6cba7d4
-Subject: Se ha detenido la ejecución de init
+Subject: Se ha congelado la ejecución de init
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Systemd ha detenido su ejecución tras un error fatal.
+Systemd ha congelado su ejecución tras un error fatal.
 
 # Subject: Init received fatal signal while coredump is disabled
 -- 5addb3a06a734d3396b794bf98fb2d01
