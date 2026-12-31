@@ -7,6 +7,7 @@
 #include "sd-json.h"
 
 #include "alloc-util.h"
+#include "bus-message-util.h"
 #include "bus-util.h"
 #include "capability-list.h"
 #include "cgroup-util.h"
@@ -1007,19 +1008,7 @@ static int oci_cgroup_devices(const char *name, sd_json_variant *v, sd_json_disp
         if (r < 0)
                 return r;
 
-        r = sd_bus_message_open_container(s->properties, 'r', "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append(s->properties, "s", "DeviceAllow");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(s->properties, 'v', "a(ss)");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(s->properties, 'a', "(ss)");
+        r = bus_message_open_array_property(s->properties, "DeviceAllow", "(ss)");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1070,15 +1059,7 @@ static int oci_cgroup_devices(const char *name, sd_json_variant *v, sd_json_disp
                         return bus_log_create_error(r);
         }
 
-        r = sd_bus_message_close_container(s->properties);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(s->properties);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(s->properties);
+        r = bus_message_close_array_property(s->properties);
         if (r < 0)
                 return bus_log_create_error(r);
 

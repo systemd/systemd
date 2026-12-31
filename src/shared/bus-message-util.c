@@ -12,6 +12,7 @@
 #include "resolve-util.h"
 #include "set.h"
 #include "socket-netlink.h"
+#include "string-util.h"
 
 int bus_message_read_id128(sd_bus_message *m, sd_id128_t *ret) {
         const void *a;
@@ -217,6 +218,63 @@ clear:
         free(dns);
 
         return r;
+}
+
+int bus_message_open_property(sd_bus_message *m, const char *name, const char *contents) {
+        int r;
+
+        assert(m);
+        assert(name);
+        assert(contents);
+
+        r = sd_bus_message_open_container(m, SD_BUS_TYPE_STRUCT, "sv");
+        if (r < 0)
+                return r;
+
+        r = sd_bus_message_append_basic(m, SD_BUS_TYPE_STRING, name);
+        if (r < 0)
+                return r;
+
+        return sd_bus_message_open_container(m, SD_BUS_TYPE_VARIANT, contents);
+}
+
+int bus_message_close_property(sd_bus_message *m) {
+        int r;
+
+        assert(m);
+
+        r = sd_bus_message_close_container(m); /* variant */
+        if (r < 0)
+                return r;
+
+        return sd_bus_message_close_container(m); /* struct */
+}
+
+int bus_message_open_array_property(sd_bus_message *m, const char *name, const char *element) {
+        int r;
+
+        assert(m);
+        assert(name);
+        assert(element);
+
+        const char *contents = strjoina("a", element);
+        r = bus_message_open_property(m, name, contents);
+        if (r < 0)
+                return r;
+
+        return sd_bus_message_open_container(m, SD_BUS_TYPE_ARRAY, element);
+}
+
+int bus_message_close_array_property(sd_bus_message *m) {
+        int r;
+
+        assert(m);
+
+        r = sd_bus_message_close_container(m); /* array */
+        if (r < 0)
+                return r;
+
+        return bus_message_close_property(m);
 }
 
 int bus_message_append_string_set(sd_bus_message *m, const Set *set) {
