@@ -4512,6 +4512,32 @@ class NetworkdNetworkTests(unittest.TestCase, Utilities):
             output = check_output('ip -4 address show dev dummy98')
             self.assertIn('inet 100.64.0.1 peer 100.64.0.2/32 scope global', output)
 
+    def test_address_pool_requeue(self):
+        # test for issue #45756
+        copy_network_unit('25-address-pool-requeue.network')
+        start_networkd()
+        check_output('ip link add dummy98 type dummy')
+
+        # Poll the link state file directly without talking to networkd over D-Bus/Varlink,
+        # which would wake the event loop and mask a stalled request queue.
+        state = ''
+        for _ in range(50):
+            try:
+                state = read_link_state_file('dummy98')
+            except FileNotFoundError:
+                time.sleep(0.1)
+                continue
+            if 'ADMIN_STATE=configured\n' in state:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail(f'dummy98 did not reach ADMIN_STATE=configured:\n{state}')
+
+        output = check_output('ip -4 address show dev dummy98')
+        print(output)
+        self.assertRegex(output, r'inet \d+\.\d+\.\d+\.\d+/24 ')
+        self.assertRegex(output, r'inet \d+\.\d+\.\d+\.\d+/25 ')
+
     @expectedFailureIfModuleIsNotAvailable('vrf')
     def test_prefix_route(self):
         copy_network_unit(

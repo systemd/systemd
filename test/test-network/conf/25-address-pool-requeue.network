@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+[Match]
+Name=dummy98
+
+[Link]
+ActivationPolicy=manual
+
+[Network]
+ConfigureWithoutCarrier=yes
+IPv6AcceptRA=no
+Address=0.0.0.0/24
+Address=0.0.0.0/25
