@@ -852,13 +852,8 @@ int config_parse_dhcp_server_emit(
                 int r;
 
                 r = extract_first_word(&p, &w, /* separators= */ NULL, /* flags= */ 0);
-                if (r == -ENOMEM)
-                        return log_oom();
-                if (r < 0) {
-                        log_syntax(unit, LOG_WARNING, filename, line, r,
-                                   "Failed to extract word, ignoring: %s", rvalue);
-                        return 0;
-                }
+                if (r < 0)
+                        return log_syntax_parse_error(unit, filename, line, r, lvalue, rvalue);
                 if (r == 0)
                         return 0;
 
