@@ -12,6 +12,7 @@
 #include "conf-parser.h"
 #include "errno-util.h"
 #include "event-util.h"
+#include "list.h"
 #include "missing-network.h"
 #include "ndisc-router-internal.h"
 #include "networkd-address.h"
@@ -511,7 +512,6 @@ static void ndisc_set_route_priority(Link *link, Route *route) {
 
 static size_t ndisc_route_count(Link *link) {
         Route *route;
-        Request *req;
         size_t n = 0;
 
         assert(link);
@@ -533,10 +533,10 @@ static size_t ndisc_route_count(Link *link) {
 
         /* Also count already-requested but not-yet-installed routes, otherwise all RIOs of a single RA (and
          * RAs arriving before the kernel acknowledges earlier requests) would be admitted past the limit. */
-        ORDERED_SET_FOREACH(req, link->manager->request_queue) {
+        LIST_FOREACH(requests_by_link, req, link->requests) {
                 Route *existing;
 
-                if (req->type != REQUEST_TYPE_ROUTE || req->link != link)
+                if (req->type != REQUEST_TYPE_ROUTE)
                         continue;
 
                 route = ASSERT_PTR(req->userdata);
@@ -555,7 +555,6 @@ static size_t ndisc_route_count(Link *link) {
 
 static size_t ndisc_address_count(Link *link) {
         Address *address;
-        Request *req;
         size_t n = 0;
 
         assert(link);
@@ -572,10 +571,10 @@ static size_t ndisc_address_count(Link *link) {
         }
 
         /* Also count already-requested but not-yet-installed addresses. */
-        ORDERED_SET_FOREACH(req, link->manager->request_queue) {
+        LIST_FOREACH(requests_by_link, req, link->requests) {
                 Address *existing;
 
-                if (req->type != REQUEST_TYPE_ADDRESS || req->link != link)
+                if (req->type != REQUEST_TYPE_ADDRESS)
                         continue;
 
                 address = ASSERT_PTR(req->userdata);

@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #pragma once
 
+#include "list.h"
 #include "netif-sriov.h"
 #include "networkd-forward.h"
+
+#define REPLY_CALLBACK_COUNT_THRESHOLD 128
 
 typedef int (*request_process_func_t)(Request *req, Link *link, void *userdata);
 typedef int (*request_netlink_handler_t)(sd_netlink *nl, sd_netlink_message *m, Request *req, Link *link, void *userdata);
@@ -59,6 +62,8 @@ typedef struct Request {
         Link *link; /* can be NULL */
 
         RequestType type;
+        LIST_FIELDS(Request, pending_requests);
+        LIST_FIELDS(Request, requests_by_link);
 
         /* Target object, e.g. Address, Route, NetDev, and so on. */
         void *userdata;
