@@ -793,7 +793,10 @@ Manager* manager_free(Manager *m) {
 
         free(m->state_file);
 
-        m->request_queue = ordered_set_free(m->request_queue);
+        m->request_queue = set_free(m->request_queue);
+        assert(!m->pending_requests);
+        assert(!m->pending_requests_tail);
+        assert(!m->request_cursor);
         m->remove_request_queue = ordered_set_free(m->remove_request_queue);
 
         m->new_wlan_ifindices = set_free(m->new_wlan_ifindices);
@@ -844,6 +847,7 @@ Manager* manager_free(Manager *m) {
 
         m->address_labels_by_section = hashmap_free(m->address_labels_by_section);
 
+        sd_event_source_disable_unref(m->request_retry_event_source);
         sd_event_source_unref(m->speed_meter_event_source);
         sd_event_source_unref(m->hostname_event_source);
         sd_event_unref(m->event);

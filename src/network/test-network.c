@@ -15,7 +15,7 @@
 #include "networkd-route.h"
 #include "networkd-route-metric.h"
 #include "networkd-route-util.h"
-#include "ordered-set.h"
+#include "set.h"
 #include "strv.h"
 #include "tests.h"
 #include "vrf.h"
@@ -199,7 +199,7 @@ static void test_request_netlink_handler_one(bool detach) {
         ASSERT_EQ(handler_called, !detach);
         ASSERT_EQ(counter, 0U);
         ASSERT_EQ(netlink_get_reply_callback_count(rtnl), 0U);
-        ASSERT_TRUE(ordered_set_isempty(manager->request_queue));
+        ASSERT_TRUE(set_isempty(manager->request_queue));
 }
 
 TEST(request_netlink_handler_called) {

@@ -12,6 +12,7 @@
 #include "conf-parser.h"
 #include "errno-util.h"
 #include "event-util.h"
+#include "list.h"
 #include "missing-network.h"
 #include "ndisc-router-internal.h"
 #include "networkd-address.h"
@@ -26,7 +27,6 @@
 #include "networkd-route.h"
 #include "networkd-state-file.h"
 #include "networkd-sysctl.h"
-#include "ordered-set.h"
 #include "set.h"
 #include "siphash24.h"
 #include "socket-util.h"
@@ -195,7 +195,7 @@ static int ndisc_remove_unused_nexthop(Link *link, NextHop *nexthop) {
                         return 0;
 
         Request *req;
-        ORDERED_SET_FOREACH(req, link->manager->request_queue) {
+        SET_FOREACH(req, link->manager->request_queue) {
                 if (req->type != REQUEST_TYPE_ROUTE)
                         continue;
 
@@ -299,7 +299,7 @@ static bool ndisc_take_nexthop_id(NextHop *nexthop, const NextHop *existing, Man
 
 static int ndisc_nexthop_find_id(NextHop *nexthop, Link *link) {
         NextHop *n;
-        Request *req;
+        Request *found;
         int r;
 
         assert(nexthop);
@@ -315,15 +315,15 @@ static int ndisc_nexthop_find_id(NextHop *nexthop, Link *link) {
         if (nexthop_get_by_id(link->manager, id, &n) >= 0 &&
             ndisc_take_nexthop_id(nexthop, n, link->manager))
                 return true;
-        if (nexthop_get_request_by_id(link->manager, id, &req) >= 0 &&
-            ndisc_take_nexthop_id(nexthop, req->userdata, link->manager))
+        if (nexthop_get_request_by_id(link->manager, id, &found) >= 0 &&
+            ndisc_take_nexthop_id(nexthop, found->userdata, link->manager))
                 return true;
 
         HASHMAP_FOREACH(n, link->manager->nexthops_by_id)
                 if (ndisc_take_nexthop_id(nexthop, n, link->manager))
                         return true;
 
-        ORDERED_SET_FOREACH(req, link->manager->request_queue) {
+        LIST_FOREACH(requests_by_link, req, link->requests) {
                 if (req->type != REQUEST_TYPE_NEXTHOP)
                         continue;
 
@@ -511,7 +511,6 @@ static void ndisc_set_route_priority(Link *link, Route *route) {
 
 static size_t ndisc_route_count(Link *link) {
         Route *route;
-        Request *req;
         size_t n = 0;
 
         assert(link);
@@ -533,10 +532,10 @@ static size_t ndisc_route_count(Link *link) {
 
         /* Also count already-requested but not-yet-installed routes, otherwise all RIOs of a single RA (and
          * RAs arriving before the kernel acknowledges earlier requests) would be admitted past the limit. */
-        ORDERED_SET_FOREACH(req, link->manager->request_queue) {
+        LIST_FOREACH(requests_by_link, req, link->requests) {
                 Route *existing;
 
-                if (req->type != REQUEST_TYPE_ROUTE || req->link != link)
+                if (req->type != REQUEST_TYPE_ROUTE)
                         continue;
 
                 route = ASSERT_PTR(req->userdata);
@@ -555,7 +554,6 @@ static size_t ndisc_route_count(Link *link) {
 
 static size_t ndisc_address_count(Link *link) {
         Address *address;
-        Request *req;
         size_t n = 0;
 
         assert(link);
@@ -572,10 +570,10 @@ static size_t ndisc_address_count(Link *link) {
         }
 
         /* Also count already-requested but not-yet-installed addresses. */
-        ORDERED_SET_FOREACH(req, link->manager->request_queue) {
+        LIST_FOREACH(requests_by_link, req, link->requests) {
                 Address *existing;
 
-                if (req->type != REQUEST_TYPE_ADDRESS || req->link != link)
+                if (req->type != REQUEST_TYPE_ADDRESS)
                         continue;
 
                 address = ASSERT_PTR(req->userdata);
