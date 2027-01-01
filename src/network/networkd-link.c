@@ -32,6 +32,7 @@
 #include "event-util.h"
 #include "fs-util.h"
 #include "glyph-util.h"
+#include "list.h"
 #include "logarithm.h"
 #include "netif-util.h"
 #include "netlink-util.h"
@@ -265,6 +266,8 @@ static void link_free_engines(Link *link) {
 
 static Link* link_free(Link *link) {
         assert(link);
+        assert(!link->requests);
+        assert(!link->requests_tail);
 
         (void) link_clear_sysctl_shadows(link);
 
@@ -1104,7 +1107,6 @@ static void link_drop_from_master(Link *link) {
 }
 
 int link_drop_requests(Link *link, NetworkConfigSource source) {
-        Request *req;
         int ret = 0;
 
         assert(link);
@@ -1114,10 +1116,7 @@ int link_drop_requests(Link *link, NetworkConfigSource source) {
         if (source >= 0 && link->state == LINK_STATE_LINGER)
                 return 0;
 
-        ORDERED_SET_FOREACH(req, link->manager->request_queue) {
-                if (req->link != link)
-                        continue;
-
+        LIST_FOREACH(requests_by_link, req, link->requests) {
                 /* If the request is already called, but its reply is not received, then we need to
                  * drop the configuration (e.g. address) here. Note, if the configuration is known,
                  * it will be handled later by link_drop_unmanaged_addresses() or so. */

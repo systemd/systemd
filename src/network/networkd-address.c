@@ -14,6 +14,7 @@
 #include "errno-util.h"
 #include "firewall-util.h"
 #include "in-addr-prefix-util.h"
+#include "list.h"
 #include "logarithm.h"
 #include "netlink-util.h"
 #include "networkd-address-generation.h"
@@ -31,7 +32,6 @@
 #include "networkd-queue.h"
 #include "networkd-route.h"
 #include "networkd-route-util.h"
-#include "ordered-set.h"
 #include "parse-util.h"
 #include "set.h"
 #include "siphash24.h"
@@ -1009,13 +1009,11 @@ static bool address_match_null(const Address *a, const Address *null_address) {
 }
 
 static int address_get_request(Link *link, const Address *address, Request **ret) {
-        Request *req;
-
         assert(link);
         assert(link->manager);
         assert(address);
 
-        req = ordered_set_get(
+        Request *found = set_get(
                         link->manager->request_queue,
                         &(Request) {
                                 .link = link,
@@ -1024,16 +1022,14 @@ static int address_get_request(Link *link, const Address *address, Request **ret
                                 .hash_func = (hash_func_t) address_hash_func,
                                 .compare_func = (compare_func_t) address_compare_func,
                         });
-        if (req) {
+        if (found) {
                 if (ret)
-                        *ret = req;
+                        *ret = found;
                 return 0;
         }
 
         if (address_is_static_null(address))
-                ORDERED_SET_FOREACH(req, link->manager->request_queue) {
-                        if (req->link != link)
-                                continue;
+                LIST_FOREACH(requests_by_link, req, link->requests) {
                         if (req->type != REQUEST_TYPE_ADDRESS)
                                 continue;
 

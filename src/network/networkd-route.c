@@ -379,13 +379,13 @@ int route_get_request(Manager *manager, const Route *route, Request **ret) {
         assert(manager);
         assert(route);
 
-        req = ordered_set_get(manager->request_queue,
-                              &(const Request) {
-                                      .type = REQUEST_TYPE_ROUTE,
-                                      .userdata = (void*) route,
-                                      .hash_func = (hash_func_t) route_hash_func,
-                                      .compare_func = (compare_func_t) route_compare_func,
-                              });
+        req = set_get(manager->request_queue,
+                      &(const Request) {
+                              .type = REQUEST_TYPE_ROUTE,
+                              .userdata = (void*) route,
+                              .hash_func = (hash_func_t) route_hash_func,
+                              .compare_func = (compare_func_t) route_compare_func,
+                      });
         if (!req)
                 return -ENOENT;
 
