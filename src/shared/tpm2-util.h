@@ -557,6 +557,7 @@ static inline int tpm2_pcrlock_search_file(const char *path, FILE **ret_file, ch
 }
 #endif /* HAVE_TPM2 */
 
+int tpm2_argon2id_check_memory(const Argon2IdParameters *argon2id_params, int log_level);
 int tpm2_argon2id_derive_split(const char *pin, const struct iovec *salt, const Argon2IdParameters *argon2id_params, struct iovec *ret_key1, char **ret_b64_pin);
 int tpm2_argon2id_hkdf(const struct iovec *key1, const struct iovec *unsealed, struct iovec *ret_volume_key);
 

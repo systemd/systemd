@@ -495,6 +495,12 @@ int enroll_tpm2(const EnrollContext *c,
                 flags |= TPM2_FLAGS_USE_FIDO2;
         }
 
+        if (c->tpm2_pin == TPM2_WITH_PIN_YES) {
+                r = tpm2_argon2id_check_memory(&c->tpm2_argon2id_params, LOG_ERR);
+                if (r < 0)
+                        return r;
+        }
+
         if (IN_SET(c->tpm2_pin, TPM2_WITH_PIN_YES, TPM2_WITH_PIN_DIRECT)) {
                 /* With a shared PIN, the FIDO2 token is enrolled after sealing (its salt is derived from the
                  * sealed secret), hence the PIN has to be known first. */
