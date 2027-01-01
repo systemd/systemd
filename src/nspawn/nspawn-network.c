@@ -2,7 +2,6 @@
 
 #include <linux/if.h>
 #include <linux/nl80211.h>
-#include <linux/veth.h>
 #include <net/if.h>
 #include <sys/file.h>
 #include <sys/mount.h>
@@ -88,72 +87,27 @@ static int set_alternative_ifname(sd_netlink *rtnl, const char *ifname, const ch
 
 static int add_veth(
                 sd_netlink *rtnl,
-                const PidRef *pid,
+                int netns_fd,
                 const char *ifname_host,
                 const char *altifname_host,
                 const struct ether_addr *mac_host,
                 const char *ifname_container,
                 const struct ether_addr *mac_container) {
 
-        _cleanup_(sd_netlink_message_unrefp) sd_netlink_message *m = NULL;
         int r;
 
         assert(rtnl);
-        assert(pidref_is_set(pid));
+        assert(netns_fd >= 0);
         assert(ifname_host);
         assert(mac_host);
         assert(ifname_container);
         assert(mac_container);
 
-        r = sd_rtnl_message_new_link(rtnl, &m, RTM_NEWLINK, /* ifindex= */ 0);
-        if (r < 0)
-                return log_error_errno(r, "Failed to allocate netlink message: %m");
-
-        r = sd_netlink_message_append_string(m, IFLA_IFNAME, ifname_host);
-        if (r < 0)
-                return log_error_errno(r, "Failed to add netlink interface name: %m");
-
-        r = sd_netlink_message_append_ether_addr(m, IFLA_ADDRESS, mac_host);
-        if (r < 0)
-                return log_error_errno(r, "Failed to add netlink MAC address: %m");
-
-        r = sd_netlink_message_open_container(m, IFLA_LINKINFO);
-        if (r < 0)
-                return log_error_errno(r, "Failed to open netlink container: %m");
-
-        r = sd_netlink_message_open_container_union(m, IFLA_INFO_DATA, "veth");
-        if (r < 0)
-                return log_error_errno(r, "Failed to open netlink container: %m");
-
-        r = sd_netlink_message_open_container(m, VETH_INFO_PEER);
-        if (r < 0)
-                return log_error_errno(r, "Failed to open netlink container: %m");
-
-        r = sd_netlink_message_append_string(m, IFLA_IFNAME, ifname_container);
-        if (r < 0)
-                return log_error_errno(r, "Failed to add netlink interface name: %m");
-
-        r = sd_netlink_message_append_ether_addr(m, IFLA_ADDRESS, mac_container);
-        if (r < 0)
-                return log_error_errno(r, "Failed to add netlink MAC address: %m");
-
-        r = sd_netlink_message_append_u32(m, IFLA_NET_NS_PID, pid->pid);
-        if (r < 0)
-                return log_error_errno(r, "Failed to add netlink namespace field: %m");
-
-        r = sd_netlink_message_close_container(m);
-        if (r < 0)
-                return log_error_errno(r, "Failed to close netlink container: %m");
-
-        r = sd_netlink_message_close_container(m);
-        if (r < 0)
-                return log_error_errno(r, "Failed to close netlink container: %m");
-
-        r = sd_netlink_message_close_container(m);
-        if (r < 0)
-                return log_error_errno(r, "Failed to close netlink container: %m");
-
-        r = sd_netlink_call(rtnl, m, /* timeout= */ 0, /* ret= */ NULL);
+        r = rtnl_add_veth(
+                        &rtnl,
+                        ifname_host, mac_host,
+                        ifname_container, mac_container,
+                        netns_fd);
         if (r < 0)
                 return log_error_errno(r, "Failed to add new veth interfaces (%s:%s): %m", ifname_host, ifname_container);
 
@@ -163,7 +117,7 @@ static int add_veth(
 }
 
 int setup_veth(const char *machine_name,
-               const PidRef *pid,
+               int netns_fd,
                char iface_name[IFNAMSIZ],
                bool bridge,
                const struct ether_addr *provided_mac) {
@@ -175,7 +129,7 @@ int setup_veth(const char *machine_name,
         int r;
 
         assert(machine_name);
-        assert(pidref_is_set(pid));
+        assert(netns_fd >= 0);
         assert(iface_name);
         assert(provided_mac);
 
@@ -201,7 +155,7 @@ int setup_veth(const char *machine_name,
         if (r < 0)
                 return log_error_errno(r, "Failed to connect to netlink: %m");
 
-        r = add_veth(rtnl, pid, n, a, &mac_host, "host0", &mac_container);
+        r = add_veth(rtnl, netns_fd, n, a, &mac_host, "host0", &mac_container);
         if (r < 0)
                 return r;
 
@@ -216,7 +170,7 @@ int setup_veth(const char *machine_name,
 
 int setup_veth_extra(
                 const char *machine_name,
-                const PidRef *pid,
+                int netns_fd,
                 char **pairs) {
 
         _cleanup_(sd_netlink_unrefp) sd_netlink *rtnl = NULL;
@@ -224,7 +178,7 @@ int setup_veth_extra(
         int r;
 
         assert(machine_name);
-        assert(pidref_is_set(pid));
+        assert(netns_fd >= 0);
 
         if (strv_isempty(pairs))
                 return 0;
@@ -244,7 +198,7 @@ int setup_veth_extra(
                 if (r < 0)
                         return log_error_errno(r, "Failed to generate predictable MAC address for host side of extra veth link: %m");
 
-                r = add_veth(rtnl, pid, *a, /* altifname_host= */ NULL, &mac_host, *b, &mac_container);
+                r = add_veth(rtnl, netns_fd, *a, /* altifname_host= */ NULL, &mac_host, *b, &mac_container);
                 if (r < 0)
                         return r;
 

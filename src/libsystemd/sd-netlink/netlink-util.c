@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <linux/veth.h>
+
 #include "sd-netlink.h"
 
 #include "ether-addr-util.h"
@@ -580,6 +582,87 @@ int rtnl_get_link_info_full(
         if (ret_permanent_hw_addr)
                 *ret_permanent_hw_addr = perm_addr;
         return ifindex;
+}
+
+int rtnl_add_veth(
+                sd_netlink **rtnl,
+                const char *ifname,
+                const struct ether_addr *mac,
+                const char *ifname_peer,
+                const struct ether_addr *mac_peer,
+                int netns_fd) {
+
+        _cleanup_(sd_netlink_unrefp) sd_netlink *our_rtnl = NULL;
+        _cleanup_(sd_netlink_message_unrefp) sd_netlink_message *m = NULL;
+        int r;
+
+        assert(ifname);
+        assert(mac);
+        assert(ifname_peer);
+        assert(mac_peer);
+        assert(netns_fd >= 0);
+
+        if (!rtnl)
+                rtnl = &our_rtnl;
+        if (!*rtnl) {
+                r = sd_netlink_open(rtnl);
+                if (r < 0)
+                        return r;
+        }
+
+        r = sd_rtnl_message_new_link(*rtnl, &m, RTM_NEWLINK, /* ifindex= */ 0);
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_message_append_string(m, IFLA_IFNAME, ifname);
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_message_append_ether_addr(m, IFLA_ADDRESS, mac);
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_message_open_container(m, IFLA_LINKINFO);
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_message_open_container_union(m, IFLA_INFO_DATA, "veth");
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_message_open_container(m, VETH_INFO_PEER);
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_message_append_string(m, IFLA_IFNAME, ifname_peer);
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_message_append_ether_addr(m, IFLA_ADDRESS, mac_peer);
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_message_append_u32(m, IFLA_NET_NS_FD, netns_fd);
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_message_close_container(m); /* VETH_INFO_PEER */
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_message_close_container(m); /* IFLA_INFO_DATA */
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_message_close_container(m); /* IFLA_LINKINFO */
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_call(*rtnl, m, /* timeout= */ 0, /* ret= */ NULL);
+        if (r < 0)
+                return r;
+
+        return 0;
 }
 
 int rtnl_log_parse_error(int r) {

@@ -8,8 +8,8 @@
 int test_network_interfaces_initialized(char **iface_pairs);
 int resolve_network_interface_names(char **iface_pairs);
 
-int setup_veth(const char *machine_name, const PidRef *pid, char iface_name[IFNAMSIZ], bool bridge, const struct ether_addr *provided_mac);
-int setup_veth_extra(const char *machine_name, const PidRef *pid, char **pairs);
+int setup_veth(const char *machine_name, int netns_fd, char iface_name[IFNAMSIZ], bool bridge, const struct ether_addr *provided_mac);
+int setup_veth_extra(const char *machine_name, int netns_fd, char **pairs);
 
 int setup_bridge(const char *veth_name, const char *bridge_name, bool create);
 int remove_bridge(const char *bridge_name);

@@ -120,6 +120,15 @@ int rtnl_set_link_properties(
                 uint32_t gso_max_size,
                 size_t gso_max_segments);
 
+/* Creates a pair of veth interfaces, with the peer placed in the specified network namespace. */
+int rtnl_add_veth(
+                sd_netlink **rtnl,
+                const char *ifname,
+                const struct ether_addr *mac,
+                const char *ifname_peer,
+                const struct ether_addr *mac_peer,
+                int netns_fd);
+
 int rtnl_log_parse_error(int r);
 int rtnl_log_create_error(int r);
 
