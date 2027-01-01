@@ -1548,15 +1548,18 @@ static int export_legacy_dbus_address(pam_handle_t *pamh, const char *runtime) {
          * using 'systemctl --user set-environment'. We want to have the same configuration in processes
          * started from the PAM session.
          *
-         * The setting of the address is guarded by the access() check because it is also possible to compile
-         * dbus without --enable-user-session, in which case this socket is not used, and
-         * $DBUS_SESSION_BUS_ADDRESS should not be set. An alternative approach would to not do the access()
+         * The setting of the address is guarded by the existence check because it is also possible to
+         * compile dbus without --enable-user-session, in which case this socket is not used, and
+         * $DBUS_SESSION_BUS_ADDRESS should not be set. An alternative approach would to not do the existence
          * check here, and let applications try on their own, by using "unix:path=%s/bus;autolaunch:". But we
          * expect the socket to be present by the time we do this check, so we can just as well check once
-         * here. */
+         * here.
+         *
+         * Note that we check with the effective UID rather than the real one: when invoked via sudo the real
+         * UID is still that of the calling user, which cannot access the target user's runtime directory. */
 
         const char *s = strjoina(runtime, "/bus");
-        if (access(s, F_OK) < 0) {
+        if (faccessat(AT_FDCWD, s, F_OK, AT_EACCESS) < 0) {
                 if (errno != ENOENT)
                         pam_syslog_errno(pamh, LOG_WARNING, errno, "Failed to check if %s/bus exists, ignoring: %m", runtime);
 
