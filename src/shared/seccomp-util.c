@@ -304,6 +304,25 @@ int seccomp_init_for_arch(scmp_filter_ctx *ret, uint32_t arch, uint32_t default_
         return 0;
 }
 
+static int seccomp_load_for_arch(scmp_filter_ctx seccomp, uint32_t arch, const char *what) {
+        int r;
+
+        assert(seccomp);
+        assert(what);
+
+        /* Loads a filter initialized with seccomp_init_for_arch() into the kernel. Only fails on fatal errors,
+         * otherwise ignores that the filter cannot be installed for the specified architecture. */
+
+        r = sym_seccomp_load(seccomp);
+        if (ERRNO_IS_NEG_SECCOMP_FATAL(r))
+                return r;
+        if (r < 0)
+                log_debug_errno(r, "Failed to install %s for architecture %s, skipping: %m",
+                                what, seccomp_arch_to_string(arch));
+
+        return 0;
+}
+
 static bool is_basic_seccomp_available(void) {
         return prctl_safe(PR_GET_SECCOMP, 0, 0, 0, 0) >= 0;
 }
@@ -1186,12 +1205,9 @@ int seccomp_load_syscall_filter_set(uint32_t default_action, const SyscallFilter
                         log_warning_errno(r, "Failed to set SCMP_FLTATR_CTL_OPTIMIZE, ignoring: %m");
 #endif
 
-                r = sym_seccomp_load(seccomp);
-                if (ERRNO_IS_NEG_SECCOMP_FATAL(r))
-                        return r;
+                r = seccomp_load_for_arch(seccomp, arch, "filter set");
                 if (r < 0)
-                        log_debug_errno(r, "Failed to install filter set for architecture %s, skipping: %m",
-                                        seccomp_arch_to_string(arch));
+                        return r;
         }
 
         return 0;
@@ -1277,12 +1293,9 @@ int seccomp_load_syscall_filter_set_raw(uint32_t default_action, Hashmap* filter
                         log_warning_errno(r, "Failed to set SCMP_FLTATR_CTL_OPTIMIZE, ignoring: %m");
 #endif
 
-                r = sym_seccomp_load(seccomp);
-                if (ERRNO_IS_NEG_SECCOMP_FATAL(r))
-                        return r;
+                r = seccomp_load_for_arch(seccomp, arch, "system call filter");
                 if (r < 0)
-                        log_debug_errno(r, "Failed to install system call filter for architecture %s, skipping: %m",
-                                        seccomp_arch_to_string(arch));
+                        return r;
         }
 
         return 0;
@@ -1579,12 +1592,9 @@ int seccomp_restrict_namespaces(unsigned long retain) {
                         }
                 }
 
-                r = sym_seccomp_load(seccomp);
-                if (ERRNO_IS_NEG_SECCOMP_FATAL(r))
-                        return r;
+                r = seccomp_load_for_arch(seccomp, arch, "namespace restriction rules");
                 if (r < 0)
-                        log_debug_errno(r, "Failed to install namespace restriction rules for architecture %s, skipping: %m",
-                                        seccomp_arch_to_string(arch));
+                        return r;
         }
 
         return 0;
@@ -1631,12 +1641,9 @@ int seccomp_protect_sysctl(void) {
                         continue;
                 }
 
-                r = sym_seccomp_load(seccomp);
-                if (ERRNO_IS_NEG_SECCOMP_FATAL(r))
-                        return r;
+                r = seccomp_load_for_arch(seccomp, arch, "sysctl protection rules");
                 if (r < 0)
-                        log_debug_errno(r, "Failed to install sysctl protection rules for architecture %s, skipping: %m",
-                                        seccomp_arch_to_string(arch));
+                        return r;
         }
 
         return 0;
@@ -1668,12 +1675,9 @@ int seccomp_protect_syslog(void) {
                         continue;
                 }
 
-                r = sym_seccomp_load(seccomp);
-                if (ERRNO_IS_NEG_SECCOMP_FATAL(r))
-                        return r;
+                r = seccomp_load_for_arch(seccomp, arch, "syslog protection rules");
                 if (r < 0)
-                        log_debug_errno(r, "Failed to install syslog protection rules for architecture %s, skipping: %m",
-                                        seccomp_arch_to_string(arch));
+                        return r;
         }
 
         return 0;
@@ -1848,12 +1852,9 @@ int seccomp_restrict_address_families(Set *address_families, bool allow_list) {
                         }
                 }
 
-                r = sym_seccomp_load(seccomp);
-                if (ERRNO_IS_NEG_SECCOMP_FATAL(r))
-                        return r;
+                r = seccomp_load_for_arch(seccomp, arch, "socket family rules");
                 if (r < 0)
-                        log_debug_errno(r, "Failed to install socket family rules for architecture %s, skipping: %m",
-                                        seccomp_arch_to_string(arch));
+                        return r;
         }
 
         return 0;
@@ -1945,12 +1946,9 @@ int seccomp_restrict_realtime_full(int error_code) {
                         log_debug_errno(r, "Failed to add sched_setattr() rule for %s, ignoring: %m",
                                         seccomp_arch_to_string(arch));
 
-                r = sym_seccomp_load(seccomp);
-                if (ERRNO_IS_NEG_SECCOMP_FATAL(r))
-                        return r;
+                r = seccomp_load_for_arch(seccomp, arch, "realtime protection rules");
                 if (r < 0)
-                        log_debug_errno(r, "Failed to install realtime protection rules for architecture %s, skipping: %m",
-                                        seccomp_arch_to_string(arch));
+                        return r;
         }
 
         return 0;
@@ -2090,12 +2088,9 @@ int seccomp_memory_deny_write_execute(bool shmat_only) {
                                 continue;
                 }
 
-                r = sym_seccomp_load(seccomp);
-                if (ERRNO_IS_NEG_SECCOMP_FATAL(r))
-                        return r;
+                r = seccomp_load_for_arch(seccomp, arch, "MemoryDenyWriteExecute= rule");
                 if (r < 0)
-                        log_debug_errno(r, "Failed to install MemoryDenyWriteExecute= rule for architecture %s, skipping: %m",
-                                        seccomp_arch_to_string(arch));
+                        return r;
                 loaded++;
         }
 
@@ -2399,12 +2394,9 @@ int seccomp_lock_personality(unsigned long personality) {
                 if (r < 0)
                         continue;
 
-                r = sym_seccomp_load(seccomp);
-                if (ERRNO_IS_NEG_SECCOMP_FATAL(r))
-                        return r;
+                r = seccomp_load_for_arch(seccomp, arch, "personality lock");
                 if (r < 0)
-                        log_debug_errno(r, "Failed to enable personality lock for architecture %s, skipping: %m",
-                                        seccomp_arch_to_string(arch));
+                        return r;
         }
 
         return 0;
@@ -2447,12 +2439,9 @@ int seccomp_protect_hostname(void) {
                         continue;
                 }
 
-                r = sym_seccomp_load(seccomp);
-                if (ERRNO_IS_NEG_SECCOMP_FATAL(r))
-                        return r;
+                r = seccomp_load_for_arch(seccomp, arch, "hostname restrictions");
                 if (r < 0)
-                        log_debug_errno(r, "Failed to apply hostname restrictions for architecture %s, skipping: %m",
-                                        seccomp_arch_to_string(arch));
+                        return r;
         }
 
         return 0;
@@ -2680,12 +2669,9 @@ int seccomp_restrict_suid_sgid(void) {
                 if (r < 0 && k < 0)
                         continue;
 
-                r = sym_seccomp_load(seccomp);
-                if (ERRNO_IS_NEG_SECCOMP_FATAL(r))
-                        return r;
+                r = seccomp_load_for_arch(seccomp, arch, "suid/sgid restrictions");
                 if (r < 0)
-                        log_debug_errno(r, "Failed to apply suid/sgid restrictions for architecture %s, skipping: %m",
-                                        seccomp_arch_to_string(arch));
+                        return r;
         }
 
         return 0;
@@ -2827,12 +2813,9 @@ int seccomp_suppress_sync(void) {
                 (void) block_open_flag(seccomp, O_DSYNC);
 #endif
 
-                r = sym_seccomp_load(seccomp);
-                if (ERRNO_IS_NEG_SECCOMP_FATAL(r))
-                        return r;
+                r = seccomp_load_for_arch(seccomp, arch, "sync() suppression");
                 if (r < 0)
-                        log_debug_errno(r, "Failed to apply sync() suppression for architecture %s, skipping: %m",
-                                        seccomp_arch_to_string(arch));
+                        return r;
         }
 
         return 0;
