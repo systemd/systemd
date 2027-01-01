@@ -147,7 +147,7 @@ TEST(copy_tree) {
                                     "link2", "dir1/file");
         char **hardlinks = STRV_MAKE("hlink", "file",
                                      "hlink2", "dir1/file");
-        const char *unixsockp, *ignorep, *denydirp, *denyfilep;
+        const char *unixsockp, *fifop, *ignorep, *denydirp, *denyfilep;
         struct stat st;
         int xattr_worked = -1; /* xattr support is optional in temporary directories, hence use it if we can,
                                 * but don't fail if we can't */
@@ -192,6 +192,10 @@ TEST(copy_tree) {
 
         unixsockp = strjoina(original_dir, "unixsock");
         ASSERT_OK_ERRNO(mknod(unixsockp, S_IFSOCK|0644, 0));
+
+        fifop = strjoina(original_dir, "fifo");
+        ASSERT_OK_ERRNO(mkfifo(fifop, 0600));
+        ASSERT_OK_ERRNO(chmod(fifop, 0624)); /* Pick a mode the umask would normally mask */
 
         ignorep = strjoina(original_dir, "ignore/file");
         ASSERT_OK_ZERO(write_string_file(ignorep, "ignore", WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
@@ -259,6 +263,11 @@ TEST(copy_tree) {
         unixsockp = strjoina(copy_dir, "unixsock");
         ASSERT_OK_ERRNO(stat(unixsockp, &st));
         ASSERT_TRUE(S_ISSOCK(st.st_mode));
+
+        fifop = strjoina(copy_dir, "fifo");
+        ASSERT_OK_ERRNO(lstat(fifop, &st));
+        ASSERT_TRUE(S_ISFIFO(st.st_mode));
+        ASSERT_EQ(st.st_mode & 07777, (mode_t) 0624);
 
         ASSERT_FAIL(copy_tree(
                                   original_dir,
