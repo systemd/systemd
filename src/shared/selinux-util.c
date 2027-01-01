@@ -350,8 +350,20 @@ int mac_selinux_init(void) {
 
 int mac_selinux_init_lazy(void) {
 #if HAVE_SELINUX
-        if (initialized == UNINITIALIZED)
+        int r;
+
+        if (!mac_selinux_use())
+                return 0;
+
+        if (initialized == UNINITIALIZED) {
+                /* Install the label operations right away, so that they can trigger the actual
+                 * initialization once they are used for the first time. */
+                r = label_ops_set(&selinux_label_ops);
+                if (r < 0)
+                        return r;
+
                 initialized = LAZY_INITIALIZED; /* We'll be back later */
+        }
 #endif
 
         return 0;
