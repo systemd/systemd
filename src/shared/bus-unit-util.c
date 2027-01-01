@@ -10,6 +10,7 @@
 #include "bus-common-errors.h"
 #include "bus-error.h"
 #include "bus-locator.h"
+#include "bus-message-util.h"
 #include "bus-unit-util.h"
 #include "bus-util.h"
 #include "capability-list.h"
@@ -181,19 +182,7 @@ static int bus_append_strv_full(sd_bus_message *m, const char *field, const char
         assert(m);
         assert(field);
 
-        r = sd_bus_message_open_container(m, 'r', "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, 's', field);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', "as");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'a', "s");
+        r = bus_message_open_array_property(m, field, "s");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -211,15 +200,7 @@ static int bus_append_strv_full(sd_bus_message *m, const char *field, const char
                         return bus_log_create_error(r);
         }
 
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_array_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -248,19 +229,7 @@ static int bus_append_xattr(sd_bus_message *m, const char *field, const char *eq
         /* Sends an extended attribute assignment of the form "name=value" as an a(ss) array of one
          * name/value pair (or as an empty array if the value is empty, which resets the list). */
 
-        r = sd_bus_message_open_container(m, 'r', "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, 's', field);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', "a(ss)");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'a', "(ss)");
+        r = bus_message_open_array_property(m, field, "(ss)");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -276,15 +245,7 @@ static int bus_append_xattr(sd_bus_message *m, const char *field, const char *eq
                         return bus_log_create_error(r);
         }
 
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_array_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -294,15 +255,7 @@ static int bus_append_xattr(sd_bus_message *m, const char *field, const char *eq
 static int bus_append_byte_array(sd_bus_message *m, const char *field, const void *buf, size_t n) {
         int r;
 
-        r = sd_bus_message_open_container(m, SD_BUS_TYPE_STRUCT, "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, SD_BUS_TYPE_STRING, field);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', "ay");
+        r = bus_message_open_property(m, field, "ay");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -310,11 +263,7 @@ static int bus_append_byte_array(sd_bus_message *m, const char *field, const voi
         if (r < 0)
                 return bus_log_create_error(r);
 
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -766,19 +715,7 @@ static int bus_append_exec_command(sd_bus_message *m, const char *field, const c
                         return log_oom();
         }
 
-        r = sd_bus_message_open_container(m, SD_BUS_TYPE_STRUCT, "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, SD_BUS_TYPE_STRING, field);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', ex_prop ? "a(sasas)" : "a(sasb)");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'a', ex_prop ? "(sasas)" : "(sasb)");
+        r = bus_message_open_array_property(m, field, ex_prop ? "(sasas)" : "(sasb)");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -805,15 +742,7 @@ static int bus_append_exec_command(sd_bus_message *m, const char *field, const c
                         return bus_log_create_error(r);
         }
 
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_array_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -875,19 +804,7 @@ static int bus_append_parse_ip_address_filter(sd_bus_message *m, const char *fie
                 return 1;
         }
 
-        r = sd_bus_message_open_container(m, SD_BUS_TYPE_STRUCT, "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, SD_BUS_TYPE_STRING, field);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', "a(iayu)");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'a', "(iayu)");
+        r = bus_message_open_array_property(m, field, "(iayu)");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -913,7 +830,7 @@ static int bus_append_parse_ip_address_filter(sd_bus_message *m, const char *fie
                 prefix.in6 = (struct in6_addr) IN6ADDR_LOOPBACK_INIT;
                 r = bus_append_ip_address_access(m, AF_INET6, &prefix, 128);
                 if (r < 0)
-                        return r;
+                        return bus_log_create_error(r);
 
         } else if (streq(eq, "link-local")) {
                 /* "link-local" is a shortcut for 169.254.0.0/16 and fe80::/64 */
@@ -964,15 +881,7 @@ static int bus_append_parse_ip_address_filter(sd_bus_message *m, const char *fie
                                 return bus_log_create_error(r);
                 }
 
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_array_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1010,19 +919,7 @@ static int bus_append_nft_set(sd_bus_message *m, const char *field, const char *
                 return 1;
         }
 
-        r = sd_bus_message_open_container(m, SD_BUS_TYPE_STRUCT, "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, SD_BUS_TYPE_STRING, field);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', "a(iiss)");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'a', "(iiss)");
+        r = bus_message_open_array_property(m, field, "(iiss)");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1069,15 +966,7 @@ static int bus_append_nft_set(sd_bus_message *m, const char *field, const char *
                 if (r < 0)
                         return bus_log_create_error(r);
         }
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_array_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1094,15 +983,7 @@ static int bus_append_environment_files(sd_bus_message *m, const char *field, co
 static int bus_append_set_credential(sd_bus_message *m, const char *field, const char *eq) {
         int r;
 
-        r = sd_bus_message_open_container(m, 'r', "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, 's', field);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', "a(say)");
+        r = bus_message_open_property(m, field, "a(say)");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1159,11 +1040,7 @@ static int bus_append_set_credential(sd_bus_message *m, const char *field, const
         if (r < 0)
                 return bus_log_create_error(r);
 
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1173,15 +1050,7 @@ static int bus_append_set_credential(sd_bus_message *m, const char *field, const
 static int bus_append_load_credential(sd_bus_message *m, const char *field, const char *eq) {
         int r;
 
-        r = sd_bus_message_open_container(m, 'r', "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, 's', field);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', "a(ss)");
+        r = bus_message_open_property(m, field, "a(ss)");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1203,11 +1072,7 @@ static int bus_append_load_credential(sd_bus_message *m, const char *field, cons
         if (r < 0)
                 return bus_log_create_error(r);
 
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1231,15 +1096,7 @@ static int bus_append_import_credential(sd_bus_message *m, const char *field, co
                         r = sd_bus_message_append(m, "(sv)", "ImportCredential", "as", 1, eq);
                 else {
                         /* We need to send ImportCredentialEx */
-                        r = sd_bus_message_open_container(m, 'r', "sv");
-                        if (r < 0)
-                                return bus_log_create_error(r);
-
-                        r = sd_bus_message_append_basic(m, 's', "ImportCredentialEx");
-                        if (r < 0)
-                                return bus_log_create_error(r);
-
-                        r = sd_bus_message_open_container(m, 'v', "a(ss)");
+                        r = bus_message_open_property(m, "ImportCredentialEx", "a(ss)");
                         if (r < 0)
                                 return bus_log_create_error(r);
 
@@ -1247,11 +1104,7 @@ static int bus_append_import_credential(sd_bus_message *m, const char *field, co
                         if (r < 0)
                                 return bus_log_create_error(r);
 
-                        r = sd_bus_message_close_container(m);
-                        if (r < 0)
-                                return bus_log_create_error(r);
-
-                        r = sd_bus_message_close_container(m);
+                        r = bus_message_close_property(m);
                 }
         }
         if (r < 0)
@@ -1265,19 +1118,7 @@ static int bus_append_refresh_on_reload(sd_bus_message *m, const char *field, co
 
         assert(eq);
 
-        r = sd_bus_message_open_container(m, 'r', "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, 's', field);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', "a(bs)");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'a', "(bs)");
+        r = bus_message_open_array_property(m, field, "(bs)");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1297,15 +1138,7 @@ static int bus_append_refresh_on_reload(sd_bus_message *m, const char *field, co
                         return bus_log_create_error(r);
         }
 
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_array_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1319,19 +1152,7 @@ int bus_append_log_extra_fields_strv(sd_bus_message *m, char * const *fields) {
 
         /* Appends a single "LogExtraFields" (sv) property entry carrying all the specified fields */
 
-        r = sd_bus_message_open_container(m, 'r', "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, 's', "LogExtraFields");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', "aay");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'a', "ay");
+        r = bus_message_open_array_property(m, "LogExtraFields", "ay");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1341,15 +1162,7 @@ int bus_append_log_extra_fields_strv(sd_bus_message *m, char * const *fields) {
                         return bus_log_create_error(r);
         }
 
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_array_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1582,15 +1395,7 @@ static int bus_append_filter_list_full(
                         return log_oom();
         }
 
-        r = sd_bus_message_open_container(m, SD_BUS_TYPE_STRUCT, "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, SD_BUS_TYPE_STRING, field);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', "(bas)");
+        r = bus_message_open_property(m, field, "(bas)");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1610,11 +1415,7 @@ static int bus_append_filter_list_full(
         if (r < 0)
                 return bus_log_create_error(r);
 
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1668,19 +1469,7 @@ static int bus_append_bind_paths(sd_bus_message *m, const char *field, const cha
         const char *p = eq;
         int r;
 
-        r = sd_bus_message_open_container(m, SD_BUS_TYPE_STRUCT, "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, SD_BUS_TYPE_STRING, field);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', "a(ssbt)");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'a', "(ssbt)");
+        r = bus_message_open_array_property(m, field, "(ssbt)");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1735,15 +1524,7 @@ static int bus_append_bind_paths(sd_bus_message *m, const char *field, const cha
                         return bus_log_create_error(r);
         }
 
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_array_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1754,19 +1535,7 @@ static int bus_append_temporary_file_system(sd_bus_message *m, const char *field
         const char *p = eq;
         int r;
 
-        r = sd_bus_message_open_container(m, SD_BUS_TYPE_STRUCT, "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, SD_BUS_TYPE_STRING, field);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', "a(ss)");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'a', "(ss)");
+        r = bus_message_open_array_property(m, field, "(ss)");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1790,15 +1559,7 @@ static int bus_append_temporary_file_system(sd_bus_message *m, const char *field
                         return bus_log_create_error(r);
         }
 
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_array_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1852,19 +1613,7 @@ static int bus_append_root_image_options(sd_bus_message *m, const char *field, c
         const char *p = eq;
         int r;
 
-        r = sd_bus_message_open_container(m, SD_BUS_TYPE_STRUCT, "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, SD_BUS_TYPE_STRING, field);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', "a(ss)");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'a', "(ss)");
+        r = bus_message_open_array_property(m, field, "(ss)");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1880,15 +1629,7 @@ static int bus_append_root_image_options(sd_bus_message *m, const char *field, c
                         return bus_log_create_error(r);
         }
 
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_array_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1899,19 +1640,7 @@ static int bus_append_mount_images(sd_bus_message *m, const char *field, const c
         const char *p = eq;
         int r;
 
-        r = sd_bus_message_open_container(m, SD_BUS_TYPE_STRUCT, "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, SD_BUS_TYPE_STRING, field);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', "a(ssba(ss))");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'a', "(ssba(ss))");
+        r = bus_message_open_array_property(m, field, "(ssba(ss))");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -1986,15 +1715,7 @@ static int bus_append_mount_images(sd_bus_message *m, const char *field, const c
                         return bus_log_create_error(r);
         }
 
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_array_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -2005,19 +1726,7 @@ static int bus_append_extension_images(sd_bus_message *m, const char *field, con
         const char *p = eq;
         int r;
 
-        r = sd_bus_message_open_container(m, SD_BUS_TYPE_STRUCT, "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, SD_BUS_TYPE_STRING, field);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', "a(sba(ss))");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'a', "(sba(ss))");
+        r = bus_message_open_array_property(m, field, "(sba(ss))");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -2088,15 +1797,7 @@ static int bus_append_extension_images(sd_bus_message *m, const char *field, con
                         return bus_log_create_error(r);
         }
 
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_array_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -2165,15 +1866,7 @@ static int bus_append_directory(sd_bus_message *m, const char *field, const char
         /* Send the old property if we have plain sources, and also if we parsed nothing at all: an empty
          * assignment resets the list, and only the old property can express that. */
         if (!strv_isempty(sources) || !have_new) {
-                r = sd_bus_message_open_container(m, SD_BUS_TYPE_STRUCT, "sv");
-                if (r < 0)
-                        return bus_log_create_error(r);
-
-                r = sd_bus_message_append_basic(m, SD_BUS_TYPE_STRING, field);
-                if (r < 0)
-                        return bus_log_create_error(r);
-
-                r = sd_bus_message_open_container(m, 'v', "as");
+                r = bus_message_open_property(m, field, "as");
                 if (r < 0)
                         return bus_log_create_error(r);
 
@@ -2181,11 +1874,7 @@ static int bus_append_directory(sd_bus_message *m, const char *field, const char
                 if (r < 0)
                         return bus_log_create_error(r);
 
-                r = sd_bus_message_close_container(m);
-                if (r < 0)
-                        return bus_log_create_error(r);
-
-                r = sd_bus_message_close_container(m);
+                r = bus_message_close_property(m);
                 if (r < 0)
                         return bus_log_create_error(r);
         }
@@ -2197,19 +1886,7 @@ static int bus_append_directory(sd_bus_message *m, const char *field, const char
         if (have_new) {
                 const char *symlink_field = exec_directory_type_symlink_to_string(type);
 
-                r = sd_bus_message_open_container(m, SD_BUS_TYPE_STRUCT, "sv");
-                if (r < 0)
-                        return bus_log_create_error(r);
-
-                r = sd_bus_message_append_basic(m, SD_BUS_TYPE_STRING, symlink_field);
-                if (r < 0)
-                        return bus_log_create_error(r);
-
-                r = sd_bus_message_open_container(m, 'v', "a(sst)");
-                if (r < 0)
-                        return bus_log_create_error(r);
-
-                r = sd_bus_message_open_container(m, 'a', "(sst)");
+                r = bus_message_open_array_property(m, symlink_field, "(sst)");
                 if (r < 0)
                         return bus_log_create_error(r);
 
@@ -2231,15 +1908,7 @@ static int bus_append_directory(sd_bus_message *m, const char *field, const char
                                 return bus_log_create_error(r);
                 }
 
-                r = sd_bus_message_close_container(m);
-                if (r < 0)
-                        return bus_log_create_error(r);
-
-                r = sd_bus_message_close_container(m);
-                if (r < 0)
-                        return bus_log_create_error(r);
-
-                r = sd_bus_message_close_container(m);
+                r = bus_message_close_array_property(m);
                 if (r < 0)
                         return bus_log_create_error(r);
         }
@@ -2365,15 +2034,7 @@ static int bus_append_exit_status(sd_bus_message *m, const char *field, const ch
                         return parse_log_error(r, field, word);
         }
 
-        r = sd_bus_message_open_container(m, SD_BUS_TYPE_STRUCT, "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, SD_BUS_TYPE_STRING, field);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', "(aiai)");
+        r = bus_message_open_property(m, field, "(aiai)");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -2393,11 +2054,7 @@ static int bus_append_exit_status(sd_bus_message *m, const char *field, const ch
         if (r < 0)
                 return bus_log_create_error(r);
 
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -2510,15 +2167,7 @@ static int bus_append_tags(sd_bus_message *m, const char *field, const char *eq)
         assert(m);
         assert(field);
 
-        r = sd_bus_message_open_container(m, SD_BUS_TYPE_STRUCT, "sv");
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_append_basic(m, SD_BUS_TYPE_STRING, field);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_open_container(m, 'v', "as");
+        r = bus_message_open_property(m, field, "as");
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -2531,11 +2180,7 @@ static int bus_append_tags(sd_bus_message *m, const char *field, const char *eq)
         if (r < 0)
                 return bus_log_create_error(r);
 
-        r = sd_bus_message_close_container(m);
-        if (r < 0)
-                return bus_log_create_error(r);
-
-        r = sd_bus_message_close_container(m);
+        r = bus_message_close_property(m);
         if (r < 0)
                 return bus_log_create_error(r);
 

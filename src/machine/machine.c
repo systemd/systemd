@@ -13,6 +13,7 @@
 #include "bus-error.h"
 #include "bus-internal.h"
 #include "bus-locator.h"
+#include "bus-message-util.h"
 #include "bus-unit-util.h"
 #include "cgroup-util.h"
 #include "env-file.h"
@@ -1172,15 +1173,7 @@ int machine_start_shell(
                 return r;
 
         if (!strv_isempty(env)) {
-                r = sd_bus_message_open_container(tm, 'r', "sv");
-                if (r < 0)
-                        return r;
-
-                r = sd_bus_message_append(tm, "s", "Environment");
-                if (r < 0)
-                        return r;
-
-                r = sd_bus_message_open_container(tm, 'v', "as");
+                r = bus_message_open_property(tm, "Environment", "as");
                 if (r < 0)
                         return r;
 
@@ -1188,29 +1181,13 @@ int machine_start_shell(
                 if (r < 0)
                         return r;
 
-                r = sd_bus_message_close_container(tm);
-                if (r < 0)
-                        return r;
-
-                r = sd_bus_message_close_container(tm);
+                r = bus_message_close_property(tm);
                 if (r < 0)
                         return r;
         }
 
         /* Exec container */
-        r = sd_bus_message_open_container(tm, 'r', "sv");
-        if (r < 0)
-                return r;
-
-        r = sd_bus_message_append(tm, "s", "ExecStart");
-        if (r < 0)
-                return r;
-
-        r = sd_bus_message_open_container(tm, 'v', "a(sasb)");
-        if (r < 0)
-                return r;
-
-        r = sd_bus_message_open_container(tm, 'a', "(sasb)");
+        r = bus_message_open_array_property(tm, "ExecStart", "(sasb)");
         if (r < 0)
                 return r;
 
@@ -1234,15 +1211,7 @@ int machine_start_shell(
         if (r < 0)
                 return r;
 
-        r = sd_bus_message_close_container(tm);
-        if (r < 0)
-                return r;
-
-        r = sd_bus_message_close_container(tm);
-        if (r < 0)
-                return r;
-
-        r = sd_bus_message_close_container(tm);
+        r = bus_message_close_array_property(tm);
         if (r < 0)
                 return r;
 
