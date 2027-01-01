@@ -673,10 +673,19 @@
           user, opens all resources the virtual machine needs, and passes them on as file
           descriptors.</para>
 
+          <para><command>swtpm</command> and <command>virtiofsd</command> are run in separate user namespaces
+          as well, so that they are isolated from QEMU and from each other. They only get access to the
+          directories they need, via ID mapped mounts, hence the files they create are owned by the invoking
+          user. When invoked without privileges this works only for directories owned by the invoking user (or
+          by the foreign UID range). Directories that contain further mount points, or are placed on file
+          systems <command>systemd-nsresourced</command> doesn't support, cannot be mapped either. Other helper
+          processes, such as <command>systemd-journal-remote</command>, are run under the identity of the
+          invoking user.</para>
+
           <para>If set to <literal>auto</literal> (the default), user namespaces are used if possible, and
-          <command>systemd-vmspawn</command> continues without them if they cannot be set up. If set to true,
-          this is a fatal error instead. User namespaces are not supported in combination with
-          <option>--console=gui</option> and <option>--coco=</option>.</para>
+          processes for which they cannot be set up are run without, under the identity of the invoking
+          user. If set to true, this is a fatal error instead. User namespaces are not supported in combination
+          with <option>--console=gui</option> and <option>--coco=</option>.</para>
 
           <para>Note that this option is independent of <option>--private-users=</option>, which
           controls how the ownership of files below the directory specified with

@@ -1987,6 +1987,67 @@ static int find_virtiofsd(char **ret) {
         return log_error_errno(SYNTHETIC_ERRNO(ENOENT), "Failed to find virtiofsd binary.");
 }
 
+static int acquire_virtiofsd_userns(
+                const char *directory,
+                uid_t source_uid,
+                uid_t uid_range,
+                int *ret_userns_fd,
+                int *ret_mount_fd) {
+
+        int r;
+
+        assert(directory);
+        assert(ret_userns_fd);
+        assert(ret_mount_fd);
+
+        _cleanup_close_ int directory_fd = xopenat(AT_FDCWD, directory, O_DIRECTORY|O_PATH);
+        if (directory_fd < 0)
+                return log_debug_errno(directory_fd, "Failed to open '%s': %m", directory);
+
+        /* The ID mapped mount only covers the directory itself, but not any mounts below it. */
+        r = fd_has_submounts(directory_fd);
+        if (r < 0)
+                return r;
+        if (r > 0)
+                return log_debug_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "Directory '%s' contains further mounts, cannot map it into user namespace.", directory);
+
+        _cleanup_close_ int userns_fd = nsresource_allocate_userns(/* vl= */ NULL, /* name= */ NULL, NSRESOURCE_UIDS_64K);
+        if (userns_fd < 0)
+                return userns_fd;
+
+        r = vmspawn_userns_mount_directory(userns_fd, directory_fd, source_uid, uid_range, ret_mount_fd);
+        if (r < 0)
+                return r;
+
+        *ret_userns_fd = TAKE_FD(userns_fd);
+        return 0;
+}
+
+static int virtiofsd_translate_ids(
+                char ***argv,
+                uid_t guest_uid,
+                gid_t guest_gid,
+                uid_t host_uid,
+                gid_t host_gid,
+                uid_t range) {
+
+        assert(argv);
+
+        if (strv_extend(argv, "--translate-uid") < 0)
+                return log_oom();
+
+        if (strv_extendf(argv, "map:" UID_FMT ":" UID_FMT ":" UID_FMT, guest_uid, host_uid, range) < 0)
+                return log_oom();
+
+        if (strv_extend(argv, "--translate-gid") < 0)
+                return log_oom();
+
+        if (strv_extendf(argv, "map:" GID_FMT ":" GID_FMT ":" GID_FMT, guest_gid, host_gid, range) < 0)
+                return log_oom();
+
+        return 0;
+}
+
 static int start_virtiofsd(
                 const char *directory,
                 uid_t source_uid,
@@ -2039,10 +2100,28 @@ static int start_virtiofsd(
         if (asprintf(&sockstr, "%i", sock) < 0)
                 return log_oom();
 
+        _cleanup_close_ int userns_fd = -EBADF, mapped_fd = -EBADF;
+
+        /* If no UID is specified the IDs are supposed to be passed through as they are. For root we then map
+         * the whole system/regular user range, otherwise we can only map our own user. */
+        bool foreign = source_uid == FOREIGN_UID_MIN;
+        uid_t map_uid = uid_is_valid(source_uid) ? source_uid : geteuid(),
+                map_range = uid_is_valid(source_uid) ? MIN(uid_range, NSRESOURCE_UIDS_64K) :
+                            geteuid() == 0 ? NSRESOURCE_UIDS_64K : 1;
+
+        if (!foreign && arg_userns != 0) {
+                r = acquire_virtiofsd_userns(directory, map_uid, map_range, &userns_fd, &mapped_fd);
+                if (r < 0) {
+                        r = handle_userns_error(r, "virtiofsd");
+                        if (r < 0)
+                                return r;
+                }
+        }
+
         /* QEMU doesn't support submounts so don't announce them */
         _cleanup_strv_free_ char **argv = strv_new(
                         virtiofsd,
-                        "--shared-dir", source_uid == FOREIGN_UID_MIN ? COMMON_PREPARE_ROOTFS_MOUNT_PATH : directory,
+                        "--shared-dir", foreign || userns_fd >= 0 ? COMMON_PREPARE_ROOTFS_MOUNT_PATH : directory,
                         "--xattr",
                         "--fd", sockstr,
                         "--no-announce-submounts",
@@ -2051,9 +2130,7 @@ static int start_virtiofsd(
         if (!argv)
                 return log_oom();
 
-        _cleanup_close_ int userns_fd = -EBADF, mapped_fd = -EBADF;
-
-        if (source_uid == FOREIGN_UID_MIN) {
+        if (foreign) {
                 assert(target_uid == 0);
                 assert(uid_range == USERNS_RANGE_SIZE);
 
@@ -2069,23 +2146,24 @@ static int start_virtiofsd(
                 if (r < 0)
                         return r;
 
-        } else if (!IN_SET(source_uid, FOREIGN_UID_MIN, UID_INVALID) && target_uid != UID_INVALID && uid_range != UID_INVALID &&
+        } else if (userns_fd >= 0) {
+                /* The mount maps the source range to the range starting at 0 in the user namespace. Translate
+                 * this to what the guest shall see. */
+                uid_t guest_uid = uid_is_valid(target_uid) ? target_uid : map_uid;
+                gid_t guest_gid = uid_is_valid(target_uid) ? (gid_t) target_uid :
+                                  uid_is_valid(source_uid) ? (gid_t) source_uid : getegid();
+
+                if (guest_uid != 0 || guest_gid != 0) {
+                        r = virtiofsd_translate_ids(&argv, guest_uid, guest_gid, /* host_uid= */ 0, /* host_gid= */ 0, map_range);
+                        if (r < 0)
+                                return r;
+                }
+
+        } else if (source_uid != UID_INVALID && target_uid != UID_INVALID && uid_range != UID_INVALID &&
                    source_uid != target_uid) {
-                r = strv_extend(&argv, "--translate-uid");
+                r = virtiofsd_translate_ids(&argv, target_uid, target_uid, source_uid, source_uid, uid_range);
                 if (r < 0)
-                        return log_oom();
-
-                r = strv_extendf(&argv, "map:" UID_FMT ":" UID_FMT ":" UID_FMT, target_uid, source_uid, uid_range);
-                if (r < 0)
-                        return log_oom();
-
-                r = strv_extend(&argv, "--translate-gid");
-                if (r < 0)
-                        return log_oom();
-
-                r = strv_extendf(&argv, "map:" GID_FMT ":" GID_FMT ":" GID_FMT, target_uid, source_uid, uid_range);
-                if (r < 0)
-                        return log_oom();
+                        return r;
         }
 
         r = namespace_fork_full(
