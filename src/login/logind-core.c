@@ -509,28 +509,12 @@ bool manager_get_idle_hint(Manager *m, dual_timestamp *ret_timestamp) {
 
         idle_hint = !manager_is_inhibited(m, INHIBIT_IDLE, /* since= */ NULL, /* flags= */ 0, UID_INVALID, /* ret_offending= */ NULL);
 
-        HASHMAP_FOREACH(s, m->sessions) {
-                dual_timestamp k;
-                bool ih;
+        HASHMAP_FOREACH(s, m->sessions)
+                session_accumulate_idle_hint(s, &idle_hint, &ts);
 
-                if (!SESSION_CLASS_CAN_IDLE(s->class))
-                        continue;
-
-                ih = session_get_idle_hint(s, &k);
-                if (!ih) {
-                        if (!idle_hint) {
-                                if (k.monotonic < ts.monotonic)
-                                        ts = k;
-                        } else {
-                                idle_hint = false;
-                                ts = k;
-                        }
-                } else if (idle_hint) {
-
-                        if (k.monotonic > ts.monotonic)
-                                ts = k;
-                }
-        }
+        /* If none of the sessions that are not idle has a timestamp, stick to the baseline */
+        if (!dual_timestamp_is_set(&ts))
+                ts = m->init_ts;
 
         if (ret_timestamp)
                 *ret_timestamp = ts;
