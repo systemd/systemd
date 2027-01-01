@@ -52,6 +52,7 @@ units = [
           'conditions' : ['ENABLE_PTYBROKER'],
           'symlinks' : ['sockets.target.wants/'],
         },
+        { 'file' : 'network-online.target' },
         { 'file' : 'paths.target' },
         { 'file' : 'printer.target' },
         { 'file' : 'session.slice' },
@@ -69,6 +70,11 @@ units = [
         {
           'file' : 'systemd-journalctl.socket',
           'symlinks' : ['sockets.target.wants/'],
+        },
+        {
+          'file' : 'systemd-networkd-wait-online.service.in',
+          'conditions' : ['ENABLE_NETWORKD'],
+          'symlinks' : ['network-online.target.wants/'],
         },
         {
           'file' : 'systemd-storage-fs.socket',
