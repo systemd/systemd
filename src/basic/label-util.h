@@ -9,7 +9,7 @@ typedef struct LabelOps {
 } LabelOps;
 
 int label_ops_set(const LabelOps *label_ops);
-void label_ops_reset(void);
+void label_ops_reset(const LabelOps *ops);
 
 int label_ops_pre(int dir_fd, const char *path, mode_t mode, LabelContext *label_context);
 int label_ops_post(int dir_fd, const char *path, bool created, LabelContext *label_context);

@@ -98,12 +98,24 @@ TEST(label_ops_set) {
         static const LabelOps test_label_ops = {
                 .pre = NULL,
                 .post = NULL,
+        }, other_label_ops = {
+                .pre = pre_labelling_func,
+                .post = NULL,
         };
 
-        label_ops_reset();
+        label_ops_reset(/* ops= */ NULL);
         ASSERT_OK_ZERO(label_ops_set(&test_label_ops));
-        /* attempt to reset label_ops when already set */
-        ASSERT_ERROR(label_ops_set(&test_label_ops), EBUSY);
+        /* Installing the same ops again is a NOP, but installing different ones is refused */
+        ASSERT_OK_ZERO(label_ops_set(&test_label_ops));
+        ASSERT_ERROR(label_ops_set(&other_label_ops), EBUSY);
+
+        /* Resetting ops that aren't installed has no effect */
+        label_ops_reset(&other_label_ops);
+        ASSERT_ERROR(label_ops_set(&other_label_ops), EBUSY);
+
+        label_ops_reset(&test_label_ops);
+        ASSERT_OK_ZERO(label_ops_set(&other_label_ops));
+        label_ops_reset(/* ops= */ NULL);
 }
 
 TEST(label_ops_pre) {
@@ -113,7 +125,7 @@ TEST(label_ops_pre) {
                 .post = NULL,
         };
 
-        label_ops_reset();
+        label_ops_reset(/* ops= */ NULL);
         label_ops_set(&test_label_ops);
         fd = get_dir_fd("file1.txt", 0755);
         ASSERT_OK_ZERO(label_ops_pre(fd, "file1.txt", 0644, /* label_context= */ NULL));
@@ -135,7 +147,7 @@ TEST(label_ops_post) {
                 .post = post_labelling_func,
         };
 
-        label_ops_reset();
+        label_ops_reset(/* ops= */ NULL);
         label_ops_set(&test_label_ops);
 
         /* Open directory */
