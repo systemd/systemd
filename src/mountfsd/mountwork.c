@@ -1262,13 +1262,23 @@ static int vl_method_mount_directory(
                             uid_range_outside->n_entries != uid_range_inside->n_entries)
                                 return sd_varlink_error_invalid_parameter_name(link, "userNamespaceFileDescriptor");
 
-                        /* The first range must be a root UID in the transient range (i.e. aligned
-                         * to a 64K boundary) and mapped to 0 inside the user namespace (size 65536) */
+                        /* If only the peer's UID is mapped then a user namespace with a single transient UID
+                         * is sufficient. Otherwise, the first range must be a root UID in the transient range
+                         * (i.e. aligned to a 64K boundary) and mapped to 0 inside the user namespace (size
+                         * 65536) */
+                        bool single_uid =
+                                p.mode == MOUNT_MAP_ROOT &&
+                                uid_range_outside->n_entries == 1 &&
+                                uid_range_outside->entries[0].nr == NSRESOURCE_UIDS_1;
+
                         if (!uid_is_transient(uid_range_outside->entries[0].start) ||
-                            (uid_range_outside->entries[0].start & 0xFFFFU) != 0 ||
-                            uid_range_outside->entries[0].nr != NSRESOURCE_UIDS_64K ||
                             uid_range_inside->entries[0].start != 0 ||
-                            uid_range_inside->entries[0].nr != NSRESOURCE_UIDS_64K)
+                            uid_range_inside->entries[0].nr != uid_range_outside->entries[0].nr)
+                                return sd_varlink_error_invalid_parameter_name(link, "userNamespaceFileDescriptor");
+
+                        if (!single_uid &&
+                            ((uid_range_outside->entries[0].start & 0xFFFFU) != 0 ||
+                             uid_range_outside->entries[0].nr != NSRESOURCE_UIDS_64K))
                                 return sd_varlink_error_invalid_parameter_name(link, "userNamespaceFileDescriptor");
 
                         /* All remaining entries must also be root UIDs in the transient range and
