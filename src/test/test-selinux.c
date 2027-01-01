@@ -54,6 +54,23 @@ static void test_cleanup(void) {
         log_info("mac_selinux_finish → %.2fs", (n2 - n1)/1e6);
 }
 
+static void test_reinit(void) {
+        int r, q;
+
+        log_info("============ %s ==========", __func__);
+
+        /* mac_selinux_finish() must return everything to the initial state, hence initializing again must
+         * have the same result as the first time. */
+        r = mac_selinux_init();
+        mac_selinux_finish();
+        q = mac_selinux_init();
+        ASSERT_EQ(r, q);
+        mac_selinux_finish();
+
+        /* Invoking it again without prior initialization must be safe too */
+        mac_selinux_finish();
+}
+
 static void test_misc(const char* fname) {
         _cleanup_freecon_ char *label = NULL, *label2 = NULL, *label3 = NULL, *label4 = NULL;
         int r;
@@ -128,6 +145,7 @@ int main(int argc, char **argv) {
         test_pidref_getcon_raw();
         test_create_file_prepare(path);
         test_cleanup();
+        test_reinit();
 
         return 0;
 }

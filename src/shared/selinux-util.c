@@ -49,6 +49,9 @@ static Initialized initialized = UNINITIALIZED;
 static int last_policyload = 0;
 static struct selabel_handle *label_hnd = NULL;
 static bool have_status_page = false;
+static const LabelOps *installed_label_ops = NULL;
+static union selinux_callback saved_log_callback = {};
+static bool log_callback_saved = false;
 
 struct LabelContext {
         struct selabel_handle *label_hnd;
@@ -102,6 +105,7 @@ DLSYM_PROTOTYPE(selabel_close) = NULL;
 DLSYM_PROTOTYPE(selabel_lookup_raw) = NULL;
 DLSYM_PROTOTYPE(selabel_open) = NULL;
 DLSYM_PROTOTYPE(selinux_check_access) = NULL;
+static DLSYM_PROTOTYPE(selinux_get_callback) = NULL;
 DLSYM_PROTOTYPE(selinux_getenforcemode) = NULL;
 DLSYM_PROTOTYPE(selinux_init_load_policy) = NULL;
 DLSYM_PROTOTYPE(selinux_path) = NULL;
@@ -150,6 +154,7 @@ int dlopen_libselinux(int log_level) {
                         DLSYM_ARG(selabel_lookup_raw),
                         DLSYM_ARG(selabel_open),
                         DLSYM_ARG(selinux_check_access),
+                        DLSYM_ARG(selinux_get_callback),
                         DLSYM_ARG(selinux_getenforcemode),
                         DLSYM_ARG(selinux_init_load_policy),
                         DLSYM_ARG(selinux_path),
@@ -250,6 +255,50 @@ static int open_label_db(void) {
 
         return 0;
 }
+
+static int selinux_install_label_ops(void) {
+        int r;
+
+        r = label_ops_set(&selinux_label_ops);
+        if (r < 0)
+                return r;
+
+        /* mac_selinux_finish() is called by every program, hence it must not reference selinux_label_ops
+         * directly, as that would pull all of our labelling code, and hence the libselinux dlopen() logic,
+         * into statically linked binaries that never initialize SELinux. */
+        installed_label_ops = &selinux_label_ops;
+        return 0;
+}
+
+_printf_(2,3)
+static int selinux_log_glue(int type, const char *fmt, ...) {
+        return 0;
+}
+
+static void selinux_release(void) {
+        /* Releases everything selinux_init() acquires, except for the label operations. Does not touch
+         * 'initialized', so that lazy initialization may be attempted again after a failure. */
+
+        if (label_hnd) {
+                sym_selabel_close(label_hnd);
+                label_hnd = NULL;
+        }
+
+        if (sym_selinux_status_close)
+                sym_selinux_status_close();
+
+        have_status_page = false;
+        last_policyload = 0;
+
+        if (log_callback_saved) {
+                /* Only restore the old callback if nobody else installed a different one in the meantime */
+                if (sym_selinux_get_callback(SELINUX_CB_LOG).func_log == selinux_log_glue)
+                        sym_selinux_set_callback(SELINUX_CB_LOG, saved_log_callback);
+
+                saved_log_callback = (union selinux_callback) {};
+                log_callback_saved = false;
+        }
+}
 #endif
 
 static int selinux_init(bool force) {
@@ -268,12 +317,19 @@ static int selinux_init(bool force) {
         if (!force && initialized != LAZY_INITIALIZED)
                 return 1;
 
+        /* Remember the original log callback, so that mac_selinux_finish() can restore it */
+        saved_log_callback = sym_selinux_get_callback(SELINUX_CB_LOG);
+        log_callback_saved = true;
+
         mac_selinux_disable_logging();
 
         r = sym_selinux_status_open(/* netlink fallback= */ 1);
         if (r < 0) {
-                if (!ERRNO_IS_PRIVILEGE(errno))
-                        return log_selinux_enforcing_errno(errno, "Failed to open SELinux status page: %m");
+                if (!ERRNO_IS_PRIVILEGE(errno)) {
+                        r = log_selinux_enforcing_errno(errno, "Failed to open SELinux status page: %m");
+                        selinux_release();
+                        return r;
+                }
                 log_warning_errno(errno, "selinux_status_open() with netlink fallback failed, not checking for policy reloads: %m");
         } else if (r == 1)
                 log_warning("selinux_status_open() failed to open the status page, using the netlink fallback.");
@@ -282,13 +338,15 @@ static int selinux_init(bool force) {
 
         r = open_label_db();
         if (r < 0) {
-                sym_selinux_status_close();
+                selinux_release();
                 return r;
         }
 
-        r = label_ops_set(&selinux_label_ops);
-        if (r < 0)
+        r = selinux_install_label_ops();
+        if (r < 0) {
+                selinux_release();
                 return r;
+        }
 
         /* Save the current policyload sequence number, so mac_selinux_maybe_reload() does not trigger on
          * first call without any actual change. */
@@ -353,28 +411,22 @@ void mac_selinux_maybe_reload(void) {
 }
 
 void mac_selinux_finish(void) {
+        /* Undoes the effect of mac_selinux_init() and mac_selinux_init_lazy(), so that they may be called
+         * again afterwards. */
 
 #if HAVE_SELINUX
-        if (label_hnd) {
-                sym_selabel_close(label_hnd);
-                label_hnd = NULL;
+        /* This is also called if SMACK is used, hence only uninstall our own operations. */
+        if (installed_label_ops) {
+                label_ops_reset(installed_label_ops);
+                installed_label_ops = NULL;
         }
 
-        if (sym_selinux_status_close)
-                sym_selinux_status_close();
-
-        have_status_page = false;
+        selinux_release();
 
         initialized = UNINITIALIZED;
+        mac_selinux_retest();
 #endif
 }
-
-#if HAVE_SELINUX
-_printf_(2,3)
-static int selinux_log_glue(int type, const char *fmt, ...) {
-        return 0;
-}
-#endif
 
 void mac_selinux_disable_logging(void) {
 #if HAVE_SELINUX
