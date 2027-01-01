@@ -1828,8 +1828,9 @@ evdev:atkbd:dmi:bvn*:bvr*:bd*:svnMicro-Star*:pn*Stealth*14*:*
  KEYBOARD_KEY_97=unknown                                # Lid close
  KEYBOARD_KEY_98=unknown                                # Lid open
 
-# Keymaps for MSI Modern 15 H AI C1MG
+# Keymaps for MSI Modern 15 H AI C1MG and Katana 15 HX B14WFK
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnMicro-Star*:pnModern15HAIC1MG:*
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnMicro-Star*:pnKatana15HXB14WFK:*
  KEYBOARD_KEY_d7=bluetooth                              # Fn+F6 Bluetooth key
 
 # Keymaps for MSI Modern 15 B13M
