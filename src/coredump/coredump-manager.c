@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include "acl-util.h"
 #include "alloc-util.h"
 #include "compress.h"
+#include "coredump-bpf.h"
 #include "coredump-config.h"
 #include "coredump-manager.h"
 #include "coredump-worker.h"
@@ -58,6 +60,7 @@ typedef struct Worker {
 
 struct Manager {
         CoredumpConfig config;
+        CoredumpBPF *bpf;
         sd_event *event;
         sd_event_source *coredump_socket_event_source;
         int coredump_socket;
@@ -114,6 +117,7 @@ static Manager* manager_free(Manager *manager) {
         sd_event_source_unref(manager->coredump_socket_event_source);
         safe_close(manager->coredump_socket);
         hashmap_free(manager->workers_by_pidref);
+        coredump_bpf_free(manager->bpf);
         sd_event_unref(manager->event);
 
         return mfree(manager);
@@ -189,10 +193,11 @@ static int manager_spawn_worker(Manager *manager, int coredump_fd) {
         if (r < 0)
                 return r;
 
+        int bpf_map_fd = coredump_bpf_map_fd(manager->bpf);
         r = pidref_safe_fork_full(
                         "(coredump-worker)",
                         /* stdio_fds= */ NULL,
-                        (int[]) { coredump_fd }, 1,
+                        (int[]) { coredump_fd, bpf_map_fd }, bpf_map_fd >= 0 ? 2 : 1,
                         FORK_DEATHSIG_SIGTERM |
                         FORK_RESET_SIGNALS |
                         FORK_CLOSE_ALL_FDS |
@@ -203,7 +208,7 @@ static int manager_spawn_worker(Manager *manager, int coredump_fd) {
                 return r;
         if (r == 0) {
                 /* Worker process */
-                r = coredump_worker(&manager->config, TAKE_FD(coredump_fd), timestamp);
+                r = coredump_worker(&manager->config, TAKE_FD(coredump_fd), bpf_map_fd, timestamp);
                 _exit(r < 0 ? EXIT_FAILURE : EXIT_SUCCESS);
         }
 
@@ -313,6 +318,25 @@ static int on_sigterm(sd_event_source *s, const struct signalfd_siginfo *si, voi
         return manager_exit(ASSERT_PTR(userdata), /* exit_code= */ 0);
 }
 
+static void manager_load_config(Manager *manager) {
+        int r;
+
+        assert(manager);
+
+        manager->config = COREDUMP_CONFIG_NULL;
+        (void) coredump_parse_config(&manager->config);
+
+        /* Keep the attachment across reloads while either BPF mode is selected. Workers already
+         * processing a crash have their own copy of the configuration and map fd. */
+        if (manager->config.backtrace_mode == COREDUMP_BACKTRACE_CORE)
+                manager->bpf = coredump_bpf_free(manager->bpf);
+        else if (!manager->bpf) {
+                r = coredump_bpf_load(&manager->bpf);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to attach BPF coredump capture, continuing without snapshots: %m");
+        }
+}
+
 static int on_sighup(sd_event_source *s, const struct signalfd_siginfo *si, void *userdata) {
         Manager *manager = ASSERT_PTR(userdata);
         int r;
@@ -322,8 +346,7 @@ static int on_sighup(sd_event_source *s, const struct signalfd_siginfo *si, void
 
         (void) notify_reloading();
 
-        manager->config = COREDUMP_CONFIG_NULL;
-        (void) coredump_parse_config(&manager->config);
+        manager_load_config(manager);
 
         r = sd_notify(/* unset_environment= */ false, NOTIFY_READY_MESSAGE);
         if (r < 0)
@@ -570,8 +593,7 @@ int coredump_manager(void) {
         if (!manager)
                 return log_oom();
 
-        /* Ignore all parse errors. */
-        (void) coredump_parse_config(&manager->config);
+        manager_load_config(manager);
 
         r = manager_listen_fds(manager);
         if (r < 0)

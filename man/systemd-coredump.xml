@@ -357,10 +357,34 @@
     to delete core dumps after a few days; see the above file for details.</para>
 
     <refsect2>
+      <title>BPF backtraces</title>
+
+      <para>With <varname>BacktraceMode=bpf-first</varname> or <varname>BacktraceMode=bpf-only</varname> in
+      <citerefentry><refentrytitle>coredump.conf</refentrytitle><manvolnum>5</manvolnum></citerefentry>,
+      <filename>systemd-coredumpd.service</filename> loads an embedded BPF program when it starts or reloads.
+      The program attaches to the kernel's <literal>coredump</literal> tracepoint or, if unavailable, tries a
+      kprobe on <literal>do_coredump</literal>. Capture supports native x86-64 and AArch64 processes and
+      requires permission to load and attach the program.</para>
+
+      <para>The program saves the crashing thread's registers, up to 7 KiB of its stack and up to 64
+      addresses obtained by following frame pointers in a per-task map. Before the worker replies to the
+      kernel, a helper unwinds the stack using the snapshot and the executable and shared libraries.
+      If the unwind stops early, the helper can use a longer frame pointer trace that agrees with all
+      recovered addresses. Such traces are marked incomplete because missing frame pointers can cause
+      callers to be skipped. Only the resulting backtrace is included in the crash report.</para>
+
+      <para>When the worker accepts a snapshot in place of a core, the parent process sees the core dump
+      flag in the wait status even though no core file was generated. In <literal>bpf-only</literal> mode
+      with no snapshot the worker rejects the core and the flag is clear. For services this normally
+      results in <literal>Result=core-dump</literal> and <literal>Result=signal</literal>, respectively.</para>
+    </refsect2>
+
+    <refsect2>
       <title>Disabling coredump processing</title>
 
       <para>To disable potentially resource-intensive processing by <command>systemd-coredump</command>, set
-      <programlisting>Storage=none
+      <programlisting>BacktraceMode=core
+Storage=none
 ProcessSizeMax=0</programlisting> in
       <citerefentry><refentrytitle>coredump.conf</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
       </para>
@@ -667,6 +691,15 @@ flags:   ...
 
         <xi:include href="version-info.xml" xpointer="v248"/>
         </listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><varname>COREDUMP_BPF_FRAMES=</varname></term>
+
+        <listitem><para>The number of frames from a BPF snapshot included in <varname>MESSAGE=</varname>.
+        A value of 1 indicates that only the crashing frame was recovered.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
       </varlistentry>
 
       <varlistentry>

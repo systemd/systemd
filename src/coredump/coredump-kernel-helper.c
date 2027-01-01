@@ -42,8 +42,8 @@ int coredump_kernel_helper(char **metadata) {
         if (r < 0)
                 return r;
 
-        if (!coredump_context_is_journald(&context))
-                /* OK, now we know it's not the journal, hence we can make use of it now. */
+        /* In bpf-only mode keep diagnostics on kmsg until we release the kernel pipe. */
+        if (config.backtrace_mode != COREDUMP_BACKTRACE_BPF_ONLY && !coredump_context_is_journald(&context))
                 log_set_target_and_open(LOG_TARGET_JOURNAL_OR_KMSG);
 
         /* Log minimal metadata now, so it is not lost if the system is about to shut down. */
@@ -51,7 +51,7 @@ int coredump_kernel_helper(char **metadata) {
                  context.pidref.pid, context.comm, context.uid, context.signo,
                  signal_to_string(context.signo));
 
-        if (coredump_send_to_container(&context) > 0)
+        if (config.backtrace_mode != COREDUMP_BACKTRACE_BPF_ONLY && coredump_send_to_container(&context) > 0)
                 return 0;
 
         /* If this is PID 1, disable coredump collection, we'll unlikely be able to process
@@ -64,6 +64,9 @@ int coredump_kernel_helper(char **metadata) {
                 log_notice("Due to PID 1 having crashed coredump collection will now be turned off.");
                 disable_coredumps();
         }
+
+        if (config.backtrace_mode == COREDUMP_BACKTRACE_BPF_ONLY)
+                return coredump_submit_bpf(&config, &context);
 
         if (coredump_context_is_journald(&context) || coredump_context_is_pid1(&context))
                 return coredump_submit(&config, &context);

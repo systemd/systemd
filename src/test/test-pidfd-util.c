@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "errno-util.h"
+#include "fd-util.h"
 #include "format-util.h"
 #include "pidfd-util.h"
 #include "process-util.h"
@@ -106,9 +107,15 @@ TEST(pidfd_info_mask_is_supported) {
         int r;
 
         r = pidfd_info_mask_is_supported(PIDFD_INFO_PID | PIDFD_INFO_CREDS | PIDFD_INFO_CGROUPID);
-        if (r > 0)
+        if (r > 0) {
                 log_info("PIDFD_INFO_PID, PIDFD_INFO_CREDS, and PIDFD_INFO_CGROUPID are supported.");
-        else {
+
+                _cleanup_close_ int pidfd = ASSERT_OK_ERRNO(pidfd_open(getpid_cached(), /* flags= */ 0));
+                struct pidfd_info info = { .mask = PIDFD_INFO_SUPPORTED_MASK };
+                ASSERT_OK(pidfd_get_info(pidfd, &info));
+                if (FLAGS_SET(info.mask, PIDFD_INFO_SUPPORTED_MASK))
+                        ASSERT_GT(pidfd_info_mask_is_supported(PIDFD_INFO_SUPPORTED_MASK), 0);
+        } else {
                 ASSERT_ERROR(r, EOPNOTSUPP);
                 log_info("ioctl(PIDFD_GET_INFO) is not supported. Maybe the kernel is older than v6.13.");
         }

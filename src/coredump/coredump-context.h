@@ -66,10 +66,11 @@ struct CoredumpContext {
         char *thread_name; /* META_THREAD_NAME */
         bool got_pidfd;    /* META_ARGV_PIDFD */
         int got_code;      /* META_CODE, tristate */
-        bool same_pidns;
+        int same_pidns;    /* tristate, negative on error */
         bool forwarded;
         int input_fd;
         int mount_tree_fd;
+        CoredumpBPFSample *bpf_sample;
         struct iovec_wrapper iovw;
         int credentials_safe; /* tristate, determined locally by coredump_context_check_credentials() */
 };

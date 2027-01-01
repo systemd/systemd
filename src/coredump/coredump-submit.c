@@ -3,6 +3,7 @@
 #include <elf.h>
 #include <stdio.h>
 #include <sys/mount.h>
+#include <sys/prctl.h> /* IWYU pragma: keep */
 #include <sys/statvfs.h>
 #include <sys/xattr.h>
 #include <unistd.h>
@@ -17,6 +18,7 @@
 #include "capability-util.h"
 #include "compress.h"
 #include "copy.h"
+#include "coredump-bpf.h"
 #include "coredump-config.h"
 #include "coredump-context.h"
 #include "coredump-submit.h"
@@ -29,10 +31,13 @@
 #include "format-util.h"
 #include "fs-util.h"
 #include "io-util.h"
+#include "iovec-util.h"
 #include "iovec-wrapper.h"
 #include "journal-send.h"
 #include "json-util.h"
 #include "log.h"
+#include "macro.h"
+#include "memory-util.h"
 #include "mkdir.h"
 #include "namespace-util.h"
 #include "path-util.h"
@@ -40,6 +45,7 @@
 #include "socket-util.h"
 #include "stat-util.h"
 #include "string-util.h"
+#include "strv.h"
 #include "time-util.h"
 #include "tmpfile-util.h"
 #include "uid-classification.h"
@@ -636,7 +642,7 @@ static int attach_mount_tree(const CoredumpConfig *config, CoredumpContext *cont
         return 0;
 }
 
-static int change_uid_gid(const CoredumpContext *context, bool allow_user) {
+static int change_uid_gid(const CoredumpContext *context, bool allow_user, bool require_system_user) {
         int r;
 
         assert(context);
@@ -650,9 +656,13 @@ static int change_uid_gid(const CoredumpContext *context, bool allow_user) {
         if (!allow_user) {
                 r = get_user_creds("systemd-coredump", /* flags= */ 0, /* ret_username= */ NULL, &uid, &gid, /* ret_home= */ NULL, /* ret_shell= */ NULL);
                 if (r < 0) {
+                        if (require_system_user)
+                                return r;
+
                         log_warning_errno(r, "Cannot resolve systemd-coredump user. Proceeding to dump core as root: %m");
                         uid = gid = 0;
-                }
+                } else if (require_system_user && (uid == 0 || !uid_is_system(uid)))
+                        return -EPERM;
         }
 
         return drop_privileges(uid, gid, /* keep_capabilities= */ 0);
@@ -690,6 +700,212 @@ static int allocate_journal_field(int fd, size_t size, char **ret, size_t *ret_s
         return 0;
 }
 
+static int add_message(
+                CoredumpContext *context,
+                bool written,
+                const char *filename,
+                const char *stacktrace,
+                int n_bpf_frames,
+                bool incomplete) {
+
+        _cleanup_free_ char *core_message = NULL;
+        int r;
+
+        assert(context);
+
+        if (asprintf(&core_message, "Process "PID_FMT" (%s) of user "UID_FMT" %s",
+                     context->pidref.pid, context->comm, context->uid,
+                     written ? "dumped core." : "terminated abnormally without generating a coredump.") < 0)
+                return log_oom();
+
+        if (coredump_context_is_journald(context) && filename)
+                if (!strextend(&core_message, "\nCoredump diverted to ", filename))
+                        return log_oom();
+
+        if (stacktrace && n_bpf_frames == 0)
+                if (!strextend(&core_message, "\n\n", stacktrace))
+                        return log_oom();
+
+        if (coredump_context_is_journald(context))
+                /* We might not be able to log to the journal, so let's always print the message to another
+                 * log target. The target was set previously to something safe. */
+                log_dispatch(LOG_ERR, 0, core_message);
+
+        /* Keep BPF traces in MESSAGE for coredumpctl info, but out of the alternative log target above. */
+        if (n_bpf_frames > 0) {
+                if (!strextend(&core_message, "\n\n", stacktrace, incomplete ? "[BPF stack trace incomplete]\n" : ""))
+                        return log_oom();
+
+                r = iovw_put_string_fieldf(&context->iovw, "COREDUMP_BPF_FRAMES=", "%i", n_bpf_frames);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to add BPF stack frame count: %m");
+        }
+
+        r = iovw_put_string_field(&context->iovw, "MESSAGE=", core_message);
+        if (r < 0 && n_bpf_frames > 0)
+                return log_error_errno(r, "Failed to add coredump message: %m");
+
+        sd_id128_t id;
+        if (sd_id128_randomize(&id) >= 0)
+                (void) iovw_put_string_field(&context->iovw, "COREDUMP_ID=", SD_ID128_TO_STRING(id));
+
+        return 0;
+}
+
+static int send_bpf_only_report(struct iovec_wrapper *iovw) {
+        assert(iovw);
+
+        /* The kernel helper runs outside the coredump units, and the socket helper may have exited
+         * before journald can identify its unit. In both cases an oversized memfd can be discarded
+         * after a successful send. Drop the largest optional /proc field and retry. */
+        for (size_t n = iovw->count;; n--) {
+                int r = journal_sendv_full(iovw->iovec, n, /* strict= */ true);
+                if (r != -E2BIG || n <= 1)
+                        return r;
+
+                struct iovec *largest = NULL;
+                FOREACH_ARRAY(field, iovw->iovec, n)
+                        if ((!largest || field->iov_len > largest->iov_len) &&
+                            STARTSWITH_SET(field->iov_base, "COREDUMP_OPEN_FDS=", "COREDUMP_PROC_",
+                                           "COREDUMP_CMDLINE=", "COREDUMP_CONTAINER_CMDLINE=", "COREDUMP_ENVIRON="))
+                                largest = field;
+                if (!largest)
+                        return r;
+
+                /* Keep ownership of the omitted field in iovw. */
+                SWAP_TWO(*largest, iovw->iovec[n - 1]);
+        }
+}
+
+static int send_report(CoredumpContext *context, bool bpf_only, bool nonblock) {
+        int r;
+
+        assert(context);
+
+        /* The legacy pipe helper has no worker timeout. Avoid blocking on a full journal socket
+         * there as well as when journald itself crashed. */
+        nonblock = nonblock || coredump_context_is_journald(context);
+        if (nonblock) {
+                r = journal_fd_nonblock(/* nonblock= */ true);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to make journal socket non-blocking: %m");
+        }
+
+        if (bpf_only)
+                r = send_bpf_only_report(&context->iovw);
+        else
+                r = sd_journal_sendv(context->iovw.iovec, context->iovw.count);
+
+        if (nonblock) {
+                int k;
+
+                k = journal_fd_nonblock(/* nonblock= */ false);
+                if (k < 0)
+                        return log_error_errno(k, "Failed to make journal socket blocking: %m");
+        }
+
+        if (r == -EAGAIN && coredump_context_is_journald(context))
+                log_warning_errno(r, "Failed to log journal coredump, ignoring: %m");
+        else if (r < 0)
+                return log_error_errno(r, "Failed to log coredump: %m");
+
+        return 0;
+}
+
+int coredump_submit_bpf(const CoredumpConfig *config, CoredumpContext *context) {
+        _cleanup_free_ char *stacktrace = NULL;
+        bool incomplete = false;
+        int n_frames = 0, r;
+
+        assert(config);
+        assert(config->backtrace_mode != COREDUMP_BACKTRACE_CORE);
+        assert(context);
+        assert(context->input_fd < 0 ||
+               (config->backtrace_mode == COREDUMP_BACKTRACE_BPF_ONLY && !context->bpf_sample));
+
+        bool require_trace = config->backtrace_mode == COREDUMP_BACKTRACE_BPF_FIRST;
+        if (require_trace && (!context->bpf_sample || coredump_context_is_journald(context)))
+                return -ENODATA;
+
+        coredump_context_check_credentials(context);
+
+        /* Collect metadata before dropping privileges, as we might end up running as a different
+         * user than the owner of the crashed process. */
+        r = coredump_context_build_iovw(context);
+        if (r < 0)
+                return r;
+
+#if ENABLE_COREDUMP_BPF
+        _cleanup_fclose_ FILE *maps = NULL;
+        _cleanup_free_ ElfStackMapping *mappings = NULL;
+        size_t n_mappings = 0;
+        const char *root = NULL;
+
+        if (context->bpf_sample && context->same_pidns == 0 && attach_mount_tree(config, context) >= 0)
+                root = MOUNT_TREE_ROOT;
+
+        if (context->bpf_sample && (context->same_pidns > 0 || root)) {
+                /* The kernel is waiting for our reply. Following map_files links needs capabilities. */
+                r = coredump_bpf_collect_mappings(context->tidref.pid, &maps, &mappings, &n_mappings);
+                if (r < 0)
+                        log_debug_errno(r, "Failed to collect mapped files for BPF stack unwinding, ignoring: %m");
+        }
+#endif
+
+        /* Keep the legacy core pipe open only while we need /proc, including the access checks.
+         * The socket worker retains its own connection to the kernel for the ACK. */
+        bool allow_user = grant_user_access_without_core(context) > 0;
+        bool legacy = context->input_fd >= 0;
+        context->input_fd = safe_close(context->input_fd);
+
+        /* Changing credentials clears the helper's parent-death signal and can reset the dumpable flag. */
+        pid_t parent = getppid();
+        int deathsig;
+        r = prctl_safe(PR_GET_PDEATHSIG, (unsigned long) &deathsig, 0, 0, 0);
+        if (r < 0)
+                return log_error_errno(r, "Failed to get parent death signal: %m");
+
+        /* The sender's credentials decide which journal stores the report. Restricted reports must
+         * go to the system journal, even when the crashing process has an ordinary UID. */
+        r = change_uid_gid(context, allow_user, /* require_system_user= */ true);
+        if (r < 0)
+                return log_error_errno(r, "Failed to drop privileges: %m");
+
+        r = set_dumpable(SUID_DUMP_DISABLE);
+        if (r < 0)
+                return log_error_errno(r, "Failed to disable core dumps: %m");
+
+        if (deathsig != 0) {
+                r = prctl_safe(PR_SET_PDEATHSIG, deathsig, 0, 0, 0);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to restore parent death signal: %m");
+                if (getppid() != parent)
+                        return -ECHILD;
+        }
+
+#if ENABLE_COREDUMP_BPF
+        if (context->bpf_sample) {
+                r = coredump_bpf_stacktrace(context, maps, mappings, n_mappings, root, &stacktrace, &incomplete);
+                if (r < 0)
+                        log_debug_errno(r, "Failed to format BPF stack trace, ignoring: %m");
+                else
+                        n_frames = r;
+        }
+#endif
+
+        if (require_trace && (n_frames < 2 || isempty(stacktrace)))
+                return -ENODATA;
+
+        r = add_message(context, /* written= */ false, /* filename= */ NULL, stacktrace, n_frames, incomplete);
+        if (r < 0)
+                return r;
+
+        if (require_trace)
+                return journal_sendv_full(context->iovw.iovec, context->iovw.count, /* strict= */ true);
+
+        return send_report(context, /* bpf_only= */ true, /* nonblock= */ legacy);
+}
+
 int coredump_submit(const CoredumpConfig *config, CoredumpContext *context) {
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *json_metadata = NULL;
         _cleanup_close_ int coredump_fd = -EBADF, coredump_node_fd = -EBADF;
@@ -702,6 +918,7 @@ int coredump_submit(const CoredumpConfig *config, CoredumpContext *context) {
         int r;
 
         assert(config);
+        assert(config->backtrace_mode != COREDUMP_BACKTRACE_BPF_ONLY);
         assert(context);
 
         /* Check the credentials of the crashed process now, while it is still around */
@@ -753,13 +970,29 @@ int coredump_submit(const CoredumpConfig *config, CoredumpContext *context) {
         if (allow_user < 0)
                 allow_user = grant_user_access_without_core(context) > 0;
 
+        _cleanup_free_ char *saved_pc = NULL;
+#if ENABLE_COREDUMP_BPF
+        if (context->bpf_sample) {
+                /* Keep just the PC for local fallback, and only if the ordinary journal destination
+                 * may see it. Do not retry an unwind that already failed or exceeded its deadline. */
+                if (uid_is_system(context->uid) || allow_user) {
+                        bool incomplete;
+                        r = coredump_bpf_stacktrace(context, /* maps= */ NULL, /* mappings= */ NULL,
+                                                    /* n_mappings= */ 0, /* root= */ NULL, &saved_pc, &incomplete);
+                        if (r < 0)
+                                log_debug_errno(r, "Failed to format saved program counter, ignoring: %m");
+                }
+                context->bpf_sample = erase_and_free(context->bpf_sample);
+        }
+#endif
+
         /* Now, let's drop privileges and get rid of all capabilities, if we run as root, we won't need them
          * anymore. If the user owning the crashed process may access the core dump, become that user, and
          * allocate the coredump memory under the user's uid. This also ensures that the credentials journald
          * will see are the ones of the coredumping user, thus making sure the user gets access to the
          * metadata. Otherwise, become the systemd-coredump user, so that the metadata ends up in the system
          * journal. */
-        r = change_uid_gid(context, allow_user);
+        r = change_uid_gid(context, allow_user, /* require_system_user= */ false);
         if (r < 0)
                 return log_error_errno(r, "Failed to drop privileges: %m");
 
@@ -782,30 +1015,11 @@ int coredump_submit(const CoredumpConfig *config, CoredumpContext *context) {
                 }
         }
 
-        _cleanup_free_ char *core_message = NULL;
-        if (asprintf(&core_message, "Process "PID_FMT" (%s) of user "UID_FMT" %s",
-                     context->pidref.pid, context->comm, context->uid,
-                     written ? "dumped core." : "terminated abnormally without generating a coredump.") < 0)
-                return log_oom();
-
-        if (coredump_context_is_journald(context) && filename)
-                if (!strextend(&core_message, "\nCoredump diverted to ", filename))
-                        return log_oom();
-
-        if (stacktrace)
-                if (!strextend(&core_message, "\n\n", stacktrace))
-                        return log_oom();
-
-        if (coredump_context_is_journald(context))
-                /* We might not be able to log to the journal, so let's always print the message to another
-                 * log target. The target was set previously to something safe. */
-                log_dispatch(LOG_ERR, 0, core_message);
-
-        (void) iovw_put_string_field(&context->iovw, "MESSAGE=", core_message);
-
-        sd_id128_t id;
-        if (sd_id128_randomize(&id) >= 0)
-                (void) iovw_put_string_field(&context->iovw, "COREDUMP_ID=", SD_ID128_TO_STRING(id));
+        bool use_pc = saved_pc && isempty(stacktrace) && (allow_user || uid_is_system(getuid()));
+        r = add_message(context, written, filename, use_pc ? saved_pc : stacktrace,
+                        /* n_bpf_frames= */ use_pc ? 1 : 0, /* incomplete= */ use_pc);
+        if (r < 0)
+                return r;
 
         if (filename)
                 (void) iovw_put_string_field(&context->iovw, "COREDUMP_FILENAME=", filename);
@@ -861,30 +1075,5 @@ int coredump_submit(const CoredumpConfig *config, CoredumpContext *context) {
                                  coredump_size, config->journal_size_max);
         }
 
-        /* If journald is coredumping, we have to be careful that we don't deadlock when trying to write the
-         * coredump to the journal, so we put the journal socket in nonblocking mode before trying to write
-         * the coredump to the socket. */
-
-        if (coredump_context_is_journald(context)) {
-                r = journal_fd_nonblock(/* nonblock= */ true);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to make journal socket non-blocking: %m");
-        }
-
-        r = sd_journal_sendv(context->iovw.iovec, context->iovw.count);
-
-        if (coredump_context_is_journald(context)) {
-                int k;
-
-                k = journal_fd_nonblock(/* nonblock= */ false);
-                if (k < 0)
-                        return log_error_errno(k, "Failed to make journal socket blocking: %m");
-        }
-
-        if (r == -EAGAIN && coredump_context_is_journald(context))
-                log_warning_errno(r, "Failed to log journal coredump, ignoring: %m");
-        else if (r < 0)
-                return log_error_errno(r, "Failed to log coredump: %m");
-
-        return 0;
+        return send_report(context, /* bpf_only= */ false, /* nonblock= */ false);
 }
