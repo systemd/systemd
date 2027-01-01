@@ -11154,15 +11154,25 @@ class NetworkdDHCPPDTests(unittest.TestCase, Utilities):
 
         self.teardown_nftset('addr6', 'network6', 'ifindex')
 
+    def wait_tunnel_local(self, link, address_regex, timeout_sec=20):
+        for _ in range(timeout_sec * 2):
+            output = check_output(f'ip -d link show dev {link}')
+            if re.search(f' local {address_regex} ', output):
+                break
+            time.sleep(0.5)
+
+        self.assertRegex(output, f' local {address_regex} ')
+
     @unittest.skipUnless(shutil.which('kea-dhcp6'), reason='kea-dhcp6 is not available')
     def test_dhcp6pd_renumber(self):
         copy_network_unit(
             '25-veth.netdev',
             '25-dhcp6pd-server.network',
-            '25-dhcp6pd-upstream.network',
+            '25-dhcp6pd-upstream-tunnel.network',
             '25-veth-downstream-veth97.netdev',
             '25-dhcp-pd-downstream-veth97.network',
             '25-dhcp-pd-downstream-veth97-peer.network',
+            '25-ip6tnl-tunnel-local-dhcp-pd.netdev',
         )
 
         start_networkd()
@@ -11173,6 +11183,7 @@ class NetworkdDHCPPDTests(unittest.TestCase, Utilities):
         # NDisc address (Token=static)
         old_address = 'inet6 3ffe:501:ffff:[2-9a-f]08:1a:2b:3c:4e/64 (metric 256 |)scope global'
         self.wait_address('veth97-peer', f'{old_address} dynamic', ipv='-6')
+        self.wait_tunnel_local('ip6tnl-dhcp-pd', '3ffe:501:ffff:[2-9a-f]10:[0-9a-f:]*')
 
         # The new invocation solicits a new lease, and the server hands out a different prefix.
         stop_kea_dhcp6()
@@ -11187,6 +11198,8 @@ class NetworkdDHCPPDTests(unittest.TestCase, Utilities):
         )
         # The old prefix is still announced with zero lifetimes.
         self.wait_address('veth97-peer', f'{old_address} deprecated dynamic', ipv='-6')
+        # The tunnel uses an address from the new prefix.
+        self.wait_tunnel_local('ip6tnl-dhcp-pd', '3ffe:501:fffe:[2-9a-f]10:[0-9a-f:]*')
 
     def verify_dhcp4_6rd(self, tunnel_name, address_prefix, address_prefix_re, border_router):
         print('### ip -4 address show dev veth-peer scope global')
