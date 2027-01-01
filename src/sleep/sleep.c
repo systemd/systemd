@@ -257,6 +257,7 @@ static int execute(
         };
 
         _cleanup_close_ int state_fd = -EBADF;
+        bool clear_resume_config = false;
         int r;
 
         assert(sleep_config);
@@ -296,6 +297,7 @@ static int execute(
                         if (r < 0)
                                 return r;
 
+                        clear_resume_config = true;
                         r = write_resume_config(hibernation_device.devno, hibernation_device.offset, hibernation_device.path);
                         if (r < 0)
                                 goto fail;
@@ -344,6 +346,11 @@ static int execute(
                            LOG_MESSAGE("System returned from sleep operation '%s'.", sleep_operation_to_string(main_operation)),
                            LOG_ITEM("SLEEP=%s", sleep_operation_to_string(main_operation)));
 
+        if (clear_resume_config) {
+                (void) clear_resume_config_and_warn();
+                clear_resume_config = false;
+        }
+
         arguments[1] = "post";
         (void) execute_directories(
                         "system-sleep",
@@ -358,8 +365,11 @@ static int execute(
                 return 0;
 
 fail:
-        if (SLEEP_OPERATION_IS_HIBERNATION(operation))
+        if (SLEEP_OPERATION_IS_HIBERNATION(operation)) {
+                if (clear_resume_config)
+                        (void) clear_resume_config_and_warn();
                 (void) clear_efi_hibernate_location_and_warn();
+        }
 
         return r;
 }
