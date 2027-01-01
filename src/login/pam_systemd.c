@@ -1553,10 +1553,13 @@ static int export_legacy_dbus_address(pam_handle_t *pamh, const char *runtime) {
          * $DBUS_SESSION_BUS_ADDRESS should not be set. An alternative approach would to not do the access()
          * check here, and let applications try on their own, by using "unix:path=%s/bus;autolaunch:". But we
          * expect the socket to be present by the time we do this check, so we can just as well check once
-         * here. */
+         * here.
+         *
+         * Note that we check with the effective UID rather than the real one: when invoked via sudo the real
+         * UID is still that of the calling user, which has no access to the target user's runtime directory. */
 
         const char *s = strjoina(runtime, "/bus");
-        if (access(s, F_OK) < 0) {
+        if (faccessat(AT_FDCWD, s, F_OK, AT_EACCESS) < 0) {
                 if (errno != ENOENT)
                         pam_syslog_errno(pamh, LOG_WARNING, errno, "Failed to check if %s/bus exists, ignoring: %m", runtime);
 
