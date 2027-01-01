@@ -4,6 +4,7 @@
 #include <linux/nl80211.h>
 
 #include "ether-addr-util.h"
+#include "list.h"
 #include "network-util.h"
 #include "networkd-bridge-vlan.h"
 #include "networkd-forward.h"
@@ -59,6 +60,9 @@ typedef struct Link {
         Manager *manager;
 
         unsigned n_ref;
+
+        LIST_HEAD(Request, requests);
+        Request *requests_tail;
 
         int ifindex;
         int master_ifindex;

@@ -3,6 +3,7 @@
 #include "sd-netlink.h"
 
 #include "alloc-util.h"
+#include "list.h"
 #include "netdev.h"
 #include "netlink-util.h"
 #include "networkd-link.h"
@@ -12,16 +13,34 @@
 #include "siphash24.h"
 #include "string-table.h"
 
-#define REPLY_CALLBACK_COUNT_THRESHOLD 128
+static void request_unlink_pending(Request *req) {
+        Manager *m = ASSERT_PTR(req->manager);
+
+        if (m->request_cursor && *m->request_cursor == req)
+                *m->request_cursor = req->pending_requests_next;
+        if (m->pending_requests_tail == req)
+                m->pending_requests_tail = req->pending_requests_prev;
+        LIST_REMOVE(pending_requests, m->pending_requests, req);
+}
 
 static Request* request_detach_impl(Request *req) {
         assert(req);
 
-        if (!req->manager)
+        Manager *m = req->manager;
+        if (!m)
                 return NULL;
 
-        ordered_set_remove(req->manager->request_queue, req);
+        if (!req->waiting_reply)
+                request_unlink_pending(req);
+        if (req->link) {
+                if (req->link->requests_tail == req)
+                        req->link->requests_tail = req->requests_by_link_prev;
+                LIST_REMOVE(requests_by_link, req->link->requests, req);
+        }
+
         req->manager = NULL;
+        ordered_set_remove(m->request_queue, req);
+        m->request_queue_changed = true;
         req->netlink_slot = sd_netlink_slot_unref(req->netlink_slot);
         return req;
 }
@@ -189,9 +208,14 @@ static int request_new(
         if (req->counter)
                 (*req->counter)++;
 
-        /* If this is called in the ORDERED_SET_FOREACH() loop of manager_process_requests(), we need to
-         * exit from the loop, due to the limitation of the iteration on OrderedSet. */
-        manager->request_queued = true;
+        manager->pending_requests_tail = LIST_INSERT_AFTER(
+                        pending_requests, manager->pending_requests, manager->pending_requests_tail, req);
+        if (manager->request_cursor && !*manager->request_cursor)
+                *manager->request_cursor = req;
+        if (link)
+                link->requests_tail = LIST_INSERT_AFTER(requests_by_link, link->requests, link->requests_tail, req);
+
+        manager->request_queue_changed = true;
 
         if (ret)
                 *ret = req;
@@ -274,56 +298,70 @@ int link_requeue_request(Link *link, Request *req, void *userdata, Request **ret
                         ret);
 }
 
-int manager_process_requests(Manager *manager) {
-        Request *req;
+static int manager_dispatch_requests(Manager *manager) {
+        Request *next = manager->pending_requests;
+        bool parked = false, retry = false;
         int r;
 
-        assert(manager);
+        assert(!manager->request_cursor);
+        manager->request_cursor = &next;
 
-        /* Process only when no remove request is queued. */
-        if (!ordered_set_isempty(manager->remove_request_queue))
-                return 0;
+        for (;;) {
+                manager->request_queue_changed = false;
 
-        manager->request_queued = false;
+                r = manager_process_remove_requests(manager);
+                if (r < 0 || !ordered_set_isempty(manager->remove_request_queue))
+                        break;
+                retry |= parked && manager->request_queue_changed;
+                if (!next) {
+                        r = retry;
+                        break;
+                }
 
-        ORDERED_SET_FOREACH(req, manager->request_queue) {
-                if (req->waiting_reply)
-                        continue; /* Already processed, and waiting for netlink reply. */
-
-                /* Typically, requests send netlink message asynchronously. If there are many requests
-                 * queued, then this event may make reply callback queue in sd-netlink full. */
+                /* Reserve room for async netlink replies. They will drive the next dispatch pass. */
                 if (netlink_get_reply_callback_count(manager->rtnl) >= REPLY_CALLBACK_COUNT_THRESHOLD ||
                     netlink_get_reply_callback_count(manager->genl) >= REPLY_CALLBACK_COUNT_THRESHOLD ||
-                    netlink_get_reply_callback_count(manager->nfnl) >= REPLY_CALLBACK_COUNT_THRESHOLD)
+                    netlink_get_reply_callback_count(manager->nfnl) >= REPLY_CALLBACK_COUNT_THRESHOLD) {
+                        r = 0;
                         break;
+                }
 
-                /* Avoid the request and link freed by req->process() and request_detach(). */
-                _unused_ _cleanup_(request_unrefp) Request *req_unref = request_ref(req);
-                _cleanup_(link_unrefp) Link *link = link_ref(req->link);
+                _cleanup_(request_unrefp) Request *req = request_ref(next);
+                Link *link = req->link; /* Held by req even if the request is detached. */
+
+                next = req->pending_requests_next;
 
                 assert(req->process);
                 r = req->process(req, link, req->userdata);
                 if (r < 0) {
                         request_detach(req);
-
-                        if (link) {
+                        if (link)
                                 link_enter_failed(link);
-                                /* link_enter_failed() may detach multiple requests from the queue.
-                                 * Hence, we need to exit from the loop. */
-                                break;
-                        }
-                }
-                if (r > 0 && !req->waiting_reply)
-                        /* If the request sends netlink message, e.g. for Address or so, the Request object is
-                         * referenced by the netlink slot, and will be detached later by its destroy callback.
-                         * Otherwise, e.g. for DHCP client or so, detach the request from queue now. */
+                } else if (r > 0 && !req->waiting_reply)
+                        /* Requests sent to netlink remain in the lookup set until their reply arrives. */
                         request_detach(req);
 
-                if (manager->request_queued)
-                        break; /* New request is queued. Exit from the loop. */
+                /* Newly queued work and cancellations are reflected in the cursor. A synchronous
+                 * completion can also unblock earlier requests without a netlink reply. Revisit them
+                 * after the pass if the queue changed. */
+                retry |= parked && manager->request_queue_changed;
+                parked |= r == 0;
         }
 
-        return 0;
+        manager->request_cursor = NULL;
+        return r;
+}
+
+int manager_process_requests(Manager *manager) {
+        int r;
+
+        assert(manager);
+
+        do
+                r = manager_dispatch_requests(manager);
+        while (r > 0);
+
+        return r;
 }
 
 static int request_netlink_handler(sd_netlink *nl, sd_netlink_message *m, Request *req) {
@@ -354,12 +392,14 @@ int request_call_netlink_async(sd_netlink *nl, sd_netlink_message *m, Request *r
         assert(nl);
         assert(m);
         assert(req);
+        assert(!req->waiting_reply);
 
         r = netlink_call_async(nl, &req->netlink_slot, m, request_netlink_handler, request_destroy_callback, req);
         if (r < 0)
                 return r;
 
         request_ref(req);
+        request_unlink_pending(req);
         req->waiting_reply = true;
         return 0;
 }
