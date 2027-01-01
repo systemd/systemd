@@ -148,7 +148,7 @@ int device_get_devnode_uid(sd_device *device, uid_t *ret) {
         if (r < 0)
                 return r;
 
-        if (device->devuid == UID_INVALID)
+        if (!uid_is_valid(device->devuid))
                 return -ENOENT;
 
         if (ret)
@@ -190,7 +190,7 @@ int device_get_devnode_gid(sd_device *device, gid_t *ret) {
         if (r < 0)
                 return r;
 
-        if (device->devgid == GID_INVALID)
+        if (!gid_is_valid(device->devgid))
                 return -ENOENT;
 
         if (ret)

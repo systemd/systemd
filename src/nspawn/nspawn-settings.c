@@ -685,27 +685,27 @@ int config_parse_private_users(
                 /* no: User namespacing off */
                 settings->userns_mode = USER_NAMESPACE_NO;
                 settings->uid_shift = UID_INVALID;
-                settings->uid_range = UINT32_C(0x10000);
+                settings->uid_range = USERNS_RANGE_SIZE;
         } else if (r > 0) {
                 /* yes: User namespacing on, UID range is read from root dir */
                 settings->userns_mode = USER_NAMESPACE_FIXED;
                 settings->uid_shift = UID_INVALID;
-                settings->uid_range = UINT32_C(0x10000);
+                settings->uid_range = USERNS_RANGE_SIZE;
         } else if (streq(rvalue, "pick")) {
                 /* pick: User namespacing on, UID range is picked randomly */
                 settings->userns_mode = USER_NAMESPACE_PICK;
                 settings->uid_shift = UID_INVALID;
-                settings->uid_range = UINT32_C(0x10000);
+                settings->uid_range = USERNS_RANGE_SIZE;
         } else if (streq(rvalue, "identity")) {
                 /* identity: User namespacing on, UID range is 0:65536 */
                 settings->userns_mode = USER_NAMESPACE_FIXED;
                 settings->uid_shift = 0;
-                settings->uid_range = UINT32_C(0x10000);
+                settings->uid_range = USERNS_RANGE_SIZE;
         } else if (streq(rvalue, "managed")) {
                 /* managed: User namespace on, and acquire it from systemd-nsresourced */
                 settings->userns_mode = USER_NAMESPACE_MANAGED;
                 settings->uid_shift = UID_INVALID;
-                settings->uid_range = UINT32_C(0x10000);
+                settings->uid_range = USERNS_RANGE_SIZE;
         } else {
                 const char *range, *shift;
                 uid_t sh, rn;
@@ -724,7 +724,7 @@ int config_parse_private_users(
                         }
                 } else {
                         shift = rvalue;
-                        rn = UINT32_C(0x10000);
+                        rn = USERNS_RANGE_SIZE;
                 }
 
                 r = parse_uid(shift, &sh);

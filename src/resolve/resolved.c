@@ -64,7 +64,7 @@ static int run(int argc, char *argv[]) {
 
                 r = get_user_creds("systemd-resolve", /* flags= */ 0, /* ret_username= */ NULL, &uid, &gid, /* ret_home= */ NULL, /* ret_shell= */ NULL);
                 if (r < 0)
-                        return log_error_errno(r, "Cannot resolve user name %s: %m", "systemd-resolve");
+                        return log_error_errno(r, "Cannot resolve user name %s: %s", "systemd-resolve", STRERROR_USER(r));
 
                 /* As we're root, we can create the directory where resolv.conf will live */
                 r = mkdir_safe_label("/run/systemd/resolve", 0755, uid, gid, MKDIR_WARN_MODE);

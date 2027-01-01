@@ -415,7 +415,7 @@ int path_patch_uid(const char *path, uid_t shift, uid_t range) {
                                        (uint32_t) shift);
 
         /* We only support containers with 16-bit UID ranges for the patching logic */
-        if (range != 0x10000)
+        if (range != USERNS_RANGE_SIZE)
                 return log_debug_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
                                        "UID range 0x%"PRIx32" is not supported, must be 0x10000.",
                                        (uint32_t) range);

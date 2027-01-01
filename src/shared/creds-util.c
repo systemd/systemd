@@ -823,7 +823,7 @@ static int mangle_uid_into_key(
 
         r = getpwuid_malloc(uid, &pw);
         if (r < 0)
-                return log_error_errno(r, "Failed to resolve UID "UID_FMT": %m", uid);
+                return log_error_errno(r, "Failed to resolve UID "UID_FMT": %s", uid, STRERROR_USER(r));
 
         r = sd_id128_get_machine(&mid);
         if (r < 0)

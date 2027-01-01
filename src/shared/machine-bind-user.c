@@ -16,12 +16,11 @@
 #include "user-util.h"
 #include "userdb.h"
 
-static int check_etc_passwd_collisions(
+static int check_passwd_collisions(
                 const char *directory,
                 const char *name,
                 uid_t uid) {
 
-        _cleanup_fclose_ FILE *f = NULL;
         int r;
 
         assert(name || uid_is_valid(uid));
@@ -29,34 +28,34 @@ static int check_etc_passwd_collisions(
         if (!directory)
                 return 0;
 
-        r = chase_and_fopen_unlocked("/etc/passwd", directory, CHASE_PREFIX_ROOT, "re", /* ret_path= */ NULL, &f);
-        if (r == -ENOENT)
-                return 0; /* no user database? then no user, hence no collision */
-        if (r < 0)
-                return log_error_errno(r, "Failed to open /etc/passwd of machine: %m");
+        STRV_FOREACH(fname, PASSWD_FILES) {
+                _cleanup_fclose_ FILE *f = NULL;
 
-        for (;;) {
-                struct passwd *pw;
-
-                r = fgetpwent_sane(f, &pw);
+                r = chase_and_fopen_unlocked(*fname, directory, CHASE_PREFIX_ROOT, "re", /* ret_path= */ NULL, &f);
+                if (r == -ENOENT)
+                        continue; /* no user database? then no user, hence no collision */
                 if (r < 0)
-                        return log_error_errno(r, "Failed to iterate through /etc/passwd of machine: %m");
-                if (r == 0) /* EOF */
-                        return 0; /* no collision */
+                        return log_error_errno(r, "Failed to open %s of machine: %m", *fname);
 
-                if (name && streq_ptr(pw->pw_name, name))
-                        return 1; /* name collision */
-                if (uid_is_valid(uid) && pw->pw_uid == uid)
-                        return 1; /* UID collision */
+                struct passwd *pw;
+                while ((r = fgetpwent_sane(f, &pw)) > 0) {
+                        if (name && streq_ptr(pw->pw_name, name))
+                                return 1; /* name collision */
+                        if (uid_is_valid(uid) && pw->pw_uid == uid)
+                                return 1; /* UID collision */
+                }
+                if (r < 0)
+                        return log_error_errno(r, "Failed to iterate through %s of machine: %m", *fname);
         }
+
+        return 0; /* no collision */
 }
 
-static int check_etc_group_collisions(
+static int check_group_collisions(
                 const char *directory,
                 const char *name,
                 gid_t gid) {
 
-        _cleanup_fclose_ FILE *f = NULL;
         int r;
 
         assert(name || gid_is_valid(gid));
@@ -64,26 +63,27 @@ static int check_etc_group_collisions(
         if (!directory)
                 return 0;
 
-        r = chase_and_fopen_unlocked("/etc/group", directory, CHASE_PREFIX_ROOT, "re", /* ret_path= */ NULL, &f);
-        if (r == -ENOENT)
-                return 0; /* no group database? then no group, hence no collision */
-        if (r < 0)
-                return log_error_errno(r, "Failed to open /etc/group of machine: %m");
+        STRV_FOREACH(fname, GROUP_FILES) {
+                _cleanup_fclose_ FILE *f = NULL;
 
-        for (;;) {
-                struct group *gr;
-
-                r = fgetgrent_sane(f, &gr);
+                r = chase_and_fopen_unlocked(*fname, directory, CHASE_PREFIX_ROOT, "re", /* ret_path= */ NULL, &f);
+                if (r == -ENOENT)
+                        continue; /* no group database? then no group, hence no collision */
                 if (r < 0)
-                        return log_error_errno(r, "Failed to iterate through /etc/group of machine: %m");
-                if (r == 0)
-                        return 0; /* no collision */
+                        return log_error_errno(r, "Failed to open %s of machine: %m", *fname);
 
-                if (name && streq_ptr(gr->gr_name, name))
-                        return 1; /* name collision */
-                if (gid_is_valid(gid) && gr->gr_gid == gid)
-                        return 1; /* gid collision */
+                struct group *gr;
+                while ((r = fgetgrent_sane(f, &gr)) > 0) {
+                        if (name && streq_ptr(gr->gr_name, name))
+                                return 1; /* name collision */
+                        if (gid_is_valid(gid) && gr->gr_gid == gid)
+                                return 1; /* GID collision */
+                }
+                if (r < 0)
+                        return log_error_errno(r, "Failed to iterate through %s of machine: %m", *fname);
         }
+
+        return 0; /* no collision */
 }
 
 static int convert_user(
@@ -113,14 +113,14 @@ static int convert_user(
         if (shell_copy)
                 shell = u->shell;
 
-        r = check_etc_passwd_collisions(directory, u->user_name, UID_INVALID);
+        r = check_passwd_collisions(directory, u->user_name, UID_INVALID);
         if (r < 0)
                 return r;
         if (r > 0)
                 return log_error_errno(SYNTHETIC_ERRNO(EBUSY),
                                        "Sorry, the user '%s' already exists in the machine.", u->user_name);
 
-        r = check_etc_group_collisions(directory, g->group_name, GID_INVALID);
+        r = check_group_collisions(directory, g->group_name, GID_INVALID);
         if (r < 0)
                 return r;
         if (r > 0)
@@ -183,14 +183,14 @@ static int find_free_uid(const char *directory, uid_t *current_uid) {
                                         "No suitable available UID in range " UID_FMT "…" UID_FMT " in machine detected, can't map user.",
                                         MAP_UID_MIN, MAP_UID_MAX);
 
-                r = check_etc_passwd_collisions(directory, /* name= */ NULL, *current_uid);
+                r = check_passwd_collisions(directory, /* name= */ NULL, *current_uid);
                 if (r < 0)
                         return r;
                 if (r > 0) /* already used */
                         continue;
 
-                /* We want to use the UID also as GID, hence check for it in /etc/group too */
-                r = check_etc_group_collisions(directory, /* name= */ NULL, (gid_t) *current_uid);
+                /* We want to use the UID also as GID, hence check for it in the group database too */
+                r = check_group_collisions(directory, /* name= */ NULL, (gid_t) *current_uid);
                 if (r <= 0)
                         return r;
         }
@@ -254,7 +254,7 @@ int machine_bind_user_prepare(
                 /* For now, let's refuse mapping the root/nobody users explicitly. The records we generate
                  * are strictly additive, nss-systemd is typically placed last in /etc/nsswitch.conf. Thus
                  * even if we wanted, we couldn't override the root or nobody user records. Note we also
-                 * check for name conflicts in /etc/passwd + /etc/group later on, which would usually filter
+                 * check for name conflicts in the passwd/group files later on, which would usually filter
                  * out root/nobody too, hence these checks might appear redundant — but they actually are
                  * not, as we want to support environments where /etc/passwd and /etc/group are non-existent,
                  * and the user/group databases fully synthesized at runtime. Moreover, the name of the

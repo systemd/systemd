@@ -20,6 +20,7 @@
 #include "tpm2-pcr.h"
 #include "tpm2-util.h"
 #include "user-record.h"
+#include "user-util.h"
 #include "userdb.h"
 #include "varlink-io.systemd.PCRExtend.h"
 #include "varlink-util.h"
@@ -155,7 +156,7 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
 
                         r = userdb_by_name(opts.arg, /* match= */ NULL, USERDB_PARSE_NUMERIC|USERDB_SUPPRESS_SHADOW, &ur);
                         if (r < 0)
-                                return log_error_errno(r, "Failed to look up user '%s': %m", opts.arg);
+                                return log_error_errno(r, "Failed to look up user '%s': %s", opts.arg, STRERROR_USER(r));
 
                         user_record_unref(arg_login);
                         arg_login = TAKE_PTR(ur);
