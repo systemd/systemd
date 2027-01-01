@@ -4512,6 +4512,42 @@ class NetworkdNetworkTests(unittest.TestCase, Utilities):
             output = check_output('ip -4 address show dev dummy98')
             self.assertIn('inet 100.64.0.1 peer 100.64.0.2/32 scope global', output)
 
+    def test_address_pool_requeue(self):
+        # test for issue #45756
+        start_networkd()
+        copy_network_unit('25-address-pool-requeue.network')
+        networkctl_reload()
+        check_output('ip link add dummy98 type dummy')
+
+        # Poll the link state file directly without talking to networkd over D-Bus/Varlink,
+        # which would wake the event loop and mask a stalled request queue.
+        state = ''
+        for _ in range(200):
+            try:
+                state = read_link_state_file('dummy98')
+            except FileNotFoundError:
+                time.sleep(0.1)
+                continue
+            if 'ADMIN_STATE=configured\n' in state:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail(f'dummy98 did not reach ADMIN_STATE=configured:\n{state}')
+
+        output = check_output('ip -4 address show dev dummy98')
+        print(output)
+        m24 = re.search(r'inet (\d+\.\d+\.\d+\.\d+/24) ', output)
+        m25 = re.search(r'inet (\d+\.\d+\.\d+\.\d+/25) ', output)
+        self.assertIsNotNone(m24)
+        self.assertIsNotNone(m25)
+        addr24 = ipaddress.IPv4Interface(m24.group(1))
+        addr25 = ipaddress.IPv4Interface(m25.group(1))
+        self.assertFalse(addr24.network.overlaps(addr25.network))
+
+        route_output = check_output('ip -4 route show 198.51.100.0/24')
+        print(route_output)
+        self.assertIn('blackhole 198.51.100.0/24 nhid 1', route_output)
+
     @expectedFailureIfModuleIsNotAvailable('vrf')
     def test_prefix_route(self):
         copy_network_unit(
