@@ -100,12 +100,67 @@ static int disk_scsi_inquiry_command(
         return 0;
 }
 
+static int disk_ata_pass_through_command(
+                int fd,
+                const uint8_t *cdb,
+                size_t cdb_len,
+                void *buf,
+                size_t buf_len) {
+
+        uint8_t sense[32] = {};
+        uint8_t *desc = sense + 8;
+        struct sg_io_v4 io_v4 = {
+                .guard = 'Q',
+                .protocol = BSG_PROTOCOL_SCSI,
+                .subprotocol = BSG_SUB_PROTOCOL_SCSI_CMD,
+                .request_len = cdb_len,
+                .request = (uintptr_t) cdb,
+                .max_response_len = sizeof(sense),
+                .response = (uintptr_t) sense,
+                .din_xfer_len = buf_len,
+                .din_xferp = (uintptr_t) buf,
+                .timeout = COMMAND_TIMEOUT_MSEC,
+        };
+
+        assert(fd >= 0);
+        assert(cdb);
+        assert(buf);
+
+        if (ioctl(fd, SG_IO, &io_v4) != 0) {
+                if (errno != EINVAL)
+                        return log_debug_errno(errno, "ioctl v4 failed: %m");
+
+                /* could be that the driver doesn't do version 4, try version 3 */
+                struct sg_io_hdr io_hdr = {
+                        .interface_id = 'S',
+                        .cmdp = (unsigned char*) cdb,
+                        .cmd_len = cdb_len,
+                        .dxferp = buf,
+                        .dxfer_len = buf_len,
+                        .sbp = sense,
+                        .mx_sb_len = sizeof(sense),
+                        .dxfer_direction = SG_DXFER_FROM_DEV,
+                        .timeout = COMMAND_TIMEOUT_MSEC,
+                };
+
+                if (ioctl(fd, SG_IO, &io_hdr) != 0)
+                        return log_debug_errno(errno, "ioctl v3 failed: %m");
+        } else {
+                /* The registers are returned either in a descriptor format or in a fixed format sense buffer */
+                if (!((sense[0] & 0x7f) == 0x72 && desc[0] == 0x9 && desc[1] == 0x0c) &&
+                    !((sense[0] & 0x7f) == 0x70 && sense[12] == 0x00 && sense[13] == 0x1d))
+                        return log_debug_errno(SYNTHETIC_ERRNO(EIO), "ioctl v4 failed.");
+        }
+
+        return 0;
+}
+
 static int disk_identify_command(
                 int fd,
                 void *buf,
                 size_t buf_len) {
 
-        uint8_t cdb[12] = {
+        const uint8_t cdb[12] = {
                 /*
                  * ATA Pass-Through 12 byte command, as described in
                  *
@@ -124,47 +179,8 @@ static int disk_identify_command(
                 [8] = 0 & 0x4F, /* SELECT */
                 [9] = 0xEC,     /* Command: ATA IDENTIFY DEVICE */
         };
-        uint8_t sense[32] = {};
-        uint8_t *desc = sense + 8;
-        struct sg_io_v4 io_v4 = {
-                .guard = 'Q',
-                .protocol = BSG_PROTOCOL_SCSI,
-                .subprotocol = BSG_SUB_PROTOCOL_SCSI_CMD,
-                .request_len = sizeof(cdb),
-                .request = (uintptr_t) cdb,
-                .max_response_len = sizeof(sense),
-                .response = (uintptr_t) sense,
-                .din_xfer_len = buf_len,
-                .din_xferp = (uintptr_t) buf,
-                .timeout = COMMAND_TIMEOUT_MSEC,
-        };
 
-        if (ioctl(fd, SG_IO, &io_v4) != 0) {
-                if (errno != EINVAL)
-                        return log_debug_errno(errno, "ioctl v4 failed: %m");
-
-                /* could be that the driver doesn't do version 4, try version 3 */
-                struct sg_io_hdr io_hdr = {
-                        .interface_id = 'S',
-                        .cmdp = (unsigned char*) cdb,
-                        .cmd_len = sizeof (cdb),
-                        .dxferp = buf,
-                        .dxfer_len = buf_len,
-                        .sbp = sense,
-                        .mx_sb_len = sizeof (sense),
-                        .dxfer_direction = SG_DXFER_FROM_DEV,
-                        .timeout = COMMAND_TIMEOUT_MSEC,
-                };
-
-                if (ioctl(fd, SG_IO, &io_hdr) != 0)
-                        return log_debug_errno(errno, "ioctl v3 failed: %m");
-        } else {
-                if (!((sense[0] & 0x7f) == 0x72 && desc[0] == 0x9 && desc[1] == 0x0c) &&
-                    !((sense[0] & 0x7f) == 0x70 && sense[12] == 0x00 && sense[13] == 0x1d))
-                        return log_debug_errno(SYNTHETIC_ERRNO(EIO), "ioctl v4 failed.");
-        }
-
-        return 0;
+        return disk_ata_pass_through_command(fd, cdb, sizeof(cdb), buf, buf_len);
 }
 
 static int disk_identify_packet_device_command(
@@ -172,7 +188,7 @@ static int disk_identify_packet_device_command(
                 void *buf,
                 size_t buf_len) {
 
-        uint8_t cdb[16] = {
+        const uint8_t cdb[16] = {
                 /*
                  * ATA Pass-Through 16 byte command, as described in
                  *
@@ -197,46 +213,8 @@ static int disk_identify_packet_device_command(
                 [14] = 0xA1,  /* Command: ATA IDENTIFY PACKET DEVICE */
                 [15] = 0,     /* CONTROL */
         };
-        uint8_t sense[32] = {};
-        uint8_t *desc = sense + 8;
-        struct sg_io_v4 io_v4 = {
-                .guard = 'Q',
-                .protocol = BSG_PROTOCOL_SCSI,
-                .subprotocol = BSG_SUB_PROTOCOL_SCSI_CMD,
-                .request_len = sizeof (cdb),
-                .request = (uintptr_t) cdb,
-                .max_response_len = sizeof (sense),
-                .response = (uintptr_t) sense,
-                .din_xfer_len = buf_len,
-                .din_xferp = (uintptr_t) buf,
-                .timeout = COMMAND_TIMEOUT_MSEC,
-        };
 
-        if (ioctl(fd, SG_IO, &io_v4) != 0) {
-                if (errno != EINVAL)
-                        return log_debug_errno(errno, "ioctl v4 failed: %m");
-
-                /* could be that the driver doesn't do version 4, try version 3 */
-                struct sg_io_hdr io_hdr = {
-                        .interface_id = 'S',
-                        .cmdp = (unsigned char*) cdb,
-                        .cmd_len = sizeof (cdb),
-                        .dxferp = buf,
-                        .dxfer_len = buf_len,
-                        .sbp = sense,
-                        .mx_sb_len = sizeof (sense),
-                        .dxfer_direction = SG_DXFER_FROM_DEV,
-                        .timeout = COMMAND_TIMEOUT_MSEC,
-                };
-
-                if (ioctl(fd, SG_IO, &io_hdr) != 0)
-                        return log_debug_errno(errno, "ioctl v3 failed: %m");
-        } else {
-                if ((sense[0] & 0x7f) != 0x72 || desc[0] != 0x9 || desc[1] != 0x0c)
-                        return log_debug_errno(SYNTHETIC_ERRNO(EIO), "ioctl v4 failed.");
-        }
-
-        return 0;
+        return disk_ata_pass_through_command(fd, cdb, sizeof(cdb), buf, buf_len);
 }
 
 /**
