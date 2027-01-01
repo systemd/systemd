@@ -182,6 +182,7 @@ void session_add_to_gc_queue(Session *s);
 int session_activate(Session *s);
 bool session_is_active(Session *s);
 bool session_get_idle_hint(Session *s, dual_timestamp *ret_timestamp);
+void session_accumulate_idle_hint(Session *s, bool *idle_hint, dual_timestamp *ts);
 int session_set_idle_hint(Session *s, bool b);
 int session_get_locked_hint(Session *s);
 int session_set_locked_hint(Session *s, bool b);

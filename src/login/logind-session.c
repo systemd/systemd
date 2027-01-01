@@ -1220,6 +1220,33 @@ found_atime:
         return usec_add(atime, dtime) <= now(CLOCK_REALTIME);
 }
 
+void session_accumulate_idle_hint(Session *s, bool *idle_hint, dual_timestamp *ts) {
+        dual_timestamp k;
+
+        assert(s);
+        assert(idle_hint);
+        assert(ts);
+
+        /* Merges the idle hint of the session into the combined hint of a seat, user or the whole system: that
+         * one is only idle if all its sessions are. If so, the timestamp is when the last session became idle.
+         * Otherwise it's the earliest one of the sessions that are not idle. */
+
+        if (!SESSION_CLASS_CAN_IDLE(s->class))
+                return;
+
+        if (session_get_idle_hint(s, &k)) {
+                if (*idle_hint && k.monotonic > ts->monotonic)
+                        *ts = k;
+
+                return;
+        }
+
+        if (*idle_hint || k.monotonic < ts->monotonic)
+                *ts = k;
+
+        *idle_hint = false;
+}
+
 int session_set_idle_hint(Session *s, bool b) {
         assert(s);
 
