@@ -24,6 +24,7 @@
 #include "bus-error.h"
 #include "bus-internal.h"
 #include "bus-locator.h"
+#include "bus-unit-util.h"
 #include "bus-util.h"
 #include "capability-util.h"
 #include "chattr-util.h"
@@ -4558,7 +4559,7 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
 
         /* Kill if it is not dead yet anyway */
         if (scope_allocated)
-                terminate_scope(runtime_bus, arg_machine);
+                bus_terminate_scope(runtime_bus, unit);
 
         unregister_machine_with_fallback_and_log(&machine_ctx, arg_machine);
 
