@@ -475,7 +475,7 @@ int xdg_autostart_format_exec_start(
         for (; exec_split[n]; n++)
                 exec_split[n] = mfree(exec_split[n]);
 
-        res = quote_command_line(exec_split, SHELL_ESCAPE_EMPTY);
+        res = quote_command_line(exec_split, SHELL_ESCAPE_EMPTY | SHELL_ESCAPE_UNIT);
         if (!res)
                 return log_oom();
 
