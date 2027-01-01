@@ -3,7 +3,9 @@
 
 #include "compress.h"
 #include "forward.h"
+#include "ratelimit.h"
 #include "sha256.h"
+#include "time-util.h"
 
 typedef enum ImportFlags {
         /* Public Flags (i.e. accessible via D-Bus, must stay stable! */
@@ -99,6 +101,8 @@ int import_parse_compression_argument(const char *option, const char *s, Compres
  * is likely going to take still, as well as the transfer rate, based on the progress made so far. No estimate
  * is made until the progress settled a bit, i.e. not in the first few seconds. */
 typedef struct ImportProgress {
+        RateLimit ratelimit;            /* Only used by import_progress_report() */
+
         usec_t start_usec;              /* When we got the first progress report, 0 if not yet */
         usec_t estimate_start_usec;     /* When we got the first progress report used for estimating, 0 if not yet */
         double estimate_start_percent;  /* The progress at that time */
@@ -106,13 +110,19 @@ typedef struct ImportProgress {
         uint64_t rate_start_bytes;      /* The bytes done at that time */
 
         /* The state as of the last import_progress_update() call */
-        unsigned percent;
+        unsigned percent;               /* UINT_MAX if not called yet */
         usec_t time_elapsed;
         usec_t time_left;               /* USEC_INFINITY if not known */
         uint64_t done_bytes;            /* UINT64_MAX if not known */
         uint64_t total_bytes;           /* UINT64_MAX if not known */
         uint64_t bytes_per_sec;         /* UINT64_MAX if not known */
 } ImportProgress;
+
+#define IMPORT_PROGRESS_INIT                                    \
+        (const ImportProgress) {                                \
+                .ratelimit = { 100 * USEC_PER_MSEC, 1 },        \
+                .percent = UINT_MAX,                            \
+        }
 
 /* Takes the progress percentage to report, the progress to base the estimate of the time left on as amount done
  * of total, in whatever unit (total may be UINT64_MAX if no estimate shall be made), and the bytes done of the
@@ -133,3 +143,8 @@ void import_progress_notify(const ImportProgress *p);
 /* Formats " (… left, …/s)" from the parts that are known. Returns NULL if neither is known (or on OOM, since
  * this is only used to decorate progress output), hence use with strempty(). */
 char* import_progress_format(const ImportProgress *p);
+
+/* Does all of the above: updates the progress, tells our supervisor, and shows a progress bar (or logs, if not
+ * connected to a TTY), using the specified verb. Suppresses redundant and too frequent reports, hence may be called
+ * whenever any progress is made. Requires that the object is initialized with IMPORT_PROGRESS_INIT. */
+void import_progress_report(ImportProgress *p, const char *verb, uint64_t done_bytes, uint64_t total_bytes);

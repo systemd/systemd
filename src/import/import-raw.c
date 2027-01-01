@@ -20,11 +20,9 @@
 #include "mkdir.h"
 #include "pretty-print.h"
 #include "qcow2-util.h"
-#include "ratelimit.h"
 #include "stat-util.h"
 #include "string-util.h"
 #include "terminal-util.h"
-#include "time-util.h"
 #include "tmpfile-util.h"
 
 typedef struct RawImport {
@@ -60,8 +58,6 @@ typedef struct RawImport {
         struct stat input_stat;
         struct stat output_stat;
 
-        unsigned last_percent;
-        RateLimit progress_ratelimit;
         ImportProgress progress;
 
         uint64_t offset;
@@ -115,9 +111,8 @@ int raw_import_new(
                 .output_fd = -EBADF,
                 .on_finished = on_finished,
                 .userdata = userdata,
-                .last_percent = UINT_MAX,
                 .image_root = TAKE_PTR(root),
-                .progress_ratelimit = { 100 * USEC_PER_MSEC, 1 },
+                .progress = IMPORT_PROGRESS_INIT,
                 .offset = UINT64_MAX,
                 .compression = _COMPRESSION_INVALID,
                 .size_max = UINT64_MAX,
@@ -136,41 +131,13 @@ int raw_import_new(
 }
 
 static void raw_import_report_progress(RawImport *i) {
-        unsigned percent;
         assert(i);
 
         /* We have no size information, unless the source is a regular file */
         if (!S_ISREG(i->input_stat.st_mode))
                 return;
 
-        if (i->written_compressed >= (uint64_t) i->input_stat.st_size)
-                percent = 100;
-        else
-                percent = (unsigned) ((i->written_compressed * UINT64_C(100)) / (uint64_t) i->input_stat.st_size);
-
-        if (percent == i->last_percent)
-                return;
-
-        if (!ratelimit_below(&i->progress_ratelimit))
-                return;
-
-        import_progress_update(&i->progress, percent, i->written_compressed, (uint64_t) i->input_stat.st_size, i->written_compressed, (uint64_t) i->input_stat.st_size);
-        import_progress_notify(&i->progress);
-
-        _cleanup_free_ char *suffix = import_progress_format(&i->progress);
-
-        if (isatty_safe(STDERR_FILENO))
-                (void) draw_progress_barf(
-                                percent,
-                                "%s %s/%s%s",
-                                glyph(GLYPH_ARROW_RIGHT),
-                                FORMAT_BYTES(i->written_compressed),
-                                FORMAT_BYTES(i->input_stat.st_size),
-                                strempty(suffix));
-        else
-                log_info("Imported %u%%%s.", percent, strempty(suffix));
-
-        i->last_percent = percent;
+        import_progress_report(&i->progress, "Imported", i->written_compressed, i->input_stat.st_size);
 }
 
 static int raw_import_maybe_convert_qcow2(RawImport *i) {

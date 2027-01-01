@@ -8,16 +8,13 @@
 #include "copy.h"
 #include "export-raw.h"
 #include "fd-util.h"
-#include "format-util.h"
 #include "fs-util.h"
 #include "import-common.h"
 #include "log.h"
 #include "pretty-print.h"
-#include "ratelimit.h"
 #include "stat-util.h"
 #include "string-util.h"
 #include "terminal-util.h"
-#include "time-util.h"
 #include "tmpfile-util.h"
 
 typedef struct RawExport {
@@ -42,8 +39,6 @@ typedef struct RawExport {
         uint64_t written_compressed;
         uint64_t written_uncompressed;
 
-        unsigned last_percent;
-        RateLimit progress_ratelimit;
         ImportProgress progress;
 
         struct stat st;
@@ -90,8 +85,7 @@ int raw_export_new(
                 .input_fd = -EBADF,
                 .on_finished = on_finished,
                 .userdata = userdata,
-                .last_percent = UINT_MAX,
-                .progress_ratelimit = { 100 * USEC_PER_MSEC, 1 },
+                .progress = IMPORT_PROGRESS_INIT,
         };
 
         if (event)
@@ -108,37 +102,9 @@ int raw_export_new(
 }
 
 static void raw_export_report_progress(RawExport *e) {
-        unsigned percent;
         assert(e);
 
-        if (e->written_uncompressed >= (uint64_t) e->st.st_size)
-                percent = 100;
-        else
-                percent = (unsigned) ((e->written_uncompressed * UINT64_C(100)) / (uint64_t) e->st.st_size);
-
-        if (percent == e->last_percent)
-                return;
-
-        if (!ratelimit_below(&e->progress_ratelimit))
-                return;
-
-        import_progress_update(&e->progress, percent, e->written_uncompressed, (uint64_t) e->st.st_size, e->written_uncompressed, (uint64_t) e->st.st_size);
-        import_progress_notify(&e->progress);
-
-        _cleanup_free_ char *suffix = import_progress_format(&e->progress);
-
-        if (isatty_safe(STDERR_FILENO))
-                (void) draw_progress_barf(
-                                percent,
-                                "%s %s/%s%s",
-                                glyph(GLYPH_ARROW_RIGHT),
-                                FORMAT_BYTES(e->written_uncompressed),
-                                FORMAT_BYTES(e->st.st_size),
-                                strempty(suffix));
-        else
-                log_info("Exported %u%%%s.", percent, strempty(suffix));
-
-        e->last_percent = percent;
+        import_progress_report(&e->progress, "Exported", e->written_uncompressed, e->st.st_size);
 }
 
 static int raw_export_process(RawExport *e) {
