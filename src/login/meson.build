@@ -80,6 +80,10 @@ executables += [
                 'import' : ['systemd-logind'],
         },
         test_template + {
+                'sources' : files('test-logind-idle.c'),
+                'import' : ['systemd-logind'],
+        },
+        test_template + {
                 'sources' : files('test-login-tables.c'),
                 'import' : ['systemd-logind'],
         },

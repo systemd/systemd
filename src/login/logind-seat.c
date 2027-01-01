@@ -863,24 +863,8 @@ bool seat_get_idle_hint(Seat *s, dual_timestamp *ret_timestamp) {
 
         assert(s);
 
-        LIST_FOREACH(sessions_by_seat, session, s->sessions) {
-                dual_timestamp k;
-                bool ih;
-
-                ih = session_get_idle_hint(session, &k);
-                if (!ih) {
-                        if (!idle_hint) {
-                                if (k.monotonic > ts.monotonic)
-                                        ts = k;
-                        } else {
-                                idle_hint = false;
-                                ts = k;
-                        }
-                } else if (idle_hint) {
-                        if (k.monotonic > ts.monotonic)
-                                ts = k;
-                }
-        }
+        LIST_FOREACH(sessions_by_seat, session, s->sessions)
+                session_accumulate_idle_hint(session, &idle_hint, &ts);
 
         if (ret_timestamp)
                 *ret_timestamp = ts;
