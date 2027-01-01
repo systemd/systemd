@@ -425,7 +425,7 @@ int tmpfs_patch_options(
                         return -ENOMEM;
         }
 
-        if (uid_shift != UID_INVALID) {
+        if (uid_is_valid(uid_shift)) {
                 uid_t uid = uid_shift;
                 gid_t gid = uid_shift;
 

@@ -175,8 +175,8 @@ TEST(touch_file) {
         usec_t test_mtime;
         int r;
 
-        test_uid = geteuid() == 0 ? 65534 : getuid();
-        test_gid = geteuid() == 0 ? 65534 : getgid();
+        test_uid = geteuid() == 0 ? UID_NOBODY : getuid();
+        test_gid = geteuid() == 0 ? GID_NOBODY : getgid();
 
         test_mtime = usec_sub_unsigned(now(CLOCK_REALTIME), USEC_PER_WEEK);
 

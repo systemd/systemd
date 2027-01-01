@@ -61,7 +61,7 @@ int run_networkd(int argc, char *argv[]) {
 
                 r = get_user_creds("systemd-network", /* flags= */ 0, /* ret_username= */ NULL, &uid, &gid, /* ret_home= */ NULL, /* ret_shell= */ NULL);
                 if (r < 0)
-                        return log_error_errno(r, "Cannot resolve user name %s: %m", "systemd-network");
+                        return log_error_errno(r, "Cannot resolve user name %s: %s", "systemd-network", STRERROR_USER(r));
 
                 /* Create runtime directory. This is not necessary when networkd is
                  * started with "RuntimeDirectory=systemd/netif", or after
