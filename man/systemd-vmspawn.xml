@@ -662,6 +662,30 @@
 
       <variablelist>
         <varlistentry>
+          <term><option>--userns=<replaceable>BOOL</replaceable></option></term>
+
+          <listitem><para>Controls whether to run the virtual machine in a user namespace. Takes a boolean or
+          <literal>auto</literal>. If enabled, the virtual machine monitor (i.e. QEMU) runs under a transient
+          UID/GID acquired from
+          <citerefentry><refentrytitle>systemd-nsresourced.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>,
+          instead of the UID/GID of the user who invoked <command>systemd-vmspawn</command>, and without any
+          privileges. <command>systemd-vmspawn</command> itself continues to run under the identity of the
+          user, opens all resources the virtual machine needs, and passes them on as file
+          descriptors.</para>
+
+          <para>If set to <literal>auto</literal> (the default), user namespaces are used if possible, and
+          <command>systemd-vmspawn</command> continues without them if they cannot be set up. If set to true,
+          this is a fatal error instead. User namespaces are not supported in combination with
+          <option>--console=gui</option> and <option>--coco=</option>.</para>
+
+          <para>Note that this option is independent of <option>--private-users=</option>, which
+          controls how the ownership of files below the directory specified with
+          <option>--directory=</option> is translated.</para>
+
+          <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+        </varlistentry>
+
+        <varlistentry>
           <term><option>--private-users=<replaceable>UID_SHIFT[:UID_RANGE]</replaceable></option></term>
 
           <listitem><para>Controls user namespacing under <option>--directory=</option>.

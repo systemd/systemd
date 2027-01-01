@@ -195,6 +195,7 @@ static uint64_t arg_forward_journal_max_file_size = UINT64_MAX;
 static uint64_t arg_forward_journal_max_files = UINT64_MAX;
 static int arg_register = -1;
 static bool arg_keep_unit = false;
+static int arg_userns = -1;
 static sd_id128_t arg_uuid = {};
 static char **arg_kernel_cmdline_extra = NULL;
 static ExtraDriveContext arg_extra_drives = {};
@@ -751,6 +752,12 @@ static int parse_argv(int argc, char *argv[]) {
                         break;
 
                 OPTION_GROUP("User Namespacing"): {}
+
+                OPTION_LONG("userns", "BOOL", "Run the VM and its helper processes in user namespaces"):
+                        r = parse_tristate_argument_with_auto("--userns=", opts.arg, &arg_userns);
+                        if (r < 0)
+                                return r;
+                        break;
 
                 OPTION_LONG("private-users", "UIDBASE[:NUIDS]",
                             "Configure the UID/GID range to map into the virtiofsd namespace"):
@@ -1717,6 +1724,20 @@ static int cmdline_add_smbios1(char ***cmdline) {
         if (strv_extend_many(cmdline, "-smbios", "type=1,family=systemd-vmspawn") < 0)
                 return log_oom();
 
+        return 0;
+}
+
+static int handle_userns_error(int error, const char *what) {
+        assert(error < 0);
+        assert(what);
+
+        /* Unless user namespaces were explicitly requested, continue without if we cannot have them. Returns
+         * zero in that case. */
+
+        if (arg_userns > 0)
+                return log_error_errno(error, "Failed to set up user namespace for %s: %m", what);
+
+        log_notice_errno(error, "Failed to set up user namespace for %s, continuing without: %m", what);
         return 0;
 }
 
@@ -2955,6 +2976,19 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                                 return log_error_errno(r, "Failed to disable close-on-exit behaviour: %m");
 
                         runtime_bus = sd_bus_ref(user_bus);
+                }
+        }
+
+        /* QEMU gets all resources it needs passed as file descriptors, hence a single UID is sufficient. */
+        _cleanup_close_ int qemu_userns_fd = -EBADF;
+        if (arg_userns != 0) {
+                qemu_userns_fd = nsresource_allocate_userns(/* vl= */ NULL, /* name= */ NULL, NSRESOURCE_UIDS_1);
+                if (qemu_userns_fd < 0) {
+                        r = handle_userns_error(qemu_userns_fd, "QEMU");
+                        if (r < 0)
+                                return r;
+
+                        arg_userns = false; /* Don't bother with the helper processes then */
                 }
         }
 
@@ -4361,16 +4395,31 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
 
         /* SIGTERM, not SIGKILL — let QEMU flush state on error-path early exits. */
         _cleanup_(pidref_done_sigterm_wait) PidRef child_pidref = PIDREF_NULL;
-        r = pidref_safe_fork_full(
+        r = namespace_fork_full(
+                        "(qemu-ns)",
                         qemu_binary,
                         child_pty >= 0 ? (const int[]) { child_pty, child_pty, child_pty } : NULL,
                         pass_fds, n_pass_fds,
                         FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_CLOEXEC_OFF|FORK_RLIMIT_NOFILE_SAFE|
                         (child_pty >= 0 ? FORK_REARRANGE_STDIO : 0),
+                        /* pidns_fd= */ -EBADF,
+                        /* mntns_fd= */ -EBADF,
+                        /* netns_fd= */ -EBADF,
+                        qemu_userns_fd,
+                        /* root_fd= */ -EBADF,
+                        /* namespace_flags= */ 0,
                         &child_pidref);
         if (r < 0)
                 return r;
         if (r == 0) {
+                if (qemu_userns_fd >= 0) {
+                        r = capability_bounding_set_drop(/* keep= */ 0, /* right_now= */ true);
+                        if (r < 0) {
+                                log_error_errno(r, "Failed to drop capabilities for QEMU: %m");
+                                goto fail;
+                        }
+                }
+
                 if (setenv("LANG", "C.UTF-8", 0) < 0) {
                         log_oom();
                         goto fail;
@@ -4387,6 +4436,9 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
          * it is blocking and never hits EOF/EIO, hence don't try to flush it. */
         _cleanup_(flush_console_to_stderrp) int early_console =
                 IN_SET(arg_console_mode, CONSOLE_BROKER, CONSOLE_BROKER_LOG) ? -EBADF : master;
+
+        /* QEMU keeps the user namespace pinned now. */
+        qemu_userns_fd = safe_close(qemu_userns_fd);
 
         /* Close QEMU's end of the QMP socketpair in the parent. We don't need it anymore. */
         child_pty = safe_close(child_pty);
@@ -4779,6 +4831,21 @@ static int determine_kernel(void) {
 }
 
 static int verify_arguments(void) {
+        if (arg_userns != 0) {
+                /* In GUI mode QEMU needs access to the graphical session of the user, and for confidential
+                 * computing to device nodes that it only opens by path. */
+                const char *reason =
+                        arg_console_mode == CONSOLE_GUI ? "--console=gui" :
+                        arg_confidential_computing != COCO_NO ? "--coco=" : NULL;
+                if (reason) {
+                        if (arg_userns > 0)
+                                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "--userns=yes cannot be combined with %s.", reason);
+
+                        log_debug("Not using user namespaces, because of %s.", reason);
+                        arg_userns = false;
+                }
+        }
+
         if (!strv_isempty(arg_initrds) && !arg_linux)
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Option --initrd= cannot be used without --linux=.");
 

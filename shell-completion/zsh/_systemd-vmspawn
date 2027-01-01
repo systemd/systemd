@@ -49,6 +49,7 @@ _arguments \
     '*--property=[Set scope unit property]: : _message "NAME=VALUE"' \
     '--register=[Register VM as machine]:boolean:(yes no)' \
     '--keep-unit[Reuse the service or scope unit vmspawn was invoked in]' \
+    '--userns=[Run the VM and its helper processes in user namespaces]:boolean:(yes no auto)' \
     '--private-users=[Shift UIDs/GIDs of the root directory]: : _message "UID base and range"' \
     '*--bind=[Mount a file or directory from the host into the VM]:path:_files' \
     '*--bind-ro=[Mount a file or directory, but read-only]:path:_files' \
