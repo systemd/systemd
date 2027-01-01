@@ -1542,7 +1542,7 @@ void manager_refresh_rrs(Manager *m) {
 
 static int manager_next_random_name(const char *old, char **ret_new) {
         const char *p;
-        uint64_t u, a;
+        uint64_t u;
         char *n;
 
         assert(ret_new);
@@ -1567,8 +1567,7 @@ static int manager_next_random_name(const char *old, char **ret_new) {
          * numbers to go up monotonically, hence we just add a random
          * value 1..10 */
 
-        random_bytes(&a, sizeof(a));
-        u += 1 + a % 10;
+        u += 1 + random_u64_range(10);
 
         if (asprintf(&n, "%.*s%" PRIu64, (int) (p - old), old, u) < 0)
                 return -ENOMEM;

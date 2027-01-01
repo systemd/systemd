@@ -413,7 +413,7 @@ static void create_binary_file(const char *p, const void *data, size_t l) {
 TEST(conservative_rename) {
         _cleanup_(unlink_and_freep) char *p = NULL;
         _cleanup_free_ char *q = NULL;
-        size_t l = 16*1024 + random_u64() % (32 * 1024); /* some randomly sized buffer 16k…48k */
+        size_t l = 16*1024 + random_u64_range(32 * 1024); /* some randomly sized buffer 16k…48k */
         uint8_t buffer[l+1];
 
         random_bytes(buffer, l);

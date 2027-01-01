@@ -136,8 +136,7 @@ TEST(capability_set_to_string_negative) {
         for (unsigned i = 0; i < 150; i++) {
                 _cleanup_free_ char *a = NULL, *b = NULL;
 
-                uint64_t m =
-                        random_u64() % (UINT64_C(1) << (cap_last_cap() + 1));
+                uint64_t m = random_u64_range(UINT64_C(1) << (cap_last_cap() + 1));
 
                 ASSERT_OK(capability_set_to_string(m, &a));
                 ASSERT_OK(capability_set_to_string_negative(m, &b));
