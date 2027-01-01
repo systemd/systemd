@@ -328,7 +328,7 @@ void mac_selinux_maybe_reload(void) {
 #if HAVE_SELINUX
         int policyload;
 
-        if (!initialized)
+        if (initialized == UNINITIALIZED)
                 return;
 
         if (dlopen_libselinux(LOG_DEBUG) < 0)
@@ -365,7 +365,7 @@ void mac_selinux_finish(void) {
 
         have_status_page = false;
 
-        initialized = false;
+        initialized = UNINITIALIZED;
 #endif
 }
 
