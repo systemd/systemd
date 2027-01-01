@@ -70,6 +70,17 @@ For more details about those targets, see the
 [systemd.special(7)](https://www.freedesktop.org/software/systemd/man/latest/systemd.special.html)
 man page.
 
+## User manager networking
+
+`network-online.target` is also available in the user manager (see
+`systemd --user`). The meaning of this unit is the same as the meaning in the
+system context. There is no corresponding `network.target` user target
+available because, in general, user services are ordered after the system
+`network.target` is started. Additionally, as discussed above,
+`network-online.target` is more appropriate for client software that needs
+connectivity, which is a common use case in the user context rather than
+the system context.
+
 # Discussion
 
 LSB defines a `$network` dependency for legacy init scripts.

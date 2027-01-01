@@ -598,6 +598,10 @@
             the system anymore. Due to this it cannot be used as a network connection monitor
             concept, it is purely a one-time system start-up concept.</para>
 
+            <para>In the user manager, this target is the synchronization point for user units that require
+            the network to be up. It has the same limitations as the system
+            <filename>network-online.target</filename>, in particular it is also an active unit.</para>
+
             <xi:include href="version-info.xml" xpointer="v200"/>
             </listitem>
         </varlistentry>

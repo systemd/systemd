@@ -51,6 +51,11 @@
     example, <filename>systemd-networkd-wait-online@eth0.service</filename> waits for
     <filename>eth0</filename> to be configured by <command>systemd-networkd</command> and online.
     </para>
+
+    <para>The service <filename>systemd-networkd-wait-online.service</filename> is also available in the
+    user manager. There, it is ordered before <filename>network-online.target</filename>, and pulled in
+    by user units that require the network to be up. It is conditionalized upon
+    <command>systemd-networkd</command> running.</para>
   </refsect1>
 
   <refsect1>
