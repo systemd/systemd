@@ -4,7 +4,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -108,6 +107,7 @@
 #include "vmspawn-qmp.h"
 #include "vmspawn-scope.h"
 #include "vmspawn-settings.h"
+#include "vmspawn-userns.h"
 #include "vmspawn-util.h"
 #include "vmspawn-varlink.h"
 
@@ -1741,6 +1741,36 @@ static int handle_userns_error(int error, const char *what) {
         return 0;
 }
 
+static int acquire_tpm_userns(const char *state_dir, int *ret_userns_fd, int ret_mount_fds[static 2]) {
+        int r;
+
+        assert(state_dir);
+        assert(ret_userns_fd);
+        assert(ret_mount_fds);
+
+        _cleanup_close_ int userns_fd = nsresource_allocate_userns(/* vl= */ NULL, /* name= */ NULL, NSRESOURCE_UIDS_1);
+        if (userns_fd < 0)
+                return userns_fd;
+
+        _cleanup_close_ int state_dir_fd = xopenat(AT_FDCWD, state_dir, O_DIRECTORY|O_PATH);
+        if (state_dir_fd < 0)
+                return log_debug_errno(state_dir_fd, "Failed to open TPM state directory '%s': %m", state_dir);
+
+        /* We run two processes one after the other, each in its own mount namespace. The mount goes away
+         * along with the mount namespace, hence acquire it twice. */
+        _cleanup_close_pair_ int mount_fds[2] = EBADF_PAIR;
+        FOREACH_ELEMENT(fd, mount_fds) {
+                r = vmspawn_userns_mount_directory(userns_fd, state_dir_fd, geteuid(), /* uid_range= */ 1, fd);
+                if (r < 0)
+                        return r;
+        }
+
+        *ret_userns_fd = TAKE_FD(userns_fd);
+        ret_mount_fds[0] = TAKE_FD(mount_fds[0]);
+        ret_mount_fds[1] = TAKE_FD(mount_fds[1]);
+        return 0;
+}
+
 static int start_tpm(
                 const char *swtpm,
                 const char *runtime_dir,
@@ -1770,9 +1800,68 @@ static int start_tpm(
         if (r < 0)
                 return log_error_errno(r, "Failed to create TPM state directory '%s': %m", state_dir);
 
-        r = manufacture_swtpm(state_dir, /* secret= */ NULL);
-        if (r < 0)
-                return r;
+        _cleanup_close_ int userns_fd = -EBADF;
+        _cleanup_close_pair_ int mount_fds[2] = EBADF_PAIR;
+        if (arg_userns != 0) {
+                r = acquire_tpm_userns(state_dir, &userns_fd, mount_fds);
+                if (r < 0) {
+                        r = handle_userns_error(r, "swtpm");
+                        if (r < 0)
+                                return r;
+                }
+        }
+
+        if (userns_fd >= 0) {
+                /* nsresourced prohibits creating files on the mounts of the host, hence provide a private /tmp/,
+                 * which swtpm_setup needs. */
+                r = namespace_fork_full(
+                                "(swtpm-manufacture-ns)",
+                                "(swtpm-manufacture)",
+                                /* stdio_fds= */ NULL,
+                                &mount_fds[0], 1,
+                                FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_CLOSE_ALL_FDS|FORK_REOPEN_LOG|FORK_LOG|FORK_WAIT|
+                                FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE|FORK_PRIVATE_TMP,
+                                /* pidns_fd= */ -EBADF,
+                                /* mntns_fd= */ -EBADF,
+                                /* netns_fd= */ -EBADF,
+                                userns_fd,
+                                /* root_fd= */ -EBADF,
+                                /* namespace_flags= */ 0,
+                                /* ret= */ NULL);
+                if (r < 0)
+                        return r;
+                if (r == 0) {
+                        /* Child */
+
+                        r = vmspawn_userns_attach_mount(mount_fds[0]);
+                        if (r < 0)
+                                _exit(EXIT_FAILURE);
+
+                        /* swtpm_setup calls initgroups(), even if it doesn't change UID */
+                        r = capability_bounding_set_drop(
+                                        (UINT64_C(1) << CAP_SETUID)|(UINT64_C(1) << CAP_SETGID),
+                                        /* right_now= */ true);
+                        if (r < 0) {
+                                log_error_errno(r, "Failed to drop capabilities for swtpm_setup: %m");
+                                _exit(EXIT_FAILURE);
+                        }
+
+                        /* swtpm_setup needs a place for temporary files, make sure it uses the private /tmp/ */
+                        if (unsetenv("TMPDIR") < 0) {
+                                log_error_errno(errno, "Failed to unset $TMPDIR: %m");
+                                _exit(EXIT_FAILURE);
+                        }
+
+                        r = manufacture_swtpm(COMMON_PREPARE_ROOTFS_MOUNT_PATH, /* secret= */ NULL);
+                        _exit(r < 0 ? EXIT_FAILURE : EXIT_SUCCESS);
+                }
+
+                state_dir = COMMON_PREPARE_ROOTFS_MOUNT_PATH;
+        } else {
+                r = manufacture_swtpm(state_dir, /* secret= */ NULL);
+                if (r < 0)
+                        return r;
+        }
 
         _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
         r = xsocketpair_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, pair);
@@ -1792,16 +1881,42 @@ static int start_tpm(
         if (r < 0)
                 return log_oom();
 
-        r = pidref_safe_fork_full(
+        /* The control socket must come first, so that it ends up as fd 3 */
+        int fds[] = { pair[0], mount_fds[1] };
+        r = namespace_fork_full(
+                        "(swtpm-ns)",
                         "(swtpm)",
                         (const int[3]) { -EBADF, STDOUT_FILENO, STDERR_FILENO },
-                        (int[]) { pair[0] }, 1,
-                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_CLOSE_ALL_FDS|FORK_REOPEN_LOG|FORK_REARRANGE_STDIO|FORK_PACK_FDS|FORK_CLOEXEC_OFF,
+                        fds, userns_fd >= 0 ? 2 : 1,
+                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_CLOSE_ALL_FDS|FORK_REOPEN_LOG|FORK_REARRANGE_STDIO|FORK_PACK_FDS|FORK_CLOEXEC_OFF|FORK_LOG|
+                        (userns_fd >= 0 ? FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE|FORK_PRIVATE_TMP : 0),
+                        /* pidns_fd= */ -EBADF,
+                        /* mntns_fd= */ -EBADF,
+                        /* netns_fd= */ -EBADF,
+                        userns_fd,
+                        /* root_fd= */ -EBADF,
+                        /* namespace_flags= */ 0,
                         ret_pidref);
         if (r < 0)
                 return r;
         if (r == 0) {
                 /* Child */
+
+                if (userns_fd >= 0) {
+                        /* Note that FORK_PACK_FDS updated the array with the new fd numbers */
+                        r = vmspawn_userns_attach_mount(fds[1]);
+                        if (r < 0)
+                                _exit(EXIT_FAILURE);
+
+                        safe_close(fds[1]);
+
+                        r = capability_bounding_set_drop(/* keep= */ 0, /* right_now= */ true);
+                        if (r < 0) {
+                                log_error_errno(r, "Failed to drop capabilities for swtpm: %m");
+                                _exit(EXIT_FAILURE);
+                        }
+                }
+
                 execv(argv[0], argv);
                 log_error_errno(errno, "Failed to execute '%s': %m", argv[0]);
                 _exit(EXIT_FAILURE);
@@ -1992,9 +2107,10 @@ static int start_virtiofsd(
         if (r == 0) {
                 /* Child */
 
-                if (mapped_fd >= 0 && move_mount(mapped_fd, "", AT_FDCWD, COMMON_PREPARE_ROOTFS_MOUNT_PATH, MOVE_MOUNT_F_EMPTY_PATH) < 0) {
-                        log_error_errno(errno, "Failed to move mount file descriptor to '%s': %m", COMMON_PREPARE_ROOTFS_MOUNT_PATH);
-                        _exit(EXIT_FAILURE);
+                if (mapped_fd >= 0) {
+                        r = vmspawn_userns_attach_mount(mapped_fd);
+                        if (r < 0)
+                                _exit(EXIT_FAILURE);
                 }
 
                 r = fd_cloexec(sock, /* cloexec= */ false);
