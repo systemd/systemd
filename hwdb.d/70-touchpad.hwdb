@@ -93,3 +93,12 @@ touchpad:usb:v17efp60b5:name:Chicony ThinkPad X1 Tablet Thin Keyboard Gen 3:*
 # The touchpad is physically integrated; mark it internal to enable DWT.
 touchpad:usb:v045ep09c0:name:Microsoft Surface Type Cover Touchpad:*
  ID_INPUT_TOUCHPAD_INTEGRATION=internal
+
+###########################################################
+# Microsoft Surface Book 2
+###########################################################
+# The USB port is reported as removable by firmware, so 65-integration.rules
+# classifies the touchpad as external and libinput skips disable-while-typing.
+# The touchpad is physically integrated; mark it internal to enable DWT.
+touchpad:usb:v045ep0922:name:Microsoft Surface Keyboard Touchpad:*
+ ID_INPUT_TOUCHPAD_INTEGRATION=internal
