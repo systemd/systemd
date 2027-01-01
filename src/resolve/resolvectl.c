@@ -2963,16 +2963,19 @@ static int verb_default_route(int argc, char *argv[], uintptr_t _data, void *use
         return varlink_call_link_method("io.systemd.Resolve.Link.SetDNSDefaultRoute", parameters);
 }
 
-static int call_set_llmnr(const char *mode_str) {
+static int call_set_resolve_support(StatusMode what, const char *mode_str) {
         int r;
 
+        assert(IN_SET(what, STATUS_LLMNR, STATUS_MDNS));
         assert(mode_str);
+
+        const char *name = what == STATUS_LLMNR ? "LLMNR" : "mDNS";
 
         (void) polkit_agent_open_if_enabled(BUS_TRANSPORT_LOCAL, arg_ask_password);
 
         ResolveSupport mode = resolve_support_from_string(mode_str);
         if (mode < 0)
-                return log_error_errno(mode, "Invalid LLMNR setting: %s", mode_str);
+                return log_error_errno(mode, "Invalid %s setting: %s", name, mode_str);
 
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
         r = varlink_dump_dns_configuration(&v);
@@ -2988,13 +2991,15 @@ static int call_set_llmnr(const char *mode_str) {
                         return r;
 
                 if (c->ifindex <= 0 && !c->delegate) {
-                        global_mode = resolve_support_from_string(c->llmnr_mode_str);
+                        const char *global_mode_str = what == STATUS_LLMNR ? c->llmnr_mode_str : c->mdns_mode_str;
+
+                        global_mode = resolve_support_from_string(global_mode_str);
                         if (global_mode < 0)
-                                return log_error_errno(global_mode, "Received invalid global LLMNR setting: %s", c->llmnr_mode_str);
+                                return log_error_errno(global_mode, "Received invalid global %s setting: %s", name, global_mode_str);
 
                         if (global_mode < mode)
-                                log_warning("Setting LLMNR support level \"%s\" for \"%s\", but the global support level is \"%s\".",
-                                            mode_str, arg_ifname, c->llmnr_mode_str);
+                                log_warning("Setting %s support level \"%s\" for \"%s\", but the global support level is \"%s\".",
+                                            name, mode_str, arg_ifname, global_mode_str);
 
                         break;
                 }
@@ -3005,11 +3010,13 @@ static int call_set_llmnr(const char *mode_str) {
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *parameters = NULL;
         r = sd_json_buildo(
                         &parameters,
-                        JSON_BUILD_PAIR_ENUM("llmnr", resolve_support_to_string(mode)));
+                        JSON_BUILD_PAIR_ENUM(status_mode_json_field_to_string(what), resolve_support_to_string(mode)));
         if (r < 0)
                 return log_error_errno(r, "Failed to build JSON parameters: %m");
 
-        return varlink_call_link_method("io.systemd.Resolve.Link.SetLLMNR", parameters);
+        return varlink_call_link_method(
+                        what == STATUS_LLMNR ? "io.systemd.Resolve.Link.SetLLMNR" : "io.systemd.Resolve.Link.SetMulticastDNS",
+                        parameters);
 }
 
 VERB(verb_llmnr, "llmnr", "[LINK [MODE]]\0", VERB_ANY, 3, 0,
@@ -3029,56 +3036,7 @@ static int verb_llmnr(int argc, char *argv[], uintptr_t _data, void *userdata) {
         if (argc < 3)
                 return status_ifindex(arg_ifindex, STATUS_LLMNR);
 
-        return call_set_llmnr(argv[2]);
-}
-
-static int call_set_mdns(const char *mode_str) {
-        int r;
-
-        assert(mode_str);
-
-        (void) polkit_agent_open_if_enabled(BUS_TRANSPORT_LOCAL, arg_ask_password);
-
-        ResolveSupport mode = resolve_support_from_string(mode_str);
-        if (mode < 0)
-                return log_error_errno(mode, "Invalid mDNS setting: %s", mode_str);
-
-        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
-        r = varlink_dump_dns_configuration(&v);
-        if (r < 0)
-                return r;
-
-        ResolveSupport global_mode = _RESOLVE_SUPPORT_INVALID;
-        sd_json_variant *w;
-        JSON_VARIANT_ARRAY_FOREACH(w, v) {
-                _cleanup_(dns_configuration_freep) DNSConfiguration *c = NULL;
-                r = dns_configuration_from_json(w, &c);
-                if (r < 0)
-                        return r;
-
-                if (c->ifindex <= 0 && !c->delegate) {
-                        global_mode = resolve_support_from_string(c->mdns_mode_str);
-                        if (global_mode < 0)
-                                return log_error_errno(global_mode, "Received invalid global mDNS setting: %s", c->mdns_mode_str);
-
-                        if (global_mode < mode)
-                                log_warning("Setting mDNS support level \"%s\" for \"%s\", but the global support level is \"%s\".",
-                                            mode_str, arg_ifname, c->mdns_mode_str);
-
-                        break;
-                }
-        }
-        if (global_mode == _RESOLVE_SUPPORT_INVALID)
-                return log_error_errno(SYNTHETIC_ERRNO(ENODATA), "Failed to get global DNS configuration");
-
-        _cleanup_(sd_json_variant_unrefp) sd_json_variant *parameters = NULL;
-        r = sd_json_buildo(
-                        &parameters,
-                        JSON_BUILD_PAIR_ENUM("mDNS", resolve_support_to_string(mode)));
-        if (r < 0)
-                return log_error_errno(r, "Failed to build JSON parameters: %m");
-
-        return varlink_call_link_method("io.systemd.Resolve.Link.SetMulticastDNS", parameters);
+        return call_set_resolve_support(STATUS_LLMNR, argv[2]);
 }
 
 VERB(verb_mdns, "mdns", "[LINK [MODE]]\0", VERB_ANY, 3, 0,
@@ -3098,7 +3056,7 @@ static int verb_mdns(int argc, char *argv[], uintptr_t _data, void *userdata) {
         if (argc < 3)
                 return status_ifindex(arg_ifindex, STATUS_MDNS);
 
-        return call_set_mdns(argv[2]);
+        return call_set_resolve_support(STATUS_MDNS, argv[2]);
 }
 
 VERB(verb_dns_over_tls, "dnsovertls", "[LINK [MODE]]\0", VERB_ANY, 3, 0,

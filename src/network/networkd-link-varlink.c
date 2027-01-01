@@ -495,6 +495,61 @@ int vl_method_link_set_dns_default_route(sd_varlink *vlink, sd_json_variant *par
         return sd_varlink_reply(vlink, /* parameters= */ NULL);
 }
 
+static int link_set_resolve_support(
+                sd_varlink *vlink,
+                sd_json_variant *parameters,
+                Manager *manager,
+                Link *link,
+                const char *field,
+                const char *polkit_action,
+                ResolveSupport *mode) {
+
+        int r;
+
+        assert(vlink);
+        assert(manager);
+        assert(link);
+        assert(field);
+        assert(polkit_action);
+        assert(mode);
+
+        struct {
+                ResolveSupport mode;
+                int ifindex;
+        } p = {
+                .mode = _RESOLVE_SUPPORT_INVALID,
+        };
+        const sd_json_dispatch_field dispatch_table[] = {
+                VARLINK_DISPATCH_POLKIT_FIELD,
+                { "ifindex", _SD_JSON_VARIANT_TYPE_INVALID, json_dispatch_ifindex,         voffsetof(p, ifindex), SD_JSON_RELAX     },
+                { field,     SD_JSON_VARIANT_STRING,        dispatch_resolve_support_mode, voffsetof(p, mode),    SD_JSON_MANDATORY },
+                {},
+        };
+
+        r = sd_json_dispatch(parameters, dispatch_table, SD_JSON_LOG, &p);
+        if (r < 0)
+                return r;
+
+        r = varlink_verify_polkit_async(
+                        vlink,
+                        manager->bus,
+                        polkit_action,
+                        (const char**) STRV_MAKE("interface", link->ifname),
+                        &manager->polkit_registry);
+        if (r <= 0)
+                return r;
+
+        if (*mode != p.mode) {
+                *mode = p.mode;
+
+                r = link_save_and_clean_full(link, /* also_save_manager= */ true);
+                if (r < 0)
+                        return r;
+        }
+
+        return sd_varlink_reply(vlink, /* parameters= */ NULL);
+}
+
 int vl_method_link_set_llmnr(sd_varlink *vlink, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
         Manager *manager = ASSERT_PTR(userdata);
         int r;
@@ -506,41 +561,14 @@ int vl_method_link_set_llmnr(sd_varlink *vlink, sd_json_variant *parameters, sd_
         if (r < 0)
                 return r;
 
-        struct {
-                ResolveSupport mode;
-                int ifindex;
-        } p = {
-                .mode = RESOLVE_SUPPORT_YES,
-        };
-        static const sd_json_dispatch_field dispatch_table[] = {
-                VARLINK_DISPATCH_POLKIT_FIELD,
-                { "ifindex",  _SD_JSON_VARIANT_TYPE_INVALID, json_dispatch_ifindex,         voffsetof(p, ifindex), SD_JSON_RELAX     },
-                { "llmnr",    SD_JSON_VARIANT_STRING,        dispatch_resolve_support_mode, voffsetof(p, mode),    SD_JSON_MANDATORY },
-                {},
-        };
-
-        r = sd_json_dispatch(parameters, dispatch_table, SD_JSON_LOG, &p);
-        if (r < 0)
-                return r;
-
-        r = varlink_verify_polkit_async(
+        return link_set_resolve_support(
                         vlink,
-                        manager->bus,
+                        parameters,
+                        manager,
+                        link,
+                        "llmnr",
                         "org.freedesktop.network1.set-llmnr",
-                        (const char**) STRV_MAKE("interface", link->ifname),
-                        &manager->polkit_registry);
-        if (r <= 0)
-                return r;
-
-        if (link->llmnr != p.mode) {
-                link->llmnr = p.mode;
-
-                r = link_save_and_clean_full(link, /* also_save_manager= */ true);
-                if (r < 0)
-                        return r;
-        }
-
-        return sd_varlink_reply(vlink, /* parameters= */ NULL);
+                        &link->llmnr);
 }
 
 int vl_method_link_set_mdns(sd_varlink *vlink, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
@@ -554,41 +582,14 @@ int vl_method_link_set_mdns(sd_varlink *vlink, sd_json_variant *parameters, sd_v
         if (r < 0)
                 return r;
 
-        struct {
-                ResolveSupport mode;
-                int ifindex;
-        } p = {
-                .mode = RESOLVE_SUPPORT_NO,
-        };
-        static const sd_json_dispatch_field dispatch_table[] = {
-                VARLINK_DISPATCH_POLKIT_FIELD,
-                { "ifindex", _SD_JSON_VARIANT_TYPE_INVALID, json_dispatch_ifindex,         voffsetof(p, ifindex), SD_JSON_RELAX     },
-                { "mDNS",    SD_JSON_VARIANT_STRING,        dispatch_resolve_support_mode, voffsetof(p, mode),    SD_JSON_MANDATORY },
-                {},
-        };
-
-        r = sd_json_dispatch(parameters, dispatch_table, SD_JSON_LOG, &p);
-        if (r < 0)
-                return r;
-
-        r = varlink_verify_polkit_async(
+        return link_set_resolve_support(
                         vlink,
-                        manager->bus,
+                        parameters,
+                        manager,
+                        link,
+                        "mDNS",
                         "org.freedesktop.network1.set-mdns",
-                        (const char**) STRV_MAKE("interface", link->ifname),
-                        &manager->polkit_registry);
-        if (r <= 0)
-                return r;
-
-        if (link->mdns != p.mode) {
-                link->mdns = p.mode;
-
-                r = link_save_and_clean_full(link, /* also_save_manager= */ true);
-                if (r < 0)
-                        return r;
-        }
-
-        return sd_varlink_reply(vlink, /* parameters= */ NULL);
+                        &link->mdns);
 }
 
 int vl_method_link_set_dns_over_tls(sd_varlink *vlink, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
