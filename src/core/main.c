@@ -2222,6 +2222,7 @@ static int do_reexecute(
                 const char *switch_root_dir,
                 const char *switch_root_init,
                 uint64_t saved_capability_ambient_set,
+                unsigned soft_reboots_count,
                 const char **ret_error_message) {
 
         size_t i, args_size;
@@ -2335,6 +2336,14 @@ static int do_reexecute(
                  */
                 valgrind_summary_hack();
 
+                /* Pass the soft-reboot counter along via the environment too, see
+                 * import_soft_reboots_count() */
+                if (soft_reboots_count > 0) {
+                        r = setenvf("SYSTEMD_SOFT_REBOOTS_COUNT", /* overwrite= */ true, "%u", soft_reboots_count);
+                        if (r < 0)
+                                log_warning_errno(r, "Failed to set $SYSTEMD_SOFT_REBOOTS_COUNT, ignoring: %m");
+                }
+
                 args[0] = SYSTEMD_BINARY_PATH;
                 r = RET_NERRNO(execv(args[0], (char* const*) args));
 
@@ -2362,6 +2371,9 @@ static int do_reexecute(
                 }
 
                 log_debug_errno(r, "Failed to execute our own binary %s, trying fallback: %m", args[0]);
+
+                /* This is only for our own consumption, don't confuse other init systems with it */
+                (void) unsetenv("SYSTEMD_SOFT_REBOOTS_COUNT");
         }
 
         /* Try the fallback, if there is any, without any serialization. We pass the original argv[] and
@@ -3594,6 +3606,34 @@ static int save_env(void) {
         return strv_free_and_replace(saved_env, l);
 }
 
+static void import_soft_reboots_count(Manager *m) {
+        int r;
+
+        assert(m);
+
+        /* Generators are told about the soft-reboot counter, but they run before we deserialize our state.
+         * Hence, the previous instance of us passes the counter (already bumped, if this is a soft-reboot) via
+         * an environment variable in addition to the serialization. The latter remains authoritative, and
+         * supersedes what we set here once we get to it. */
+
+        if (!MANAGER_IS_SYSTEM(m))
+                return;
+
+        const char *e = secure_getenv("SYSTEMD_SOFT_REBOOTS_COUNT");
+        if (!e)
+                return;
+
+        if (arg_serialization) { /* Only trust this if it actually comes from a previous instance of us */
+                r = safe_atou(e, &m->soft_reboots_count);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to parse $SYSTEMD_SOFT_REBOOTS_COUNT value '%s', ignoring: %m", e);
+        }
+
+        /* Don't leak this into anything we execute later on */
+        strv_env_unset(saved_env, "SYSTEMD_SOFT_REBOOTS_COUNT");
+        (void) unsetenv("SYSTEMD_SOFT_REBOOTS_COUNT");
+}
+
 static int run_systemd(int argc, char *argv[]) {
         dual_timestamp
                 initrd_timestamp = DUAL_TIMESTAMP_NULL,
@@ -3610,6 +3650,7 @@ static int run_systemd(int argc, char *argv[]) {
         _cleanup_hashmap_free_ Hashmap *named_listen_fds = NULL;
         char *switch_root_dir = NULL, *switch_root_init = NULL;
         usec_t before_startup, after_startup;
+        unsigned soft_reboots_count = 0;
         static char systemd[] = "systemd";
         const char *error_message = NULL;
         uint64_t saved_ambient_set = 0;
@@ -3928,6 +3969,7 @@ static int run_systemd(int argc, char *argv[]) {
         set_manager_settings(m);
         manager_set_first_boot(m, first_boot);
         manager_set_switching_root(m, arg_switched_root);
+        import_soft_reboots_count(m);
 
         /* Remember whether we should queue the default job */
         queue_default_job = !arg_serialization || arg_switched_root;
@@ -3987,6 +4029,9 @@ finish:
                 arg_reboot_watchdog = manager_get_watchdog(m, WATCHDOG_REBOOT);
                 arg_kexec_watchdog = manager_get_watchdog(m, WATCHDOG_KEXEC);
 
+                /* Determine the counter value for the next instance of us */
+                soft_reboots_count = m->soft_reboots_count + (r == MANAGER_SOFT_REBOOT);
+
                 /* For kexec, serialize fd stores now. Services have stopped and sent
                  * their FDs to the store, but the manager (and its fd stores) is still alive. */
                 if (r == MANAGER_KEXEC)
@@ -4006,6 +4051,7 @@ finish:
                                  switch_root_dir,
                                  switch_root_init,
                                  saved_ambient_set,
+                                 soft_reboots_count,
                                  &error_message); /* This only returns if reexecution failed */
 
         arg_serialization = safe_fclose(arg_serialization);
