@@ -846,32 +846,36 @@ int user_record_make_hashed_password(UserRecord *h, char **secret, bool extend) 
         return 0;
 }
 
-int user_record_set_password(UserRecord *h, char **password, bool prepend) {
+static int user_record_set_secret_strv(UserRecord *h, const char *field, char ***p, char **l, bool prepend) {
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *w = NULL;
         _cleanup_strv_free_erase_ char **e = NULL;
         int r;
 
         assert(h);
+        assert(field);
+        assert(p);
+
+        /* Updates a string list in the "secret" section, both in the JSON object and in the parsed field 'p' */
 
         if (prepend) {
-                e = strv_copy(password);
+                e = strv_copy(l);
                 if (!e)
                         return -ENOMEM;
 
-                r = strv_extend_strv(&e, h->password, /* filter_duplicates= */ true);
+                r = strv_extend_strv(&e, *p, /* filter_duplicates= */ true);
                 if (r < 0)
                         return r;
 
                 strv_uniq(e);
 
-                if (strv_equal(h->password, e))
+                if (strv_equal(*p, e))
                         return 0;
 
         } else {
-                if (strv_equal(h->password, password))
+                if (strv_equal(*p, l))
                         return 0;
 
-                e = strv_copy(password);
+                e = strv_copy(l);
                 if (!e)
                         return -ENOMEM;
 
@@ -881,17 +885,17 @@ int user_record_set_password(UserRecord *h, char **password, bool prepend) {
         w = sd_json_variant_ref(sd_json_variant_by_key(h->json, "secret"));
 
         if (strv_isempty(e))
-                r = sd_json_variant_filter(&w, STRV_MAKE("password"));
+                r = sd_json_variant_filter(&w, STRV_MAKE(field));
         else {
-                _cleanup_(sd_json_variant_unrefp) sd_json_variant *l = NULL;
+                _cleanup_(sd_json_variant_unrefp) sd_json_variant *a = NULL;
 
-                r = sd_json_variant_new_array_strv(&l, e);
+                r = sd_json_variant_new_array_strv(&a, e);
                 if (r < 0)
                         return r;
 
-                sd_json_variant_sensitive(l);
+                sd_json_variant_sensitive(a);
 
-                r = sd_json_variant_set_field(&w, "password", l);
+                r = sd_json_variant_set_field(&w, field, a);
         }
         if (r < 0)
                 return r;
@@ -902,165 +906,87 @@ int user_record_set_password(UserRecord *h, char **password, bool prepend) {
         if (r < 0)
                 return r;
 
-        free_and_replace_full(h->password, e, strv_free_erase);
+        free_and_replace_full(*p, e, strv_free_erase);
 
         SET_FLAG(h->mask, USER_RECORD_SECRET, !sd_json_variant_is_blank_object(w));
         return 0;
 }
 
+int user_record_set_password(UserRecord *h, char **password, bool prepend) {
+        assert(h);
+
+        return user_record_set_secret_strv(h, "password", &h->password, password, prepend);
+}
+
 int user_record_set_token_pin(UserRecord *h, char **pin, bool prepend) {
+        assert(h);
+
+        return user_record_set_secret_strv(h, "tokenPin", &h->token_pin, pin, prepend);
+}
+
+static int user_record_set_secret_tristate(UserRecord *h, const char *field, int *p, int b) {
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *w = NULL;
-        _cleanup_strv_free_erase_ char **e = NULL;
         int r;
 
         assert(h);
+        assert(field);
+        assert(p);
 
-        if (prepend) {
-                e = strv_copy(pin);
-                if (!e)
-                        return -ENOMEM;
-
-                r = strv_extend_strv(&e, h->token_pin, /* filter_duplicates= */ true);
-                if (r < 0)
-                        return r;
-
-                strv_uniq(e);
-
-                if (strv_equal(h->token_pin, e))
-                        return 0;
-
-        } else {
-                if (strv_equal(h->token_pin, pin))
-                        return 0;
-
-                e = strv_copy(pin);
-                if (!e)
-                        return -ENOMEM;
-
-                strv_uniq(e);
-        }
+        /* Same as above, but for a tristate */
 
         w = sd_json_variant_ref(sd_json_variant_by_key(h->json, "secret"));
 
-        if (strv_isempty(e))
-                r = sd_json_variant_filter(&w, STRV_MAKE("tokenPin"));
+        if (b < 0)
+                r = sd_json_variant_filter(&w, STRV_MAKE(field));
+        else
+                r = sd_json_variant_set_field_boolean(&w, field, b);
+        if (r < 0)
+                return r;
+
+        if (sd_json_variant_is_blank_object(w))
+                r = sd_json_variant_filter(&h->json, STRV_MAKE("secret"));
         else {
-                _cleanup_(sd_json_variant_unrefp) sd_json_variant *l = NULL;
+                sd_json_variant_sensitive(w);
 
-                r = sd_json_variant_new_array_strv(&l, e);
-                if (r < 0)
-                        return r;
-
-                sd_json_variant_sensitive(l);
-
-                r = sd_json_variant_set_field(&w, "tokenPin", l);
+                r = sd_json_variant_set_field(&h->json, "secret", w);
         }
         if (r < 0)
                 return r;
 
-        sd_json_variant_sensitive(w);
-
-        r = sd_json_variant_set_field(&h->json, "secret", w);
-        if (r < 0)
-                return r;
-
-        free_and_replace_full(h->token_pin, e, strv_free_erase);
+        *p = b;
 
         SET_FLAG(h->mask, USER_RECORD_SECRET, !sd_json_variant_is_blank_object(w));
         return 0;
 }
 
 int user_record_set_pkcs11_protected_authentication_path_permitted(UserRecord *h, int b) {
-        _cleanup_(sd_json_variant_unrefp) sd_json_variant *w = NULL;
-        int r;
-
         assert(h);
 
-        w = sd_json_variant_ref(sd_json_variant_by_key(h->json, "secret"));
-
-        if (b < 0)
-                r = sd_json_variant_filter(&w, STRV_MAKE("pkcs11ProtectedAuthenticationPathPermitted"));
-        else
-                r = sd_json_variant_set_field_boolean(&w, "pkcs11ProtectedAuthenticationPathPermitted", b);
-        if (r < 0)
-                return r;
-
-        if (sd_json_variant_is_blank_object(w))
-                r = sd_json_variant_filter(&h->json, STRV_MAKE("secret"));
-        else {
-                sd_json_variant_sensitive(w);
-
-                r = sd_json_variant_set_field(&h->json, "secret", w);
-        }
-        if (r < 0)
-                return r;
-
-        h->pkcs11_protected_authentication_path_permitted = b;
-
-        SET_FLAG(h->mask, USER_RECORD_SECRET, !sd_json_variant_is_blank_object(w));
-        return 0;
+        return user_record_set_secret_tristate(
+                        h,
+                        "pkcs11ProtectedAuthenticationPathPermitted",
+                        &h->pkcs11_protected_authentication_path_permitted,
+                        b);
 }
 
 int user_record_set_fido2_user_presence_permitted(UserRecord *h, int b) {
-        _cleanup_(sd_json_variant_unrefp) sd_json_variant *w = NULL;
-        int r;
-
         assert(h);
 
-        w = sd_json_variant_ref(sd_json_variant_by_key(h->json, "secret"));
-
-        if (b < 0)
-                r = sd_json_variant_filter(&w, STRV_MAKE("fido2UserPresencePermitted"));
-        else
-                r = sd_json_variant_set_field_boolean(&w, "fido2UserPresencePermitted", b);
-        if (r < 0)
-                return r;
-
-        if (sd_json_variant_is_blank_object(w))
-                r = sd_json_variant_filter(&h->json, STRV_MAKE("secret"));
-        else {
-                sd_json_variant_sensitive(w);
-
-                r = sd_json_variant_set_field(&h->json, "secret", w);
-        }
-        if (r < 0)
-                return r;
-
-        h->fido2_user_presence_permitted = b;
-
-        SET_FLAG(h->mask, USER_RECORD_SECRET, !sd_json_variant_is_blank_object(w));
-        return 0;
+        return user_record_set_secret_tristate(
+                        h,
+                        "fido2UserPresencePermitted",
+                        &h->fido2_user_presence_permitted,
+                        b);
 }
 
 int user_record_set_fido2_user_verification_permitted(UserRecord *h, int b) {
-        _cleanup_(sd_json_variant_unrefp) sd_json_variant *w = NULL;
-        int r;
-
         assert(h);
 
-        w = sd_json_variant_ref(sd_json_variant_by_key(h->json, "secret"));
-
-        if (b < 0)
-                r = sd_json_variant_filter(&w, STRV_MAKE("fido2UserVerificationPermitted"));
-        else
-                r = sd_json_variant_set_field_boolean(&w, "fido2UserVerificationPermitted", b);
-        if (r < 0)
-                return r;
-
-        if (sd_json_variant_is_blank_object(w))
-                r = sd_json_variant_filter(&h->json, STRV_MAKE("secret"));
-        else {
-                sd_json_variant_sensitive(w);
-
-                r = sd_json_variant_set_field(&h->json, "secret", w);
-        }
-        if (r < 0)
-                return r;
-
-        h->fido2_user_verification_permitted = b;
-
-        SET_FLAG(h->mask, USER_RECORD_SECRET, !sd_json_variant_is_blank_object(w));
-        return 0;
+        return user_record_set_secret_tristate(
+                        h,
+                        "fido2UserVerificationPermitted",
+                        &h->fido2_user_verification_permitted,
+                        b);
 }
 
 static bool per_machine_entry_empty(sd_json_variant *v) {
@@ -1173,23 +1099,36 @@ int user_record_merge_secret(UserRecord *h, UserRecord *secret) {
         return 0;
 }
 
-int user_record_good_authentication(UserRecord *h) {
+static int user_record_count_authentication(
+                UserRecord *h,
+                const char *counter_field,
+                const char *usec_field,
+                uint64_t *p_counter,
+                uint64_t *p_usec) {
+
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL, *w = NULL, *z = NULL;
         uint64_t counter, usec;
         sd_id128_t mid;
         int r;
 
         assert(h);
+        assert(counter_field);
+        assert(usec_field);
+        assert(p_counter);
+        assert(p_usec);
 
-        switch (h->good_authentication_counter) {
+        /* Increases an authentication counter in the "status" section, and updates the matching timestamp, both
+         * in the JSON object and in the parsed fields */
+
+        switch (*p_counter) {
         case UINT64_MAX:
                 counter = 1;
                 break;
         case UINT64_MAX-1:
-                counter = h->good_authentication_counter; /* saturate */
+                counter = *p_counter; /* saturate */
                 break;
         default:
-                counter = h->good_authentication_counter + 1;
+                counter = *p_counter + 1;
         }
 
         usec = now(CLOCK_REALTIME);
@@ -1202,11 +1141,11 @@ int user_record_good_authentication(UserRecord *h) {
         w = sd_json_variant_ref(sd_json_variant_by_key(v, "status"));
         z = sd_json_variant_ref(sd_json_variant_by_key(w, SD_ID128_TO_STRING(mid)));
 
-        r = sd_json_variant_set_field_unsigned(&z, "goodAuthenticationCounter", counter);
+        r = sd_json_variant_set_field_unsigned(&z, counter_field, counter);
         if (r < 0)
                 return r;
 
-        r = sd_json_variant_set_field_unsigned(&z, "lastGoodAuthenticationUSec", usec);
+        r = sd_json_variant_set_field_unsigned(&z, usec_field, usec);
         if (r < 0)
                 return r;
 
@@ -1218,61 +1157,32 @@ int user_record_good_authentication(UserRecord *h) {
         if (r < 0)
                 return r;
 
-        h->good_authentication_counter = counter;
-        h->last_good_authentication_usec = usec;
+        *p_counter = counter;
+        *p_usec = usec;
         h->mask |= USER_RECORD_STATUS;
         return json_variant_unref_and_replace(h->json, v);
 }
 
-int user_record_bad_authentication(UserRecord *h) {
-        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL, *w = NULL, *z = NULL;
-        uint64_t counter, usec;
-        sd_id128_t mid;
-        int r;
-
+int user_record_good_authentication(UserRecord *h) {
         assert(h);
 
-        switch (h->bad_authentication_counter) {
-        case UINT64_MAX:
-                counter = 1;
-                break;
-        case UINT64_MAX-1:
-                counter = h->bad_authentication_counter; /* saturate */
-                break;
-        default:
-                counter = h->bad_authentication_counter + 1;
-        }
+        return user_record_count_authentication(
+                        h,
+                        "goodAuthenticationCounter",
+                        "lastGoodAuthenticationUSec",
+                        &h->good_authentication_counter,
+                        &h->last_good_authentication_usec);
+}
 
-        usec = now(CLOCK_REALTIME);
+int user_record_bad_authentication(UserRecord *h) {
+        assert(h);
 
-        r = sd_id128_get_machine(&mid);
-        if (r < 0)
-                return r;
-
-        v = sd_json_variant_ref(h->json);
-        w = sd_json_variant_ref(sd_json_variant_by_key(v, "status"));
-        z = sd_json_variant_ref(sd_json_variant_by_key(w, SD_ID128_TO_STRING(mid)));
-
-        r = sd_json_variant_set_field_unsigned(&z, "badAuthenticationCounter", counter);
-        if (r < 0)
-                return r;
-
-        r = sd_json_variant_set_field_unsigned(&z, "lastBadAuthenticationUSec", usec);
-        if (r < 0)
-                return r;
-
-        r = sd_json_variant_set_field(&w, SD_ID128_TO_STRING(mid), z);
-        if (r < 0)
-                return r;
-
-        r = sd_json_variant_set_field(&v, "status", w);
-        if (r < 0)
-                return r;
-
-        h->bad_authentication_counter = counter;
-        h->last_bad_authentication_usec = usec;
-        h->mask |= USER_RECORD_STATUS;
-        return json_variant_unref_and_replace(h->json, v);
+        return user_record_count_authentication(
+                        h,
+                        "badAuthenticationCounter",
+                        "lastBadAuthenticationUSec",
+                        &h->bad_authentication_counter,
+                        &h->last_bad_authentication_usec);
 }
 
 int user_record_ratelimit(UserRecord *h) {
