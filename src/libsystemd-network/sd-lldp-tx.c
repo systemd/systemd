@@ -559,7 +559,7 @@ static usec_t lldp_tx_get_delay(sd_lldp_tx *lldp_tx) {
         assert(lldp_tx);
 
         return usec_add(lldp_tx->fast_tx > 0 ? LLDP_FAST_TX_INTERVAL_USEC : LLDP_TX_INTERVAL_USEC,
-                        (usec_t) random_u64() % LLDP_TX_JITTER_USEC);
+                        random_u64_range(LLDP_TX_JITTER_USEC));
 }
 
 static int lldp_tx_reset_timer(sd_lldp_tx *lldp_tx) {

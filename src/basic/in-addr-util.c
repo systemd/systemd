@@ -290,7 +290,7 @@ int in_addr_random_prefix(
                 c = be32toh(u->in.s_addr);
                 c &= ((UINT32_C(1) << prefixlen_fixed_part) - 1) << (32 - prefixlen_fixed_part);
 
-                random_bytes(&n, sizeof(n));
+                n = random_u32();
                 n &= ((UINT32_C(1) << (prefixlen - prefixlen_fixed_part)) - 1) << (32 - prefixlen);
 
                 u->in.s_addr = htobe32(n | c);

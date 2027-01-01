@@ -209,7 +209,7 @@ static int ipv4acd_set_next_wakeup(sd_ipv4acd *acd, usec_t usec, usec_t random_u
         next_timeout = usec;
 
         if (random_usec > 0)
-                next_timeout += (usec_t) random_u64() % random_usec;
+                next_timeout += random_u64_range(random_usec);
 
         assert_se(sd_event_now(acd->event, CLOCK_BOOTTIME, &time_now) >= 0);
 

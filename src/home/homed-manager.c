@@ -644,8 +644,7 @@ static int manager_acquire_uid(
                         break;
 
                 case PHASE_RANDOM:
-                        random_bytes(&candidate, sizeof(candidate));
-                        candidate = UID_CLAMP_INTO_HOME_RANGE(candidate);
+                        candidate = UID_CLAMP_INTO_HOME_RANGE(random_u32());
                         break;
 
                 default:

@@ -2381,10 +2381,8 @@ static void check_nv_index_read(Tpm2Context *c) {
         nv_handle = tpm2_handle_free(nv_handle);
 
         /* Test reading of a payload with the size of the reported TPM2_PT_NV_BUFFER_MAX. */
-        _cleanup_free_ void *payload2 = malloc(c->max_nv_buffer_size);
-        ASSERT_NOT_NULL(payload2);
-        random_bytes(payload2, c->max_nv_buffer_size);
-        struct iovec data2 = IOVEC_MAKE(payload2, c->max_nv_buffer_size);
+        _cleanup_(iovec_done) struct iovec data2 = {};
+        ASSERT_OK(random_bytes_allocate_iovec(c->max_nv_buffer_size, &data2));
         ASSERT_OK_ZERO(tpm2_define_data_nv_index(c, /* session= */ NULL, /* requested_nv_index= */ 0, &data2, &nv_index, &nv_handle));
         ASSERT_NE(nv_index, 0U);
         ASSERT_NOT_NULL(nv_handle);
