@@ -1156,7 +1156,7 @@ int mac_selinux_label_context_new(const char *root, LabelContext **ret) {
                 return log_debug_errno(saved_errno, "Failed to open SELinux label database for alternate root '%s': %m", root);
 
         r = label_ops_set(&selinux_label_ops);
-        if (r < 0 && r != -EBUSY)
+        if (r < 0)
                 return r;
 
         _cleanup_free_ LabelContext *c = new(LabelContext, 1);
