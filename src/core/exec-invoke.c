@@ -92,7 +92,7 @@
 #include "terminal-util.h"
 #include "uid-range.h"
 #include "user-util.h"
-#include "utmp-wtmp.h"
+#include "utmp-wtmp.h" /* IWYU pragma: keep */
 #include "vpick.h"
 
 #define IDLE_TIMEOUT_USEC (5*USEC_PER_SEC)

@@ -10,13 +10,13 @@
 #include "fs-util.h"
 #include "hostname-setup.h"
 #include "io-util.h"
-#include "path-util.h"
+#include "path-util.h" /* IWYU pragma: keep */
 #include "string-util.h"
 #include "strv.h"
 #include "terminal-util.h"
 #include "time-util.h"
 #include "user-util.h"
-#include "utmp-wtmp.h"
+#include "utmp-wtmp.h" /* IWYU pragma: keep */
 #include "wall.h"
 
 #if ENABLE_UTMP || ENABLE_LOGIND
