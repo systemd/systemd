@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <sys/socket.h>
+#include <sys/stat.h>
 
 #include "fd-util.h"
+#include "label-util.h"
 #include "log.h"
 #include "pidref.h"
 #include "selinux-util.h"
@@ -69,6 +71,25 @@ static void test_reinit(void) {
 
         /* Invoking it again without prior initialization must be safe too */
         mac_selinux_finish();
+}
+
+static void test_lazy(void) {
+        static const LabelOps other_label_ops = {};
+
+        log_info("============ %s ==========", __func__);
+
+        if (!mac_selinux_use())
+                return (void) log_tests_skipped("SELinux is not available");
+
+        /* The label operations must be installed right away, and be gone again afterwards */
+        ASSERT_OK(mac_selinux_init_lazy());
+        ASSERT_ERROR(label_ops_set(&other_label_ops), EBUSY);
+        ASSERT_OK(label_ops_pre(AT_FDCWD, "/run/systemd", S_IFDIR, /* label_context= */ NULL));
+        ASSERT_OK(label_ops_post(AT_FDCWD, "/run/systemd", /* created= */ false, /* label_context= */ NULL));
+        mac_selinux_finish();
+
+        ASSERT_OK(label_ops_set(&other_label_ops));
+        label_ops_reset(&other_label_ops);
 }
 
 static void test_misc(const char* fname) {
@@ -146,6 +167,7 @@ int main(int argc, char **argv) {
         test_create_file_prepare(path);
         test_cleanup();
         test_reinit();
+        test_lazy();
 
         return 0;
 }
