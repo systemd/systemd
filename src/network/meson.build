@@ -201,7 +201,6 @@ executables += [
                 ],
                 'dependencies' : [
                         libbpf_cflags,
-                        libselinux_cflags,
                 ],
                 'bpf_programs': [
                         'sysctl-monitor',
