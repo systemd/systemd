@@ -22,7 +22,6 @@
 #include "networkd-setlink.h"
 #include "networkd-sriov.h"
 #include "networkd-wiphy.h"
-#include "ordered-set.h"
 #include "set.h"
 #include "socket-util.h"
 #include "string-util.h"
@@ -601,13 +600,13 @@ static int link_is_ready_to_set_link(Link *link, Request *req) {
                                 return false;
                         m = link->network->batadv->ifindex;
                 } else if (link->network->bond) {
-                        if (ordered_set_contains(link->manager->request_queue, &req_mac))
+                        if (set_contains(link->manager->request_queue, &req_mac))
                                 return false;
                         if (!netdev_is_ready(link->network->bond))
                                 return false;
                         m = link->network->bond->ifindex;
                 } else if (link->network->bridge) {
-                        if (ordered_set_contains(link->manager->request_queue, &req_mac))
+                        if (set_contains(link->manager->request_queue, &req_mac))
                                 return false;
                         if (!netdev_is_ready(link->network->bridge))
                                 return false;
@@ -656,22 +655,22 @@ static int link_is_ready_to_set_link(Link *link, Request *req) {
                 break;
         }
         case REQUEST_TYPE_SET_LINK_MTU: {
-                if (ordered_set_contains(link->manager->request_queue,
-                                         &(const Request) {
-                                                 .link = link,
-                                                 .type = REQUEST_TYPE_SET_LINK_IPOIB,
-                                         }))
+                if (set_contains(link->manager->request_queue,
+                                 &(const Request) {
+                                         .link = link,
+                                         .type = REQUEST_TYPE_SET_LINK_IPOIB,
+                                 }))
                         return false;
 
                 /* Changing FD mode may affect MTU.
                  * See https://docs.kernel.org/networking/can.html#can-fd-flexible-data-rate-driver-support
                  *   MTU = 16 (CAN_MTU)   => Classical CAN device
                  *   MTU = 72 (CANFD_MTU) => CAN FD capable device */
-                if (ordered_set_contains(link->manager->request_queue,
-                                         &(const Request) {
-                                                 .link = link,
-                                                 .type = REQUEST_TYPE_SET_LINK_CAN,
-                                         }))
+                if (set_contains(link->manager->request_queue,
+                                 &(const Request) {
+                                         .link = link,
+                                         .type = REQUEST_TYPE_SET_LINK_CAN,
+                                 }))
                         return false;
 
                 /* Now, it is ready to set MTU, but before setting, adjust requested MTU. */
