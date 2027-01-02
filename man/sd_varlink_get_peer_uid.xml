@@ -1,0 +1,176 @@
+<?xml version='1.0'?>
+<!DOCTYPE refentry PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+  "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd">
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+
+<refentry id="sd_varlink_get_peer_uid" xmlns:xi="http://www.w3.org/2001/XInclude">
+
+  <refentryinfo>
+    <title>sd_varlink_get_peer_uid</title>
+    <productname>systemd</productname>
+  </refentryinfo>
+
+  <refmeta>
+    <refentrytitle>sd_varlink_get_peer_uid</refentrytitle>
+    <manvolnum>3</manvolnum>
+  </refmeta>
+
+  <refnamediv>
+    <refname>sd_varlink_get_peer_uid</refname>
+    <refname>sd_varlink_get_peer_gid</refname>
+    <refname>sd_varlink_get_peer_pid</refname>
+    <refname>sd_varlink_get_peer_pidfd</refname>
+
+    <refpurpose>Query the credentials of the peer of a Varlink connection</refpurpose>
+  </refnamediv>
+
+  <refsynopsisdiv>
+    <funcsynopsis>
+      <funcsynopsisinfo>#include &lt;systemd/sd-varlink.h&gt;</funcsynopsisinfo>
+
+      <funcprototype>
+        <funcdef>int <function>sd_varlink_get_peer_uid</function></funcdef>
+        <paramdef>sd_varlink *<parameter>link</parameter></paramdef>
+        <paramdef>uid_t *<parameter>ret</parameter></paramdef>
+      </funcprototype>
+
+      <funcprototype>
+        <funcdef>int <function>sd_varlink_get_peer_gid</function></funcdef>
+        <paramdef>sd_varlink *<parameter>link</parameter></paramdef>
+        <paramdef>gid_t *<parameter>ret</parameter></paramdef>
+      </funcprototype>
+
+      <funcprototype>
+        <funcdef>int <function>sd_varlink_get_peer_pid</function></funcdef>
+        <paramdef>sd_varlink *<parameter>link</parameter></paramdef>
+        <paramdef>pid_t *<parameter>ret</parameter></paramdef>
+      </funcprototype>
+
+      <funcprototype>
+        <funcdef>int <function>sd_varlink_get_peer_pidfd</function></funcdef>
+        <paramdef>sd_varlink *<parameter>link</parameter></paramdef>
+      </funcprototype>
+    </funcsynopsis>
+  </refsynopsisdiv>
+
+  <refsect1>
+    <title>Description</title>
+
+    <para><function>sd_varlink_get_peer_uid()</function> and
+    <function>sd_varlink_get_peer_gid()</function> return the <emphasis>effective</emphasis> UID and the
+    <emphasis>effective</emphasis> GID of the peer of the specified Varlink connection, as reported by the
+    kernel via the <constant>SO_PEERCRED</constant> socket option, see <citerefentry
+    project='man-pages'><refentrytitle>unix</refentrytitle><manvolnum>7</manvolnum></citerefentry>. The real,
+    saved and file system UIDs and GIDs of the peer are not available, and neither are its supplementary
+    groups. When checking whether the peer runs under the caller's own identity, compare the returned UID
+    with the result of <citerefentry
+    project='man-pages'><refentrytitle>geteuid</refentrytitle><manvolnum>2</manvolnum></citerefentry>, not
+    <function>getuid()</function>.</para>
+
+    <para><function>sd_varlink_get_peer_pid()</function> returns the PID of the peer, acquired the same
+    way. Since PIDs may be reused once a process has exited, it is recommended to use
+    <function>sd_varlink_get_peer_pidfd()</function> instead, which returns a PID file descriptor referencing
+    the peer process, acquired via the <constant>SO_PEERPIDFD</constant> socket option. See <citerefentry
+    project='man-pages'><refentrytitle>pidfd_open</refentrytitle><manvolnum>2</manvolnum></citerefentry> for
+    details about PID file descriptors. The returned file descriptor remains owned by the connection object
+    and must not be closed by the caller. It should be duplicated if it shall be used beyond the lifetime of
+    the connection object.</para>
+
+    <para>The kernel records the credentials when the connection is established, and they do not change if
+    the peer later changes its credentials or passes the connection to another process. On the server side of
+    a connection they are those of the process that invoked <citerefentry
+    project='man-pages'><refentrytitle>connect</refentrytitle><manvolnum>2</manvolnum></citerefentry>. On the
+    client side they are those of the process that invoked <citerefentry
+    project='man-pages'><refentrytitle>listen</refentrytitle><manvolnum>2</manvolnum></citerefentry> on the
+    socket. If socket activation is used the latter is typically the service manager, not the service
+    itself. For connections established via <citerefentry
+    project='man-pages'><refentrytitle>socketpair</refentrytitle><manvolnum>2</manvolnum></citerefentry> they
+    are those of the process that created the socket pair.</para>
+
+    <para>UIDs and GIDs are translated to the user namespace of the calling process. If the peer's UID or GID
+    is not mapped there, the kernel reports the overflow UID or GID (typically 65534) instead.</para>
+
+    <para>The UID, GID and PID are not necessarily supplied by the kernel for the connection itself, in two
+    cases:</para>
+
+    <itemizedlist>
+      <listitem><para>If credentials were explicitly specified when the connection object was created, via the
+      <parameter>override_ucred</parameter> parameter of
+      <citerefentry><refentrytitle>sd_varlink_connect_fd_pair</refentrytitle><manvolnum>3</manvolnum></citerefentry>
+      or <function>sd_varlink_server_add_connection_pair()</function>, they are returned as
+      specified.</para></listitem>
+
+      <listitem><para>If <function>sd_varlink_server_add_connection_stdio()</function> is used and both
+      standard input and standard output are pipes or FIFOs with the same ownership, the UID and GID owning
+      them are returned. The PID is not available in this case.</para></listitem>
+    </itemizedlist>
+
+    <para><function>sd_varlink_get_peer_pidfd()</function> does not take such overridden credentials into
+    account, it always queries the kernel.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Return Value</title>
+
+    <para>On success, <function>sd_varlink_get_peer_uid()</function>,
+    <function>sd_varlink_get_peer_gid()</function> and <function>sd_varlink_get_peer_pid()</function> return a
+    non-negative integer, and <function>sd_varlink_get_peer_pidfd()</function> returns a file descriptor. On
+    failure, they return a negative errno-style error code.</para>
+
+    <refsect2>
+      <title>Errors</title>
+
+      <para>Returned errors may indicate the following problems:</para>
+
+      <variablelist>
+        <varlistentry>
+          <term><constant>-EINVAL</constant></term>
+
+          <listitem><para>An argument is invalid.</para></listitem>
+        </varlistentry>
+
+        <varlistentry>
+          <term><constant>-EBADF</constant></term>
+
+          <listitem><para>The connection uses separate file descriptors for input and output, and (except for
+          <function>sd_varlink_get_peer_pidfd()</function>) no credentials were explicitly specified for
+          it.</para></listitem>
+        </varlistentry>
+
+        <varlistentry>
+          <term><constant>-ENODATA</constant></term>
+
+          <listitem><para>The requested credential is not known, for example because the connection socket is not
+          an <constant>AF_UNIX</constant> socket. <function>sd_varlink_get_peer_uid()</function>,
+          <function>sd_varlink_get_peer_gid()</function> and <function>sd_varlink_get_peer_pid()</function>
+          also return this if the peer process is not visible in the PID namespace of the calling
+          process.</para></listitem>
+        </varlistentry>
+      </variablelist>
+    </refsect2>
+  </refsect1>
+
+  <xi:include href="libsystemd-pkgconfig.xml" />
+
+  <refsect1>
+    <title>History</title>
+    <para><function>sd_varlink_get_peer_uid()</function>,
+    <function>sd_varlink_get_peer_gid()</function>,
+    <function>sd_varlink_get_peer_pid()</function>, and
+    <function>sd_varlink_get_peer_pidfd()</function> were added in version 257.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>See Also</title>
+
+    <para><simplelist type="inline">
+      <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sd-varlink</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sd_varlink_server_new</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sd_varlink_connect_address</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sd_bus_creds_get_pid</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
+      <member><citerefentry project='man-pages'><refentrytitle>unix</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+    </simplelist></para>
+  </refsect1>
+
+</refentry>

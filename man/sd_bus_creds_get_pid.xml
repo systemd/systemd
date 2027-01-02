@@ -322,8 +322,30 @@
     and <function>sd_bus_creds_get_fsgid()</function> the file system
     GID.</para>
 
+    <para>Note that for credentials of IPC peers it is the <emphasis>effective</emphasis> UID that is
+    determined securely, both on direct connections (where it is acquired via
+    <constant>SO_PEERCRED</constant>, see <citerefentry
+    project='man-pages'><refentrytitle>unix</refentrytitle><manvolnum>7</manvolnum></citerefentry>) and when
+    reported by the bus driver. Authorization decisions should hence be based on
+    <function>sd_bus_creds_get_euid()</function>, and the returned UID should be compared with the result of
+    <citerefentry
+    project='man-pages'><refentrytitle>geteuid</refentrytitle><manvolnum>2</manvolnum></citerefentry> (rather
+    than <function>getuid()</function>) when checking whether the peer runs under the caller's own
+    identity. The real, saved and file system UIDs and GIDs of IPC peers are only available if
+    <constant>SD_BUS_CREDS_AUGMENT</constant> is used, and are thus not suitable for authorization decisions,
+    see
+    <citerefentry><refentrytitle>sd_bus_creds_new_from_pid</refentrytitle><manvolnum>3</manvolnum></citerefentry>.</para>
+
+    <para>The effective GID is determined securely on direct connections only. The bus driver does not report
+    it separately, hence for clients on a message bus it is only available via
+    <constant>SD_BUS_CREDS_AUGMENT</constant>, too.</para>
+
     <para><function>sd_bus_creds_get_supplementary_gids()</function>
-    will retrieve the supplementary GIDs list.</para>
+    will retrieve the supplementary GIDs list. If the list was acquired from the bus driver it also includes
+    the primary GID of the peer, without any indication which one it is. If it was acquired from a direct
+    connection or from <filename>/proc/</filename>, it contains the primary GID only if that GID is also
+    listed among the supplementary groups of the process. When checking for group membership of a peer on a
+    direct connection, check the effective GID in addition to this list.</para>
 
     <para><function>sd_bus_creds_get_comm()</function> will retrieve the
     comm field (truncated name of the executable, as stored in

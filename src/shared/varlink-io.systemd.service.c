@@ -88,7 +88,7 @@ int varlink_method_set_log_level(sd_varlink *link, sd_json_variant *parameters, 
         if (r < 0)
                 return r;
 
-        if (uid != 0 && uid != getuid())
+        if (uid != 0 && uid != geteuid())
                 return sd_varlink_error(link, SD_VARLINK_ERROR_PERMISSION_DENIED, parameters);
 
         log_debug("Received io.systemd.service.SetLogLevel(%i)", level);
@@ -135,7 +135,7 @@ int varlink_method_get_environment(sd_varlink *link, sd_json_variant *parameters
 
         /* Don't hand out environment block to arbitrary clients, in some cases people might make the mistake
          * of passing secrets via env vars */
-        if (uid != 0 && uid != getuid())
+        if (uid != 0 && uid != geteuid())
                 return sd_varlink_error(link, SD_VARLINK_ERROR_PERMISSION_DENIED, parameters);
 
         log_debug("Received io.systemd.service.GetEnvironment()");

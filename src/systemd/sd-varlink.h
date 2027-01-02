@@ -62,8 +62,8 @@ __extension__ typedef enum _SD_ENUM_TYPE_S64(sd_varlink_method_flags_t) {
 } sd_varlink_method_flags_t;
 
 __extension__ typedef enum _SD_ENUM_TYPE_S64(sd_varlink_server_flags_t) {
-        SD_VARLINK_SERVER_ROOT_ONLY               = 1 << 0, /* Only accessible by root */
-        SD_VARLINK_SERVER_MYSELF_ONLY             = 1 << 1, /* Only accessible by our own UID */
+        SD_VARLINK_SERVER_ROOT_ONLY               = 1 << 0, /* Only accessible by root (checks effective UID) */
+        SD_VARLINK_SERVER_MYSELF_ONLY             = 1 << 1, /* Only accessible by our own effective UID */
         SD_VARLINK_SERVER_ACCOUNT_UID             = 1 << 2, /* Do per user accounting */
         SD_VARLINK_SERVER_INHERIT_USERDATA        = 1 << 3, /* Initialize Varlink connection userdata from sd_varlink_server userdata */
         SD_VARLINK_SERVER_INPUT_SENSITIVE         = 1 << 4, /* Automatically mark all connection input as sensitive */
@@ -260,6 +260,8 @@ void* sd_varlink_get_userdata(sd_varlink *v);
  * of objects and terminate. */
 int sd_varlink_set_sentinel(sd_varlink *v, const char *error_id);
 
+/* Query the credentials of the peer, as per SO_PEERCRED/SO_PEERPIDFD. Note that these are the effective
+ * UID/GID (not the real ones), at the time the connection was established. */
 int sd_varlink_get_peer_uid(sd_varlink *v, uid_t *ret);
 int sd_varlink_get_peer_gid(sd_varlink *v, gid_t *ret);
 int sd_varlink_get_peer_pid(sd_varlink *v, pid_t *ret);

@@ -711,8 +711,9 @@ _public_ int sd_bus_query_sender_privilege(sd_bus_message *m, int capability) {
         }
 
         /* Now, check the UID, but only if the capability check wasn't
-         * sufficient */
-        our_uid = getuid();
+         * sufficient. Note that the peer UID we get from the kernel and the bus driver is the effective one,
+         * hence compare with our own effective UID, too. */
+        our_uid = geteuid();
         if (our_uid != 0 || !know_caps || capability < 0) {
                 uid_t sender_uid;
 

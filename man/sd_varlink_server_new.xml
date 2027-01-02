@@ -46,21 +46,27 @@
 
     <itemizedlist>
       <listitem><para><constant>SD_VARLINK_SERVER_ROOT_ONLY</constant>: only allow connections from UID 0
-      (i.e. the root user). This has two effects: any incoming connections is authenticated via
-      <constant>SO_PEERCRED</constant> ensuring the UID reported by the kernel is zero. If this check fails
-      the connection is immediately terminated. Moreover, when binding a socket inode in the file system, the
-      access mode is set to 0600 (rather than 0666). If this option is used connections on
-      non-<constant>AF_UNIX</constant> sockets or via pipes are never permitted.</para></listitem>
+      (i.e. the root user). This has two effects: any incoming connection is authenticated via
+      <constant>SO_PEERCRED</constant> ensuring the effective UID reported by the kernel is zero. If this
+      check fails the connection is immediately terminated. Moreover, when binding a socket inode in the file
+      system, the access mode defaults to 0644 (rather than 0666), see
+      <citerefentry><refentrytitle>sd_varlink_server_listen_address</refentrytitle><manvolnum>3</manvolnum></citerefentry>.
+      If this option is used connections on non-<constant>AF_UNIX</constant> sockets or via pipes are not
+      permitted, unless peer credentials are explicitly supplied when the connection is added to the server,
+      or are derived from the ownership of the pipes by
+      <function>sd_varlink_server_add_connection_stdio()</function>. See
+      <citerefentry><refentrytitle>sd_varlink_get_peer_uid</refentrytitle><manvolnum>3</manvolnum></citerefentry>
+      for details about peer credentials.</para></listitem>
 
       <listitem><para><constant>SD_VARLINK_SERVER_MYSELF_ONLY</constant>: this is very similar to
-      <constant>SD_VARLINK_SERVER_ROOT_ONLY</constant> but enforces that the connecting client's UID must
-      match the server's UID (i.e. the UID this function is invoked as). For servers that run as UID 0 the
-      flags are equivalent. If both flags are specified in combination, connections are allowed by both UID 0
+      <constant>SD_VARLINK_SERVER_ROOT_ONLY</constant> but enforces that the connecting client's effective UID
+      must match the server's effective UID at the time the connection comes in. For servers that run as UID
+      0 the flags are equivalent. If both flags are specified in combination, connections are allowed by both UID 0
       and the server's own UID.</para></listitem>
 
       <listitem><para><constant>SD_VARLINK_SERVER_ACCOUNT_UID</constant>: if set connection accounting per
-      client UID is enabled, and a limit on concurrent connections from the same UID is enforced. The limit can
-      be set via <function>sd_varlink_server_set_connections_per_uid_max()</function>, and defaults to 3/4th
+      effective client UID is enabled, and a limit on concurrent connections from the same UID is enforced. The
+      limit can be set via <function>sd_varlink_server_set_connections_per_uid_max()</function>, and defaults to 3/4th
       of the total concurrent connection limit, as settable via
       <function>sd_varlink_server_set_connections_max()</function>.</para></listitem>
 
@@ -145,6 +151,7 @@
     <para><simplelist type="inline">
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>sd-varlink</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sd_varlink_get_peer_uid</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>sd_varlink_server_set_idle_timeout</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
     </simplelist></para>
   </refsect1>

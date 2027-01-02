@@ -806,7 +806,7 @@ int varlink_check_peer_privilege(sd_varlink *link) {
         if (r < 0)
                 return r;
 
-        uid_t our_uid = getuid();
+        uid_t our_uid = geteuid(); /* The peer UID is the effective one, hence compare with our effective one */
         return peer_uid == our_uid ||
                 (our_uid != 0 && peer_uid == 0);
 }

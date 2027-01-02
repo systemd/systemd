@@ -1631,7 +1631,7 @@ int bus_unit_method_attach_processes(sd_bus_message *message, void *userdata, sd
         r = sd_bus_creds_get_euid(creds, &sender_uid);
         if (r < 0)
                 return r;
-        bool validate_ownership = sender_uid != 0 && sender_uid != getuid();
+        bool validate_ownership = sender_uid != 0 && sender_uid != geteuid();
 
         if (validate_ownership && !uid_is_valid(u->ref_uid)) /* process_is_owned_by_uid() requires a valid uid */
                 return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_ACCESS_DENIED,
@@ -1748,7 +1748,7 @@ int bus_unit_method_remove_subgroup(sd_bus_message *message, void *userdata, sd_
                 return r;
 
         /* Allow this only if the client is privileged, is us, or is the user of the unit itself. */
-        if (sender_uid != 0 && sender_uid != getuid() && sender_uid != u->ref_uid)
+        if (sender_uid != 0 && sender_uid != geteuid() && sender_uid != u->ref_uid)
                 return sd_bus_error_set(reterr_error, SD_BUS_ERROR_ACCESS_DENIED, "Client is not permitted to alter cgroup.");
 
         r = unit_remove_subcgroup(u, path);
