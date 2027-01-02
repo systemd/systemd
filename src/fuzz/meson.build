@@ -20,6 +20,9 @@ executables += [
                 'sources' : files('fuzz-pe-binary.c'),
                 'dependencies' : libopenssl_cflags,
         },
+        fuzz_template + {
+                'sources' : files('fuzz-terminal-response.c', 'fuzz-network.c'),
+        },
 ]
 
 # The following fuzzers do not work on oss-fuzz. See #11018.
