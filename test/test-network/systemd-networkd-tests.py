@@ -4142,6 +4142,63 @@ class NetworkdNetworkTests(unittest.TestCase, Utilities):
         check_output('ip link set dev test1 down')
         self.wait_online('test1:off', setup_state='unmanaged')
 
+    def test_ID_NET_MANAGED_BY_transition(self):
+        copy_network_unit(
+            '25-veth.netdev',
+            '25-dhcp-server-veth-peer.network',
+            '25-dhcp-client.network',
+        )
+        with open(os.path.join(network_unit_dir, '25-dhcp-client.network'), mode='a', encoding='utf-8') as f:
+            f.write('\nAddress=192.0.2.10/24\n')
+
+        start_networkd()
+        self.wait_online('veth-peer:carrier')
+        start_dnsmasq()
+        self.wait_online('veth99:routable', 'veth-peer:routable')
+        self.wait_address('veth99', r'inet 192\.0\.2\.10/24', ipv='-4')
+        self.wait_address('veth99', r'inet 192\.168\.5\.', ipv='-4')
+        self.wait_address('veth99', r'inet6 2600::[0-9a-f:]*/128', ipv='-6')
+
+        description = get_link_description('veth99')
+        self.assertIn('NetworkFile', description)
+        self.assertIn('DHCPv4Client', description)
+        self.assertIn('DHCPv6Client', description)
+        self.assertEqual(description['OnlineState'], 'online')
+
+        # Hand the managed interface over to another manager via ID_NET_MANAGED_BY.
+        with open(
+            os.path.join(network_unit_dir, '10-veth99-unmanaged.link'), mode='w', encoding='utf-8'
+        ) as f:
+            f.write(
+                '[Match]\n'
+                'Kind=veth\n'
+                'OriginalName=veth99\n\n'
+                '[Link]\n'
+                'NamePolicy=keep\n'
+                'Property=ID_NET_MANAGED_BY=hoge\n'
+            )
+        udevadm_reload()
+        udevadm_trigger('/sys/class/net/veth99')
+
+        self.wait_operstate('veth99', 'degraded', setup_state='unmanaged', setup_timeout=20)
+        self.wait_address_dropped('veth99', r'inet 192\.0\.2\.10/24', ipv='-4', timeout_sec=20)
+        self.wait_address_dropped('veth99', r'inet 192\.168\.5\.', ipv='-4', timeout_sec=20)
+        self.wait_address_dropped('veth99', r'inet6 2600::', ipv='-6', timeout_sec=20)
+
+        description = get_link_description('veth99')
+        self.assertNotIn('NetworkFile', description)
+        self.assertNotIn('DHCPv4Client', description)
+        self.assertNotIn('DHCPv6Client', description)
+        self.assertIsNone(description['OnlineState'])
+
+        # Removing ID_NET_MANAGED_BY returns the interface to networkd cleanly.
+        remove_network_unit('10-veth99-unmanaged.link')
+        udevadm_trigger('/sys/class/net/veth99')
+        self.wait_online('veth99:routable')
+        self.wait_address('veth99', r'inet 192\.0\.2\.10/24', ipv='-4')
+        self.wait_address('veth99', r'inet 192\.168\.5\.', ipv='-4')
+        self.wait_address('veth99', r'inet6 2600::[0-9a-f:]*/128', ipv='-6')
+
     def verify_address_static(
         self,
         label1: str,
