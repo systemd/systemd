@@ -2590,6 +2590,7 @@ static int reply_install_changes_and_free(
 static int method_enable_unit_files_generic(
                 sd_bus_message *message,
                 Manager *m,
+                const char *verb,
                 int (*call)(RuntimeScope scope, UnitFileFlags flags, const char *root_dir, char * const *files, InstallChange **changes, size_t *n_changes),
                 bool carries_install_info,
                 sd_bus_error *reterr_error) {
@@ -2625,7 +2626,7 @@ static int method_enable_unit_files_generic(
                 flags = unit_file_bools_to_flags(runtime, force);
         }
 
-        r = bus_verify_manage_unit_files_async(m, message, reterr_error);
+        r = bus_verify_manage_unit_files_async(m, message, verb, l, reterr_error);
         if (r < 0)
                 return r;
         if (r == 0)
@@ -2640,19 +2641,19 @@ static int method_enable_unit_files_generic(
 }
 
 static int method_enable_unit_files_with_flags(sd_bus_message *message, void *userdata, sd_bus_error *reterr_error) {
-        return method_enable_unit_files_generic(message, userdata, unit_file_enable, /* carries_install_info= */ true, reterr_error);
+        return method_enable_unit_files_generic(message, userdata, "enable", unit_file_enable, /* carries_install_info= */ true, reterr_error);
 }
 
 static int method_enable_unit_files(sd_bus_message *message, void *userdata, sd_bus_error *reterr_error) {
-        return method_enable_unit_files_generic(message, userdata, unit_file_enable, /* carries_install_info= */ true, reterr_error);
+        return method_enable_unit_files_generic(message, userdata, "enable", unit_file_enable, /* carries_install_info= */ true, reterr_error);
 }
 
 static int method_reenable_unit_files(sd_bus_message *message, void *userdata, sd_bus_error *reterr_error) {
-        return method_enable_unit_files_generic(message, userdata, unit_file_reenable, /* carries_install_info= */ true, reterr_error);
+        return method_enable_unit_files_generic(message, userdata, "reenable", unit_file_reenable, /* carries_install_info= */ true, reterr_error);
 }
 
 static int method_link_unit_files(sd_bus_message *message, void *userdata, sd_bus_error *reterr_error) {
-        return method_enable_unit_files_generic(message, userdata, unit_file_link, /* carries_install_info= */ false, reterr_error);
+        return method_enable_unit_files_generic(message, userdata, "link", unit_file_link, /* carries_install_info= */ false, reterr_error);
 }
 
 static int unit_file_preset_without_mode(RuntimeScope scope, UnitFileFlags flags, const char *root_dir, char * const *files, InstallChange **changes, size_t *n_changes) {
@@ -2660,11 +2661,11 @@ static int unit_file_preset_without_mode(RuntimeScope scope, UnitFileFlags flags
 }
 
 static int method_preset_unit_files(sd_bus_message *message, void *userdata, sd_bus_error *reterr_error) {
-        return method_enable_unit_files_generic(message, userdata, unit_file_preset_without_mode, /* carries_install_info= */ true, reterr_error);
+        return method_enable_unit_files_generic(message, userdata, "preset", unit_file_preset_without_mode, /* carries_install_info= */ true, reterr_error);
 }
 
 static int method_mask_unit_files(sd_bus_message *message, void *userdata, sd_bus_error *reterr_error) {
-        return method_enable_unit_files_generic(message, userdata, unit_file_mask, /* carries_install_info= */ false, reterr_error);
+        return method_enable_unit_files_generic(message, userdata, "mask", unit_file_mask, /* carries_install_info= */ false, reterr_error);
 }
 
 static int method_preset_unit_files_with_mode(sd_bus_message *message, void *userdata, sd_bus_error *reterr_error) {
@@ -2698,7 +2699,7 @@ static int method_preset_unit_files_with_mode(sd_bus_message *message, void *use
                         return -EINVAL;
         }
 
-        r = bus_verify_manage_unit_files_async(m, message, reterr_error);
+        r = bus_verify_manage_unit_files_async(m, message, "preset", l, reterr_error);
         if (r < 0)
                 return r;
         if (r == 0)
@@ -2715,6 +2716,7 @@ static int method_preset_unit_files_with_mode(sd_bus_message *message, void *use
 static int method_disable_unit_files_generic(
                 sd_bus_message *message,
                 Manager *m,
+                const char *verb,
                 int (*call)(RuntimeScope scope, UnitFileFlags flags, const char *root_dir, char * const *files, InstallChange **changes, size_t *n_changes),
                 bool carries_install_info,
                 sd_bus_error *reterr_error) {
@@ -2752,7 +2754,7 @@ static int method_disable_unit_files_generic(
                 flags = unit_file_bools_to_flags(runtime, /* force= */ false);
         }
 
-        r = bus_verify_manage_unit_files_async(m, message, reterr_error);
+        r = bus_verify_manage_unit_files_async(m, message, verb, l, reterr_error);
         if (r < 0)
                 return r;
         if (r == 0)
@@ -2767,19 +2769,19 @@ static int method_disable_unit_files_generic(
 }
 
 static int method_disable_unit_files_with_flags(sd_bus_message *message, void *userdata, sd_bus_error *reterr_error) {
-        return method_disable_unit_files_generic(message, userdata, unit_file_disable, /* carries_install_info= */ false, reterr_error);
+        return method_disable_unit_files_generic(message, userdata, "disable", unit_file_disable, /* carries_install_info= */ false, reterr_error);
 }
 
 static int method_disable_unit_files_with_flags_and_install_info(sd_bus_message *message, void *userdata, sd_bus_error *reterr_error) {
-        return method_disable_unit_files_generic(message, userdata, unit_file_disable, /* carries_install_info= */ true, reterr_error);
+        return method_disable_unit_files_generic(message, userdata, "disable", unit_file_disable, /* carries_install_info= */ true, reterr_error);
 }
 
 static int method_disable_unit_files(sd_bus_message *message, void *userdata, sd_bus_error *reterr_error) {
-        return method_disable_unit_files_generic(message, userdata, unit_file_disable, /* carries_install_info= */ false, reterr_error);
+        return method_disable_unit_files_generic(message, userdata, "disable", unit_file_disable, /* carries_install_info= */ false, reterr_error);
 }
 
 static int method_unmask_unit_files(sd_bus_message *message, void *userdata, sd_bus_error *reterr_error) {
-        return method_disable_unit_files_generic(message, userdata, unit_file_unmask, /* carries_install_info= */ false, reterr_error);
+        return method_disable_unit_files_generic(message, userdata, "unmask", unit_file_unmask, /* carries_install_info= */ false, reterr_error);
 }
 
 static int method_revert_unit_files(sd_bus_message *message, void *userdata, sd_bus_error *reterr_error) {
@@ -2795,7 +2797,7 @@ static int method_revert_unit_files(sd_bus_message *message, void *userdata, sd_
         if (r < 0)
                 return r;
 
-        r = bus_verify_manage_unit_files_async(m, message, reterr_error);
+        r = bus_verify_manage_unit_files_async(m, message, "revert", l, reterr_error);
         if (r < 0)
                 return r;
         if (r == 0)
@@ -2826,7 +2828,7 @@ static int method_set_default_target(sd_bus_message *message, void *userdata, sd
         if (r < 0)
                 return r;
 
-        r = bus_verify_manage_unit_files_async(m, message, reterr_error);
+        r = bus_verify_manage_unit_files_async(m, message, "set-default", STRV_MAKE(name), reterr_error);
         if (r < 0)
                 return r;
         if (r == 0)
@@ -2869,7 +2871,7 @@ static int method_preset_all_unit_files(sd_bus_message *message, void *userdata,
                         return -EINVAL;
         }
 
-        r = bus_verify_manage_unit_files_async(m, message, reterr_error);
+        r = bus_verify_manage_unit_files_async(m, message, "preset-all", /* units= */ NULL, reterr_error);
         if (r < 0)
                 return r;
         if (r == 0)
@@ -2895,12 +2897,6 @@ static int method_add_dependency_unit_files(sd_bus_message *message, void *userd
 
         assert(message);
 
-        r = bus_verify_manage_unit_files_async(m, message, reterr_error);
-        if (r < 0)
-                return r;
-        if (r == 0)
-                return 1; /* No authorization for now, but the async polkit stuff will call us again when it has it */
-
         r = sd_bus_message_read_strv(message, &l);
         if (r < 0)
                 return r;
@@ -2914,6 +2910,12 @@ static int method_add_dependency_unit_files(sd_bus_message *message, void *userd
         dep = unit_dependency_from_string(type);
         if (dep < 0 || !IN_SET(dep, UNIT_WANTS, UNIT_REQUIRES))
                 return -EINVAL;
+
+        r = bus_verify_manage_unit_files_async(m, message, "add-dependency", l, reterr_error);
+        if (r < 0)
+                return r;
+        if (r == 0)
+                return 1; /* No authorization for now, but the async polkit stuff will call us again when it has it */
 
         r = unit_file_add_dependency(m->runtime_scope, flags, /* root_dir= */ NULL, l, target, dep, &changes, &n_changes);
         manager_unit_files_changed(m, changes, n_changes);

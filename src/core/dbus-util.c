@@ -180,16 +180,78 @@ int bus_verify_manage_units_async(Manager *manager, sd_bus_message *call, const 
                         reterr_error);
 }
 
-int bus_verify_manage_unit_files_async(Manager *m, sd_bus_message *call, sd_bus_error *reterr_error) {
+static int bus_verify_manage_unit_files_one_async(
+                Manager *m,
+                sd_bus_message *call,
+                const char *verb,
+                const char *unit,
+                sd_bus_error *reterr_error) {
+
+        _cleanup_strv_free_ char **details = NULL;
+        int r;
+
         assert(m);
         assert(call);
+
+        /* Note that the unit file name is passed on as specified by the client. In particular, if a path
+         * is specified we do not reduce it to the file name, so that rules matching on the unit name
+         * cannot be tricked into allowing linking in arbitrary unit files from elsewhere. */
+        const UnitPolkitDetails d = {
+                .id = unit,
+                .verb = verb,
+        };
+
+        r = unit_polkit_details(&d, &details);
+        if (r < 0)
+                return r;
 
         return bus_verify_polkit_async(
                         call,
                         "org.freedesktop.systemd1.manage-unit-files",
-                        /* details= */ NULL,
+                        (const char**) details,
                         &m->polkit_registry,
                         reterr_error);
+}
+
+int bus_verify_manage_unit_files_async(
+                Manager *m,
+                sd_bus_message *call,
+                const char *verb,
+                char * const *units,
+                sd_bus_error *reterr_error) {
+
+        int r;
+
+        assert(m);
+        assert(call);
+
+        if (strv_isempty(units))
+                return bus_verify_manage_unit_files_one_async(m, call, verb, /* unit= */ NULL, reterr_error);
+
+        /* Callers without privileges get a polkit query for each unit file (see below), and every answer
+         * restarts the processing of the message, so bound the work they can ask for. */
+        if (strv_length(units) > MANAGER_MAX_POLKIT_NAMES) {
+                r = sd_bus_query_sender_privilege(call, /* capability= */ -1);
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        return sd_bus_error_setf(
+                                        reterr_error, SD_BUS_ERROR_LIMITS_EXCEEDED,
+                                        "Too many unit files, at most %u are allowed without privileges.",
+                                        (unsigned) MANAGER_MAX_POLKIT_NAMES);
+        }
+
+        /* Query polkit for each unit file individually, so that polkit rules can make decisions on a per
+         * unit basis. If a query is still pending (r == 0) we return, and are called again once polkit
+         * replied, at which point the results for the units already checked are found in the cache of the
+         * query. If any unit is denied, the whole operation is denied. */
+        STRV_FOREACH(unit, units) {
+                r = bus_verify_manage_unit_files_one_async(m, call, verb, *unit, reterr_error);
+                if (r <= 0)
+                        return r;
+        }
+
+        return 1;
 }
 
 int bus_verify_reload_daemon_async(Manager *m, sd_bus_message *call, sd_bus_error *reterr_error) {
