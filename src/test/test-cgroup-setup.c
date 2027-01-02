@@ -423,6 +423,11 @@ TEST(cg_kill_recursive_deep) {
         siginfo_t si;
         int r;
 
+        /* The time the kernel needs to create a cgroup grows with its depth, hence setting up the chain takes
+         * 20s or more. */
+        if (!slow_tests_enabled())
+                return (void) log_tests_skipped("slow tests are disabled");
+
         /* cg_kill_recursive() goes down at most 2048 levels. Put a process at the deepest level it visits and
          * one just below it, both with paths longer than PATH_MAX. The walk holds one fd per level. */
         (void) rlimit_nofile_bump(-1);
