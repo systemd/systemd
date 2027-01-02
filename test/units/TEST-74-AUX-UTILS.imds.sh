@@ -190,6 +190,7 @@ assert_eq "$(cat "$WORK_DIR/flaky.out")" "{}"
 assert_eq "$(cat /run/credstore/firstboot.hostname)" "piff"
 assert_eq "$(cat /run/credstore/acredtest)" "avalue"
 test ! -e /run/credstore/ssh.authorized_keys.root
+assert_eq "$(stat -c %u:%a /run/systemd/imds/userdata)" "0:400"
 
 # A failed public address lookup fails the import, like any other well-known key lookup. Use a key with a
 # value which is not an IP address.
