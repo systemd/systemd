@@ -11,7 +11,7 @@ typedef enum CopyFlags {
         COPY_CRTIME                       = 1 << 4,  /* Generate a user.crtime_usec xattr off the source crtime if there is one, on copying */
         COPY_SIGINT                       = 1 << 5,  /* Check for SIGINT regularly and return EINTR if seen (caller needs to block SIGINT) */
         COPY_SIGTERM                      = 1 << 6,  /* ditto, but for SIGTERM */
-        COPY_MAC_CREATE                   = 1 << 7,  /* Create files with the correct MAC label (currently SELinux only) */
+        COPY_MAC_CREATE                   = 1 << 7,  /* Create files with the correct MAC label */
         COPY_HARDLINKS                    = 1 << 8,  /* Try to reproduce hard links */
         COPY_FSYNC                        = 1 << 9,  /* fsync() after we are done */
         COPY_FSYNC_FULL                   = 1 << 10, /* fsync_full() after we are done */

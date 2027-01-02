@@ -43,7 +43,6 @@
 #include "path-util.h"
 #include "pidref.h"
 #include "process-util.h"
-#include "selinux-util.h"
 #include "socket-util.h"
 #include "sort-util.h"
 #include "stat-util.h"
@@ -1172,13 +1171,15 @@ static int clone_device_node(const char *node, const char *temporary_mount, bool
 
         /* First, try to create device node properly */
         if (*make_devnode) {
-                mac_selinux_create_file_prepare(node, st.st_mode, /* label_context= */ NULL);
-                r = mknod(dn, st.st_mode, st.st_rdev);
-                mac_selinux_create_file_clear();
+                /* Look up the label by the path the device node will eventually have, not by the one we create
+                 * it under. */
+                (void) label_ops_pre(AT_FDCWD, node, st.st_mode & S_IFMT, /* label_context= */ NULL);
+                r = RET_NERRNO(mknod(dn, st.st_mode, st.st_rdev));
+                (void) label_ops_post(AT_FDCWD, dn, /* created= */ r >= 0, /* label_context= */ NULL);
                 if (r >= 0)
                         goto add_symlink;
-                if (errno != EPERM)
-                        return log_debug_errno(errno, "Failed to mknod '%s': %m", node);
+                if (r != -EPERM)
+                        return log_debug_errno(r, "Failed to mknod '%s': %m", node);
 
                 /* This didn't work, let's not try this again for the next iterations. */
                 *make_devnode = false;
@@ -1293,7 +1294,7 @@ static int mount_private_dev(const MountEntry *m, const NamespaceParameters *p) 
         if (r < 0)
                 return r;
 
-        r = label_fix_full(AT_FDCWD, dev, "/dev", /* flags= */ 0, /* label_context= */ NULL);
+        r = label_ops_fix(AT_FDCWD, dev, "/dev", /* flags= */ 0, /* label_context= */ NULL);
         if (r < 0)
                 return log_debug_errno(r, "Failed to fix label of '%s' as /dev/: %m", dev);
 
@@ -1348,7 +1349,7 @@ static int mount_private_dev(const MountEntry *m, const NamespaceParameters *p) 
 
         /* Create the /dev directory if missing. It is more likely to be missing when the service is started
          * with RootDirectory. This is consistent with mount units creating the mount points when missing. */
-        (void) mkdir_p_label(mount_entry_path(m), 0755);
+        (void) mkdir_p_full(mount_entry_path(m), 0755, MKDIR_LABEL);
 
         /* Unmount everything in old /dev */
         r = umount_recursive(mount_entry_path(m), /* flags= */ 0);
@@ -1371,7 +1372,7 @@ static int mount_bind_dev(const MountEntry *m) {
         /* Implements the little brother of mount_private_dev(): simply bind mounts the host's /dev into the
          * service's /dev. This is only used when RootDirectory= is set. */
 
-        (void) mkdir_p_label(mount_entry_path(m), 0755);
+        (void) mkdir_p_full(mount_entry_path(m), 0755, MKDIR_LABEL);
 
         r = path_is_mount_point(mount_entry_path(m));
         if (r < 0)
@@ -1391,7 +1392,7 @@ static int mount_bind_sysfs(const MountEntry *m) {
 
         assert(m);
 
-        (void) mkdir_p_label(mount_entry_path(m), 0755);
+        (void) mkdir_p_full(mount_entry_path(m), 0755, MKDIR_LABEL);
 
         r = path_is_mount_point(mount_entry_path(m));
         if (r < 0)
@@ -1458,7 +1459,7 @@ static int mount_private_apivfs(
         } else if (mount_fd < 0)
                 return log_debug_errno(mount_fd, "Failed to make file system mount: %m");
 
-        (void) mkdir_p_label(entry_path, 0755);
+        (void) mkdir_p_full(entry_path, 0755, MKDIR_LABEL);
 
         if (noprivs) {
                 /* When we do not have enough privileges to mount a new instance, fall back to use an
@@ -1556,14 +1557,14 @@ static int mount_tmpfs(const MountEntry *m) {
         /* First, get rid of everything that is below if there is anything. Then, overmount with our new
          * tmpfs */
 
-        (void) mkdir_p_label(entry_path, 0755);
+        (void) mkdir_p_full(entry_path, 0755, MKDIR_LABEL);
         (void) umount_recursive(entry_path, /* flags= */ 0);
 
         r = mount_nofollow_verbose(LOG_DEBUG, "tmpfs", entry_path, "tmpfs", m->flags, mount_entry_options(m));
         if (r < 0)
                 return r;
 
-        r = label_fix_full(AT_FDCWD, entry_path, inner_path, /* flags= */ 0, /* label_context= */ NULL);
+        r = label_ops_fix(AT_FDCWD, entry_path, inner_path, /* flags= */ 0, /* label_context= */ NULL);
         if (r < 0)
                 return log_debug_errno(r, "Failed to fix label of '%s' as '%s': %m", entry_path, inner_path);
 
@@ -1578,7 +1579,7 @@ static int mount_mqueuefs(const MountEntry *m) {
 
         entry_path = mount_entry_path(m);
 
-        (void) mkdir_p_label(entry_path, 0755);
+        (void) mkdir_p_full(entry_path, 0755, MKDIR_LABEL);
         (void) umount_recursive(entry_path, /* flags= */ 0);
 
         r = mount_nofollow_verbose(LOG_DEBUG, "mqueue", entry_path, "mqueue", m->flags, mount_entry_options(m));
@@ -1704,7 +1705,7 @@ static int mount_overlay(const MountEntry *m) {
         if (!options)
                 return log_oom_debug();
 
-        (void) mkdir_p_label(mount_entry_path(m), 0755);
+        (void) mkdir_p_full(mount_entry_path(m), 0755, MKDIR_LABEL);
 
         r = mount_nofollow_verbose(LOG_DEBUG, "systemd-extensions", mount_entry_path(m), "overlay", MS_RDONLY, options);
         if (r == -ENOENT && m->ignore)
@@ -2024,7 +2025,7 @@ static int apply_one_mount(
                         if (r < 0)
                                 return log_debug_errno(r, "Failed to create source directory %s: %m", mount_entry_source(m));
 
-                        r = label_fix_full(AT_FDCWD, mount_entry_source(m), mount_entry_unprefixed_path(m), /* flags= */ 0, /* label_context= */ NULL);
+                        r = label_ops_fix(AT_FDCWD, mount_entry_source(m), mount_entry_unprefixed_path(m), /* flags= */ 0, /* label_context= */ NULL);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to set label of the source directory %s: %m", mount_entry_source(m));
                 }
@@ -2311,7 +2312,7 @@ static int create_symlinks_from_tuples(const char *root, char **strv_symlinks) {
                 if (!src_abs || !dst_abs)
                         return -ENOMEM;
 
-                r = mkdir_parents_label(dst_abs, 0755);
+                r = mkdir_parents_full(dst_abs, 0755, MKDIR_LABEL);
                 if (r < 0)
                         return log_debug_errno(
                                         r,
@@ -2749,7 +2750,7 @@ int setup_namespace(const NamespaceParameters *p, char **reterr_path) {
         /* /run/systemd should have been created by PID 1 early on already, but in some cases, like
          * when running tests (test-execute), it might not have been created yet so let's make sure
          * we create it if it doesn't already exist. */
-        (void) mkdir_p_label("/run/systemd", 0755);
+        (void) mkdir_p_full("/run/systemd", 0755, MKDIR_LABEL);
 
         /* Always create the mount namespace in a temporary directory, instead of operating directly
          * in the root (also when a root directory is configured). The temporary directory prevents any
@@ -2760,7 +2761,7 @@ int setup_namespace(const NamespaceParameters *p, char **reterr_path) {
          * hence won't see each other. (Note: this directory is also created by PID 1 early on, we
          * create it here for similar reasons as /run/systemd/ first.) */
         root = "/run/systemd/mount-rootfs";
-        (void) mkdir_label(root, 0555);
+        (void) mkdir_full(root, 0555, MKDIR_LABEL);
 
         if (p->n_extension_images > 0 || !strv_isempty(p->extension_directories)) {
                 /* Hierarchy population needs to be done for sysext and confext extension images */
@@ -3423,7 +3424,7 @@ int setup_tmp_dir_one(const char *id, const char *prefix, char **ret_path) {
                         return r;
                 }
 
-                r = label_fix_full(AT_FDCWD, inner_dir, prefix, /* flags= */ 0, /* label_context= */ NULL);
+                r = label_ops_fix(AT_FDCWD, inner_dir, prefix, /* flags= */ 0, /* label_context= */ NULL);
                 if (r < 0) {
                         (void) rmdir(inner_dir);
                         (void) rmdir(d);
@@ -3827,7 +3828,7 @@ static int handle_mount_from_grandchild(
         if (!hierarchy_path_moved_mount)
                 return log_oom_debug();
 
-        (void) mkdir_p_label(hierarchy_path_moved_mount, 0555);
+        (void) mkdir_p_full(hierarchy_path_moved_mount, 0555, MKDIR_LABEL);
         r = RET_NERRNO(move_mount(hierarchy_path_fd, "", AT_FDCWD, hierarchy_path_moved_mount, MOVE_MOUNT_F_EMPTY_PATH));
         if (r < 0)
                 return log_debug_errno(r, "Failed to move mount for %s: %m", mount_path);
@@ -3999,7 +4000,7 @@ int refresh_extensions_in_namespace(
                 _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
                 _cleanup_(pidref_done_sigkill_wait) PidRef grandchild = PIDREF_NULL;
 
-                 (void) mkdir_p_label(overlay_prefix, 0555);
+                 (void) mkdir_p_full(overlay_prefix, 0555, MKDIR_LABEL);
 
                 r = refresh_apply_and_prune(p, &ml);
                 if (r < 0) {

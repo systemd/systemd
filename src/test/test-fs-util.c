@@ -15,6 +15,7 @@
 #include "errno-util.h"
 #include "fd-util.h"
 #include "fs-util.h"
+#include "label-util.h"
 #include "mkdir.h"
 #include "path-util.h"
 #include "pidref.h"
@@ -1497,6 +1498,124 @@ TEST(xopenat_cloexec) {
         ASSERT_OK(fd = open_mkdir_at(tfd, "dir", O_EXCL, 0755));
         ASSERT_OK_ERRNO(fl = fcntl(fd, F_GETFD));
         ASSERT_TRUE(FLAGS_SET(fl, FD_CLOEXEC));
+}
+
+static char *label_pre_path = NULL;
+static mode_t label_pre_mode = MODE_INVALID;
+static unsigned n_label_post = 0;
+static int label_post_result = 0;
+
+static int record_label_pre(int dir_fd, const char *path, mode_t mode, LabelContext *label_context) {
+        ASSERT_OK(free_and_strdup(&label_pre_path, path));
+        label_pre_mode = mode;
+        return 0;
+}
+
+static int record_label_post(int dir_fd, const char *path, const char *label_path, bool created, LabelContext *label_context) {
+        struct stat st;
+
+        if (!created)
+                return 0;
+
+        /* The inode must exist already, and be of the type that was announced */
+        ASSERT_OK_ERRNO(fstatat(dir_fd, path, &st, AT_SYMLINK_NOFOLLOW));
+        ASSERT_EQ(st.st_mode & S_IFMT, label_pre_mode);
+
+        n_label_post++;
+        return label_post_result;
+}
+
+static void assert_labelled(const char *path, mode_t mode) {
+        ASSERT_STREQ(label_pre_path, path);
+        ASSERT_EQ(label_pre_mode, mode);
+        ASSERT_EQ(n_label_post, 1u);
+
+        label_pre_path = mfree(label_pre_path);
+        label_pre_mode = MODE_INVALID;
+        n_label_post = 0;
+}
+
+static void assert_dir_empty_at(int dir_fd) {
+        _cleanup_close_ int fd = -EBADF;
+
+        ASSERT_OK(fd = xopenat(dir_fd, ".", O_RDONLY|O_DIRECTORY));
+        ASSERT_OK_POSITIVE(dir_is_empty_at(fd, /* path= */ NULL, /* ignore_hidden_or_backup= */ false));
+}
+
+TEST(label_inodes) {
+        static const LabelOps record_label_ops = {
+                .pre = record_label_pre,
+                .post = record_label_post,
+        };
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *target = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK(label_ops_set(&record_label_ops));
+
+        /* Without the flags nothing is labelled */
+        ASSERT_OK(symlinkat_full("target", tfd, "link", /* flags= */ 0));
+        ASSERT_OK(symlinkat_atomic_full("target", tfd, "link", /* flags= */ 0));
+        ASSERT_OK(mknodat_full(tfd, "node", S_IFREG|0644, /* dev= */ 0, /* flags= */ 0));
+        ASSERT_OK(mknodat_atomic_full(tfd, "node", S_IFREG|0644, /* dev= */ 0, /* flags= */ 0));
+        ASSERT_NULL(label_pre_path);
+        ASSERT_EQ(n_label_post, 0u);
+        ASSERT_OK_ERRNO(unlinkat(tfd, "link", /* flags= */ 0));
+        ASSERT_OK_ERRNO(unlinkat(tfd, "node", /* flags= */ 0));
+
+        /* The label must be looked up for the final path, also if a temporary name is used first */
+        ASSERT_OK(symlinkat_full("target", tfd, "link", SYMLINK_LABEL));
+        assert_labelled("link", S_IFLNK);
+        ASSERT_OK(symlinkat_atomic_full("target2", tfd, "link", SYMLINK_LABEL));
+        assert_labelled("link", S_IFLNK);
+        ASSERT_OK(readlinkat_malloc(tfd, "link", &target));
+        ASSERT_STREQ(target, "target2");
+
+        ASSERT_OK(mknodat_full(tfd, "node", S_IFREG|0644, /* dev= */ 0, MKNOD_LABEL));
+        assert_labelled("node", S_IFREG);
+        ASSERT_OK(mknodat_atomic_full(tfd, "node", S_IFIFO|0644, /* dev= */ 0, MKNOD_LABEL));
+        assert_labelled("node", S_IFIFO);
+
+        /* If the inode cannot be created, it isn't labelled either */
+        ASSERT_ERROR(symlinkat_full("target", tfd, "link", SYMLINK_LABEL), EEXIST);
+        ASSERT_ERROR(mknodat_full(tfd, "node", S_IFREG|0644, /* dev= */ 0, MKNOD_LABEL), EEXIST);
+        ASSERT_EQ(n_label_post, 0u);
+
+        /* If labelling fails, the error is propagated and nothing is left behind */
+        ASSERT_OK_ERRNO(unlinkat(tfd, "link", /* flags= */ 0));
+        ASSERT_OK_ERRNO(unlinkat(tfd, "node", /* flags= */ 0));
+        label_post_result = -EPERM;
+        ASSERT_ERROR(symlinkat_full("target", tfd, "link", SYMLINK_LABEL), EPERM);
+        ASSERT_ERROR(symlinkat_atomic_full("target", tfd, "link", SYMLINK_LABEL), EPERM);
+        ASSERT_ERROR(mknodat_full(tfd, "node", S_IFREG|0644, /* dev= */ 0, MKNOD_LABEL), EPERM);
+        ASSERT_ERROR(mknodat_atomic_full(tfd, "node", S_IFREG|0644, /* dev= */ 0, MKNOD_LABEL), EPERM);
+        ASSERT_EQ(n_label_post, 4u);
+        assert_dir_empty_at(tfd);
+
+        label_post_result = 0;
+        n_label_post = 0;
+        label_pre_path = mfree(label_pre_path);
+        label_ops_reset(&record_label_ops);
+}
+
+TEST(symlinkat_make_relative) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *a = NULL, *b = NULL, *target = NULL, *x = NULL, *y = NULL;
+
+        ASSERT_OK(mkdtemp_malloc(/* template= */ NULL, &t));
+        ASSERT_NOT_NULL(target = path_join(t, "target"));
+        ASSERT_NOT_NULL(a = path_join(t, "sub/a"));
+        ASSERT_NOT_NULL(b = path_join(t, "sub/b"));
+        ASSERT_OK(mkdir_parents(a, 0755));
+
+        ASSERT_OK(symlinkat_full(target, AT_FDCWD, a, SYMLINK_MAKE_RELATIVE));
+        ASSERT_OK(readlinkat_malloc(AT_FDCWD, a, &x));
+        ASSERT_STREQ(x, "../target");
+
+        ASSERT_OK(symlinkat_atomic_full(target, AT_FDCWD, b, SYMLINK_MAKE_RELATIVE));
+        ASSERT_OK(readlinkat_malloc(AT_FDCWD, b, &y));
+        ASSERT_STREQ(y, "../target");
 }
 
 static int intro(void) {

@@ -165,7 +165,7 @@ static int user_save_internal(User *u) {
         assert(u);
         assert(u->state_file);
 
-        r = mkdir_safe_label("/run/systemd/users", 0755, /* uid= */ 0, /* gid= */ 0, MKDIR_WARN_MODE);
+        r = mkdir_safe("/run/systemd/users", 0755, /* uid= */ 0, /* gid= */ 0, MKDIR_WARN_MODE|MKDIR_LABEL);
         if (r < 0)
                 return log_error_errno(r, "Failed to create /run/systemd/users/: %m");
 

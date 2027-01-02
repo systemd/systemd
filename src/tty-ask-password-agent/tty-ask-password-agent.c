@@ -309,7 +309,7 @@ static int wall_tty_block(void) {
         if (asprintf(&p, "/run/systemd/ask-password-block/%u:%u", major(devnr), minor(devnr)) < 0)
                 return log_oom();
 
-        (void) mkdir_parents_label(p, 0700);
+        (void) mkdir_parents_full(p, 0700, MKDIR_LABEL);
         (void) mkfifo(p, 0600);
 
         fd = xopenat(AT_FDCWD, p, O_RDONLY|O_NONBLOCK|O_NOCTTY);
@@ -375,13 +375,13 @@ static int process_and_watch_password_files(bool watch) {
 
         tty_block_fd = wall_tty_block();
 
-        (void) mkdir_p_label("/run/systemd/ask-password", 0755);
+        (void) mkdir_p_full("/run/systemd/ask-password", 0755, MKDIR_LABEL);
 
         r = acquire_user_ask_password_directory(&user_ask_password_directory);
         if (r < 0)
                 return log_error_errno(r, "Failed to determine per-user password directory: %m");
         if (r > 0)
-                (void) mkdir_p_label(user_ask_password_directory, 0755);
+                (void) mkdir_p_full(user_ask_password_directory, 0755, MKDIR_LABEL);
 
         assert_se(sigemptyset(&mask) >= 0);
         assert_se(sigset_add_many(&mask, SIGTERM) >= 0);

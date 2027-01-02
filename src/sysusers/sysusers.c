@@ -336,13 +336,14 @@ static int make_backup(const char *target, const char *x, LabelContext *label_co
         if (fstat(src, &st) < 0)
                 return -errno;
 
-        r = fopen_temporary_at_label(
+        r = fopen_temporary_at_full_label(
                         AT_FDCWD,
-                        target,   /* The path for which to the look up the label */
                         x,        /* Where we want the file actually to end up */
+                        target,   /* The path for which to look up the label */
+                        FOPEN_TEMPORARY_LABEL,
+                        label_context,
                         &dst,     /* The temporary file we write to */
-                        &dst_tmp,
-                        label_context);
+                        &dst_tmp);
         if (r < 0)
                 return r;
 
@@ -540,7 +541,14 @@ static int write_temporary_passwd(
                 goto done;
         }
 
-        r = fopen_temporary_at_label(AT_FDCWD, passwd_path, passwd_path, &passwd, &passwd_tmp, c->label_context);
+        r = fopen_temporary_at_full_label(
+                        AT_FDCWD,
+                        passwd_path,
+                        /* label_path= */ NULL,
+                        FOPEN_TEMPORARY_LABEL,
+                        c->label_context,
+                        &passwd,
+                        &passwd_tmp);
         if (r < 0)
                 return log_debug_errno(r, "Failed to open temporary copy of %s: %m", passwd_path);
 
@@ -668,7 +676,14 @@ static int write_temporary_shadow(
                 goto done;
         }
 
-        r = fopen_temporary_at_label(AT_FDCWD, shadow_path, shadow_path, &shadow, &shadow_tmp, c->label_context);
+        r = fopen_temporary_at_full_label(
+                        AT_FDCWD,
+                        shadow_path,
+                        /* label_path= */ NULL,
+                        FOPEN_TEMPORARY_LABEL,
+                        c->label_context,
+                        &shadow,
+                        &shadow_tmp);
         if (r < 0)
                 return log_debug_errno(r, "Failed to open temporary copy of %s: %m", shadow_path);
 
@@ -803,7 +818,14 @@ static int write_temporary_group(
                 goto done;
         }
 
-        r = fopen_temporary_at_label(AT_FDCWD, group_path, group_path, &group, &group_tmp, c->label_context);
+        r = fopen_temporary_at_full_label(
+                        AT_FDCWD,
+                        group_path,
+                        /* label_path= */ NULL,
+                        FOPEN_TEMPORARY_LABEL,
+                        c->label_context,
+                        &group,
+                        &group_tmp);
         if (r < 0)
                 return log_error_errno(r, "Failed to open temporary copy of %s: %m", group_path);
 
@@ -922,7 +944,14 @@ static int write_temporary_gshadow(
                 goto done;
         }
 
-        r = fopen_temporary_at_label(AT_FDCWD, gshadow_path, gshadow_path, &gshadow, &gshadow_tmp, c->label_context);
+        r = fopen_temporary_at_full_label(
+                        AT_FDCWD,
+                        gshadow_path,
+                        /* label_path= */ NULL,
+                        FOPEN_TEMPORARY_LABEL,
+                        c->label_context,
+                        &gshadow,
+                        &gshadow_tmp);
         if (r < 0)
                 return log_error_errno(r, "Failed to open temporary copy of %s: %m", gshadow_path);
 

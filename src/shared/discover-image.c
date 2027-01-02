@@ -33,7 +33,6 @@
 #include "hashmap.h"
 #include "hostname-setup.h"
 #include "id128-util.h"
-#include "label-util.h"
 #include "lock-util.h"
 #include "log.h"
 #include "loop-util.h"
@@ -2166,7 +2165,7 @@ int image_setup_pool(RuntimeScope scope, ImageClass class, bool use_btrfs_subvol
         if (!use_btrfs_subvol)
                 return 0;
 
-        (void) btrfs_subvol_make_label(pool, /* label_context= */ NULL);
+        (void) btrfs_subvol_make_full(AT_FDCWD, pool, BTRFS_SUBVOL_MAKE_LABEL);
 
         if (!use_btrfs_quota)
                 return 0;

@@ -100,6 +100,7 @@ union in_addr_union;
 union sockaddr_union;
 
 typedef enum Architecture Architecture;
+typedef enum BindUnixPathFlags BindUnixPathFlags;
 typedef enum CGroupFlags CGroupFlags;
 typedef enum CGroupMask CGroupMask;
 typedef enum ChaseFlags ChaseFlags;
@@ -109,6 +110,7 @@ typedef enum ForkFlags ForkFlags;
 typedef enum Glyph Glyph;
 typedef enum ImageClass ImageClass;
 typedef enum JobMode JobMode;
+typedef enum LabelFixFlags LabelFixFlags;
 typedef enum NamespaceEnterFlags NamespaceEnterFlags;
 typedef enum RuntimeScope RuntimeScope;
 typedef enum StringSafeFlags StringSafeFlags;

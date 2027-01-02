@@ -76,7 +76,6 @@
 #include "ratelimit.h"
 #include "rlimit-util.h"
 #include "rm-rf.h"
-#include "selinux-util.h"
 #include "serialize.h"
 #include "service.h"
 #include "set.h"
@@ -334,7 +333,7 @@ static int manager_check_ask_password(Manager *m) {
                 if (inotify_fd < 0)
                         return log_error_errno(errno, "Failed to create inotify object: %m");
 
-                (void) mkdir_label("/run/systemd/ask-password", 0755);
+                (void) mkdir_full("/run/systemd/ask-password", 0755, MKDIR_LABEL);
                 r = inotify_add_watch_and_warn(inotify_fd, "/run/systemd/ask-password", IN_CLOSE_WRITE|IN_DELETE|IN_MOVED_TO|IN_ONLYDIR);
                 if (r < 0)
                         return r;
@@ -1062,7 +1061,7 @@ int manager_new(RuntimeScope runtime_scope, ManagerTestRunFlags test_run_flags, 
 
         if (test_run_flags == 0) {
                 if (MANAGER_IS_SYSTEM(m)) {
-                        r = mkdir_label("/run/systemd/units", 0755);
+                        r = mkdir_full("/run/systemd/units", 0755, MKDIR_LABEL);
                         if (r < 0 && r != -EEXIST)
                                 return log_debug_errno(r, "Failed to create units directory '/run/systemd/units': %m");
                 } else {
@@ -1071,7 +1070,7 @@ int manager_new(RuntimeScope runtime_scope, ManagerTestRunFlags test_run_flags, 
                         if (r < 0)
                                 return r;
 
-                        r = mkdir_label(units_path, 0755);
+                        r = mkdir_full(units_path, 0755, MKDIR_LABEL);
                         if (r < 0 && r != -EEXIST)
                                 return log_debug_errno(r, "Failed to create units directory '%s': %m", units_path);
                 }
@@ -1100,7 +1099,6 @@ static int manager_setup_notify(Manager *m) {
         if (m->notify_fd < 0) {
                 _cleanup_close_ int fd = -EBADF;
                 union sockaddr_union sa;
-                socklen_t sa_len;
 
                 /* First free all secondary fields */
                 m->notify_socket = mfree(m->notify_socket);
@@ -1120,11 +1118,10 @@ static int manager_setup_notify(Manager *m) {
                 if (r < 0)
                         return log_error_errno(r, "Notify socket '%s' not valid for AF_UNIX socket address, refusing.",
                                                m->notify_socket);
-                sa_len = r;
 
                 (void) sockaddr_un_unlink(&sa.un);
 
-                r = mac_selinux_bind(fd, &sa.sa, sa_len);
+                r = bind_unix_path_full(fd, AT_FDCWD, m->notify_socket, BIND_UNIX_PATH_LABEL);
                 if (r < 0)
                         return log_error_errno(r, "Failed to bind notify fd to '%s': %m", m->notify_socket);
 
@@ -2160,7 +2157,7 @@ static int manager_make_runtime_dir(Manager *m) {
         if (!d)
                 return log_oom();
 
-        r = mkdir_label(d, 0755);
+        r = mkdir_full(d, 0755, MKDIR_LABEL);
         if (r < 0 && r != -EEXIST)
                 return log_error_errno(r, "Failed to create directory '%s/': %m", d);
 

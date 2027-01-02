@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <sys/socket.h>
+#include <sys/stat.h>
 
 #include "fd-util.h"
+#include "label-util.h"
 #include "log.h"
 #include "pidref.h"
 #include "selinux-util.h"
@@ -52,6 +54,42 @@ static void test_cleanup(void) {
         mac_selinux_finish();
         n2 = now(CLOCK_MONOTONIC);
         log_info("mac_selinux_finish → %.2fs", (n2 - n1)/1e6);
+}
+
+static void test_reinit(void) {
+        int r, q;
+
+        log_info("============ %s ==========", __func__);
+
+        /* mac_selinux_finish() must return everything to the initial state, hence initializing again must
+         * have the same result as the first time. */
+        r = mac_selinux_init();
+        mac_selinux_finish();
+        q = mac_selinux_init();
+        ASSERT_EQ(r, q);
+        mac_selinux_finish();
+
+        /* Invoking it again without prior initialization must be safe too */
+        mac_selinux_finish();
+}
+
+static void test_lazy(void) {
+        static const LabelOps other_label_ops = {};
+
+        log_info("============ %s ==========", __func__);
+
+        if (!mac_selinux_use())
+                return (void) log_tests_skipped("SELinux is not available");
+
+        /* The label operations must be installed right away, and be gone again afterwards */
+        ASSERT_OK(mac_selinux_init_lazy());
+        ASSERT_ERROR(label_ops_set(&other_label_ops), EBUSY);
+        ASSERT_OK(label_ops_pre(AT_FDCWD, "/run/systemd", S_IFDIR, /* label_context= */ NULL));
+        ASSERT_OK(label_ops_post(AT_FDCWD, "/run/systemd", /* created= */ false, /* label_context= */ NULL));
+        mac_selinux_finish();
+
+        ASSERT_OK(label_ops_set(&other_label_ops));
+        label_ops_reset(&other_label_ops);
 }
 
 static void test_misc(const char* fname) {
@@ -104,15 +142,19 @@ static void test_pidref_getcon_raw(void) {
         }
 }
 
-static void test_create_file_prepare(const char* fname) {
+static void test_label_ops_pre(const char *fname) {
         int r;
 
         log_info("============ %s ==========", __func__);
 
-        r = mac_selinux_create_file_prepare(fname, S_IRWXU, /* label_context= */ NULL);
-        log_info_errno(r, "mac_selinux_create_file_prepare → %d (%m)", r);
+        /* The label operations are only installed once we are initialized */
+        r = mac_selinux_init();
+        log_info_errno(r, "mac_selinux_init → %d (%m)", r);
 
-        mac_selinux_create_file_clear();
+        r = label_ops_pre(AT_FDCWD, fname, S_IFREG, /* label_context= */ NULL);
+        log_info_errno(r, "label_ops_pre → %d (%m)", r);
+
+        ASSERT_OK(label_ops_post(AT_FDCWD, fname, /* created= */ false, /* label_context= */ NULL));
 }
 
 int main(int argc, char **argv) {
@@ -126,8 +168,10 @@ int main(int argc, char **argv) {
         test_loading();
         test_misc(path);
         test_pidref_getcon_raw();
-        test_create_file_prepare(path);
+        test_label_ops_pre(path);
         test_cleanup();
+        test_reinit();
+        test_lazy();
 
         return 0;
 }

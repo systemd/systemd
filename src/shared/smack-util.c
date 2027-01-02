@@ -157,11 +157,12 @@ static int smack_fix_fd(
 
 #endif
 
-int mac_smack_fix_full(
+static int mac_smack_fix_full(
                 int atfd,
                 const char *inode_path,
                 const char *label_path,
-                LabelFixFlags flags) {
+                LabelFixFlags flags,
+                LabelContext *label_context) {
 
 #if ENABLE_SMACK
         _cleanup_close_ int opened_fd = -EBADF;
@@ -203,10 +204,6 @@ int mac_smack_fix_full(
 #endif
 }
 
-int mac_smack_fix(const char *path, LabelFixFlags flags) {
-        return mac_smack_fix_full(AT_FDCWD, path, path, flags);
-}
-
 int renameat_and_apply_smack_floor_label(int fdf, const char *from, int fdt, const char *to) {
 
         assert(fdf >= 0 || fdf == AT_FDCWD);
@@ -226,17 +223,18 @@ static int mac_smack_label_pre(int dir_fd, const char *path, mode_t mode, LabelC
         return 0;
 }
 
-static int mac_smack_label_post(int dir_fd, const char *path, bool created, LabelContext *label_context) {
+static int mac_smack_label_post(int dir_fd, const char *path, const char *label_path, bool created, LabelContext *label_context) {
         if (!created)
                 return 0;
 
-        return mac_smack_fix_full(dir_fd, path, /* label_path= */ NULL, /* flags= */ 0);
+        return mac_smack_fix_full(dir_fd, path, label_path, /* flags= */ 0, label_context);
 }
 
 int mac_smack_init(void) {
         static const LabelOps label_ops = {
                 .pre = mac_smack_label_pre,
                 .post = mac_smack_label_post,
+                .fix = mac_smack_fix_full,
         };
 
         if (!mac_smack_use())

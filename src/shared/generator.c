@@ -179,7 +179,7 @@ static int generator_add_ordering(
         if (!p)
                 return log_oom();
 
-        (void) mkdir_parents_label(p, 0755);
+        (void) mkdir_parents_full(p, 0755, MKDIR_LABEL);
 
         r = fopen_unlocked(p, "wxe", &f);
         if (r < 0)

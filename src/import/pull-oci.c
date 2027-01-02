@@ -458,7 +458,7 @@ static int oci_pull_job_on_open_disk(PullJob *j) {
                         return log_oom();
         }
 
-        (void) mkdir_parents_label(st->temp_path, 0700);
+        (void) mkdir_parents_full(st->temp_path, 0700, MKDIR_LABEL);
 
         r = import_make_tree(st->temp_path, i->image_root, i->flags, &i->userns_fd, &st->tree_fd, &root_mode);
         if (r < 0)

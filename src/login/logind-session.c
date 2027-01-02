@@ -347,7 +347,7 @@ int session_save(Session *s) {
         if (!s->started)
                 return 0;
 
-        r = mkdir_safe_label("/run/systemd/sessions", 0755, /* uid= */ 0, /* gid= */ 0, MKDIR_WARN_MODE);
+        r = mkdir_safe("/run/systemd/sessions", 0755, /* uid= */ 0, /* gid= */ 0, MKDIR_WARN_MODE|MKDIR_LABEL);
         if (r < 0)
                 return log_error_errno(r, "Failed to create /run/systemd/sessions/: %m");
 

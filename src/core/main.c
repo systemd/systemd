@@ -106,6 +106,7 @@
 #include "set.h"
 #include "signal-util.h"
 #include "smack-setup.h"
+#include "smack-util.h"
 #include "special.h"
 #include "stat-util.h"
 #include "stdio-util.h"
@@ -1610,7 +1611,7 @@ static int setup_os_release(RuntimeScope scope) {
         if (scope == RUNTIME_SCOPE_USER)
                 xsprintf(os_release_dst, "/run/user/" UID_FMT "/systemd/propagate/.os-release-stage/os-release", geteuid());
 
-        r = mkdir_parents_label(os_release_dst, 0755);
+        r = mkdir_parents_full(os_release_dst, 0755, MKDIR_LABEL);
         if (r < 0)
                 return log_debug_errno(r, "Failed to create parent directory of '%s', ignoring: %m", os_release_dst);
 
@@ -2830,7 +2831,7 @@ static int initialize_runtime(
                 }
 
                 if (!skip_setup) {
-                        (void) mkdir_p_label(p, 0755);
+                        (void) mkdir_p_full(p, 0755, MKDIR_LABEL);
                         (void) make_inaccessible_nodes(p, UID_INVALID, GID_INVALID);
 
                         r = setup_os_release(RUNTIME_SCOPE_USER);
@@ -3721,6 +3722,14 @@ static int run_systemd(int argc, char *argv[]) {
                 } else {
                         /* Running inside a container, as PID 1 */
                         log_set_target_and_open(LOG_TARGET_CONSOLE);
+
+                        /* We leave SELinux to the host, but still want SMACK labels on the inodes we create
+                         * in /dev/. */
+                        r = mac_smack_init();
+                        if (r < 0) {
+                                error_message = "Failed to initialize SMACK support";
+                                goto finish;
+                        }
 
                         /* For later on, see above... */
                         log_set_target(LOG_TARGET_JOURNAL);

@@ -58,6 +58,10 @@ typedef enum SymlinkFlags {
         SYMLINK_LABEL         = 1 << 1,
 } SymlinkFlags;
 
+int symlinkat_full_label(const char *target, int atfd, const char *linkpath, SymlinkFlags flags, LabelContext *label_context);
+static inline int symlinkat_full(const char *target, int atfd, const char *linkpath, SymlinkFlags flags) {
+        return symlinkat_full_label(target, atfd, linkpath, flags, /* label_context= */ NULL);
+}
 int symlinkat_atomic_full_label(const char *target, int atfd, const char *linkpath, SymlinkFlags flags, LabelContext *label_context);
 static inline int symlinkat_atomic_full(const char *target, int atfd, const char *linkpath, SymlinkFlags flags) {
         return symlinkat_atomic_full_label(target, atfd, linkpath, flags, /* label_context= */ NULL);
@@ -66,9 +70,21 @@ static inline int symlink_atomic(const char *target, const char *linkpath) {
         return symlinkat_atomic_full(target, AT_FDCWD, linkpath, /* flags= */ 0);
 }
 
-int mknodat_atomic(int atfd, const char *path, mode_t mode, dev_t dev);
+typedef enum MknodFlags {
+        MKNOD_LABEL = 1 << 0,
+} MknodFlags;
 
-int mkfifoat_atomic(int dir_fd, const char *path, mode_t mode);
+int mknodat_full_label(int atfd, const char *path, mode_t mode, dev_t dev, MknodFlags flags, LabelContext *label_context);
+static inline int mknodat_full(int atfd, const char *path, mode_t mode, dev_t dev, MknodFlags flags) {
+        return mknodat_full_label(atfd, path, mode, dev, flags, /* label_context= */ NULL);
+}
+int mknodat_atomic_full_label(int atfd, const char *path, mode_t mode, dev_t dev, MknodFlags flags, LabelContext *label_context);
+static inline int mknodat_atomic_full(int atfd, const char *path, mode_t mode, dev_t dev, MknodFlags flags) {
+        return mknodat_atomic_full_label(atfd, path, mode, dev, flags, /* label_context= */ NULL);
+}
+static inline int mknodat_atomic(int atfd, const char *path, mode_t mode, dev_t dev) {
+        return mknodat_atomic_full(atfd, path, mode, dev, /* flags= */ 0);
+}
 
 int get_files_in_directory(const char *path, char ***list);
 
