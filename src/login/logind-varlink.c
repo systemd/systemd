@@ -763,6 +763,16 @@ static int vl_method_release_session(sd_varlink *link, sd_json_variant *paramete
         if (session != peer_session)
                 return sd_varlink_error(link, SD_VARLINK_ERROR_PERMISSION_DENIED, /* parameters= */ NULL);
 
+        /* The peer's session is determined from its cgroup, and we might not have a pidfd pinning the peer.
+         * Hence also check the peer's UID, as reported by the socket. */
+        uid_t uid;
+        r = sd_varlink_get_peer_uid(link, &uid);
+        if (r < 0)
+                return r;
+
+        if (uid != 0 && uid != session->user->user_record->uid)
+                return sd_varlink_error(link, SD_VARLINK_ERROR_PERMISSION_DENIED, /* parameters= */ NULL);
+
         r = session_release(session);
         if (r < 0)
                 return r;

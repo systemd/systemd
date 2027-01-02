@@ -1402,6 +1402,23 @@ EOF
         -p Type=exec \
         -p User=logind-test-user \
         varlinkctl call "$VARLINK_SOCKET" io.systemd.Login.ReleaseSession '{}'
+
+    : "--- ReleaseSession: refused if the session is owned by a different user ---"
+    # Being inside of the session is not enough, the caller must also be root or the session's owner. Note that
+    # the main process must remain privileged, as otherwise (sd-pam) doesn't get notified when it exits.
+    systemd-run --wait --pipe \
+        -p PAMName="$PAMSERVICE_REL" \
+        -p Type=exec \
+        -p User=root \
+        bash -xec "
+            setpriv --reuid=logind-test-user --regid=logind-test-user --clear-groups \
+                varlinkctl call '$VARLINK_SOCKET' io.systemd.Login.ReleaseSession '{}' 2>&1 |
+                grep 'ReleaseSession() failed: Permission denied' >/dev/null
+            setpriv --reuid=logind-test-user --regid=logind-test-user --clear-groups \
+                busctl call org.freedesktop.login1 /org/freedesktop/login1 \
+                org.freedesktop.login1.Manager ReleaseSession s self 2>&1 |
+                grep 'Call failed: Access denied' >/dev/null
+        "
     rm -f /etc/pam.d/"$PAMSERVICE_REL"
 
     # With no caller session (running as root outside any session), the helper
