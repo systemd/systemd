@@ -525,6 +525,25 @@ int write_resume_config(dev_t devno, uint64_t offset, const char *device) {
         return 0;
 }
 
+int clear_resume_config_and_warn(void) {
+        int r;
+
+        /* Clear /sys/power/resume first: kernels before 6.5 reject "0:0" with EINVAL, in which case we
+         * must leave /sys/power/resume_offset intact so a swapfile's resume config is not corrupted. */
+        r = write_string_file("/sys/power/resume", "0:0", WRITE_STRING_FILE_DISABLE_BUFFER);
+        if (r == -EINVAL)
+                return log_debug_errno(r, "Kernel does not support clearing /sys/power/resume, ignoring: %m");
+        if (r < 0)
+                return log_warning_errno(r, "Failed to clear /sys/power/resume: %m");
+
+        r = write_string_file("/sys/power/resume_offset", "0", WRITE_STRING_FILE_DISABLE_BUFFER);
+        if (r < 0)
+                return log_warning_errno(r, "Failed to clear /sys/power/resume_offset: %m");
+
+        log_debug("Cleared /sys/power/resume and /sys/power/resume_offset.");
+        return 0;
+}
+
 int clear_efi_hibernate_location_and_warn(void) {
         int r;
 
