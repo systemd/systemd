@@ -102,6 +102,8 @@ enum {
 
 DECLARE_STRING_TABLE_LOOKUP_TO_STRING(dhcp_option_code, int);
 
+bool dhcp_option_can_request(uint8_t option);
+
 typedef enum DHCPState {
         DHCP_STATE_STOPPED,
         DHCP_STATE_INIT,
