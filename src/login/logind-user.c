@@ -15,6 +15,7 @@
 #include "errno-util.h"
 #include "escape.h"
 #include "fd-util.h"
+#include "fileio.h"
 #include "format-util.h"
 #include "fs-util.h"
 #include "hashmap.h"
@@ -209,89 +210,61 @@ static int user_save_internal(User *u) {
                         u->last_session_timestamp);
 
         if (u->sessions) {
-                bool first;
+                bool space = false;
+                fputs("SESSIONS=\"", f);
+                LIST_FOREACH(sessions_by_user, i, u->sessions)
+                        fputs_with_separator(f, i->id, /* separator= */ NULL, &space);
+                fputs("\"\n", f);
 
-                fputs("SESSIONS=", f);
-                first = true;
-                LIST_FOREACH(sessions_by_user, i, u->sessions) {
-                        if (first)
-                                first = false;
-                        else
-                                fputc(' ', f);
-
-                        fputs(i->id, f);
-                }
-
-                fputs("\nSEATS=", f);
-                first = true;
+                space = false;
+                fputs("SEATS=\"", f);
                 LIST_FOREACH(sessions_by_user, i, u->sessions) {
                         if (!i->seat)
                                 continue;
 
-                        if (first)
-                                first = false;
-                        else
-                                fputc(' ', f);
-
-                        fputs(i->seat->id, f);
+                        fputs_with_separator(f, i->seat->id, /* separator= */ NULL, &space);
                 }
+                fputs("\"\n", f);
 
-                fputs("\nACTIVE_SESSIONS=", f);
-                first = true;
+                space = false;
+                fputs("ACTIVE_SESSIONS=\"", f);
                 LIST_FOREACH(sessions_by_user, i, u->sessions) {
                         if (!session_is_active(i))
                                 continue;
 
-                        if (first)
-                                first = false;
-                        else
-                                fputc(' ', f);
-
-                        fputs(i->id, f);
+                        fputs_with_separator(f, i->id, /* separator= */ NULL, &space);
                 }
+                fputs("\"\n", f);
 
-                fputs("\nONLINE_SESSIONS=", f);
-                first = true;
+                space = false;
+                fputs("ONLINE_SESSIONS=\"", f);
                 LIST_FOREACH(sessions_by_user, i, u->sessions) {
                         if (session_get_state(i) == SESSION_CLOSING)
                                 continue;
 
-                        if (first)
-                                first = false;
-                        else
-                                fputc(' ', f);
-
-                        fputs(i->id, f);
+                        fputs_with_separator(f, i->id, /* separator= */ NULL, &space);
                 }
+                fputs("\"\n", f);
 
-                fputs("\nACTIVE_SEATS=", f);
-                first = true;
+                space = false;
+                fputs("ACTIVE_SEATS=\"", f);
                 LIST_FOREACH(sessions_by_user, i, u->sessions) {
                         if (!session_is_active(i) || !i->seat)
                                 continue;
 
-                        if (first)
-                                first = false;
-                        else
-                                fputc(' ', f);
-
-                        fputs(i->seat->id, f);
+                        fputs_with_separator(f, i->seat->id, /* separator= */ NULL, &space);
                 }
+                fputs("\"\n", f);
 
-                fputs("\nONLINE_SEATS=", f);
-                first = true;
+                space = false;
+                fputs("ONLINE_SEATS=\"", f);
                 LIST_FOREACH(sessions_by_user, i, u->sessions) {
                         if (session_get_state(i) == SESSION_CLOSING || !i->seat)
                                 continue;
 
-                        if (first)
-                                first = false;
-                        else
-                                fputc(' ', f);
-
-                        fputs(i->seat->id, f);
+                        fputs_with_separator(f, i->seat->id, /* separator= */ NULL, &space);
                 }
-                fputc('\n', f);
+                fputs("\"\n", f);
         }
 
         r = flink_tmpfile(f, temp_path, u->state_file, LINK_TMPFILE_REPLACE);

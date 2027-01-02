@@ -17,7 +17,10 @@
 #include "bus-locator.h"
 #include "bus-util.h"
 #include "device-util.h"
+#include "devnum-util.h"
+#include "fileio.h"
 #include "fs-util.h"
+#include "string-util.h"
 #include "tests.h"
 #include "time-util.h"
 
@@ -250,6 +253,7 @@ static bool take_first_available_device(sd_bus *bus, const char *subsystem, cons
 TEST(take_device) {
         _cleanup_(sd_bus_flush_close_unrefp) sd_bus *bus = NULL;
         _cleanup_(sd_bus_error_free) sd_bus_error error = SD_BUS_ERROR_NULL;
+        _cleanup_free_ char *id = NULL, *path = NULL, *line = NULL, *contents = NULL;
         dev_t found_dev = 0;
 
         ASSERT_OK(sd_bus_open_system(&bus));
@@ -269,7 +273,13 @@ TEST(take_device) {
                                     (uint32_t) major(found_dev), (uint32_t) minor(found_dev)));
         ASSERT_TRUE(sd_bus_error_has_name(&error, BUS_ERROR_DEVICE_IS_TAKEN));
 
-        /* ... and must NOT tear down the original entry. */
+        /* ... and must NOT tear down the original entry, i.e. the session state file must still list it (and
+         * logind hence finds it again after a restart), and it must be possible to release it. */
+        ASSERT_OK(bus_get_property_string(bus, &session, "Id", /* reterr_error= */ NULL, &id));
+        ASSERT_NOT_NULL(path = strjoin("/run/systemd/sessions/", id));
+        ASSERT_NOT_NULL(line = strjoin("DEVICES=\"", FORMAT_DEVNUM(found_dev), "\""));
+        ASSERT_OK(read_full_file(path, &contents, /* ret_size= */ NULL));
+        ASSERT_NOT_NULL(find_line(contents, line));
         ASSERT_OK(bus_call_method(bus, &session, "ReleaseDevice", /* reterr_error= */ NULL, /* ret_reply= */ NULL, "uu",
                                   (uint32_t) major(found_dev), (uint32_t) minor(found_dev)));
 

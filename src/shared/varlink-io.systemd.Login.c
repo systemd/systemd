@@ -64,7 +64,10 @@ SD_VARLINK_DEFINE_ENUM_TYPE(
         SD_VARLINK_DEFINE_##direction(RemoteHost, SD_VARLINK_STRING, SD_VARLINK_NULLABLE), \
         SD_VARLINK_FIELD_COMMENT("Remote user, if this is a remote session"),              \
         SD_VARLINK_DEFINE_##direction(RemoteUser, SD_VARLINK_STRING, SD_VARLINK_NULLABLE), \
-        SD_VARLINK_FIELD_COMMENT("Device paths this session has special access to"),       \
+        SD_VARLINK_FIELD_COMMENT("IDs of devices to grant access to, "                     \
+                                 "i.e. those tagged xaccess-<ID> in udev. "                \
+                                 "Each ID must be non-empty, and may only contain "        \
+                                 "ASCII letters, digits, '-' and '_'."),                   \
         SD_VARLINK_DEFINE_##direction(ExtraDeviceAccess, SD_VARLINK_STRING, SD_VARLINK_NULLABLE|SD_VARLINK_ARRAY)
 
 static SD_VARLINK_DEFINE_STRUCT_TYPE(

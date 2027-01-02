@@ -16,5 +16,6 @@
 #define SD_LOGIND_SHUTDOWN_AND_SLEEP_FLAGS_ALL    (SD_LOGIND_SHUTDOWN_AND_SLEEP_FLAGS_PUBLIC|SD_LOGIND_INTERACTIVE)
 
 bool session_id_valid(const char *id) _pure_;
+bool device_access_id_is_valid(const char *id) _pure_;
 
 bool logind_running(void);
