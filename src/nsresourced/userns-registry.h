@@ -72,8 +72,8 @@ int userns_registry_load_by_name(int dir_fd, const char *name, UserNamespaceInfo
 
 int userns_info_verify_fd(int userns_fd, const UserNamespaceInfo *info);
 
-/* The UID/GID ranges whose IPC objects shall be removed, collected so that we have to go through all IPC
- * objects only once. */
+/* The UID/GID ranges whose IPC objects shall be removed and whose kernel keyrings shall be cleared, collected
+ * so that we have to go through all of them only once. */
 typedef struct IPCCleanup {
         UIDRange *uids;
         UIDRange *gids;
@@ -116,7 +116,8 @@ int userns_registry_reap_if_dead(struct userns_restrict_bpf *bpf, int dir_fd, ui
  * from a delegated range. The caller must hold the registry lock. */
 int userns_registry_queue_clean_ipc(int dir_fd, IPCCleanup *c, uid_t start_uid, gid_t start_gid, uint32_t size);
 
-/* Removes the IPC objects of all queued ranges, and empties the queue. Suitable as cleanup handler. */
+/* Removes the IPC objects and clears the kernel keyrings of all queued ranges, and empties the queue.
+ * Suitable as cleanup handler. */
 void ipc_cleanup_execute(IPCCleanup *c);
 
 int userns_registry_store(int dir_fd, UserNamespaceInfo *info);

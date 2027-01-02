@@ -12,6 +12,7 @@
 #include "alloc-util.h"
 #include "chase.h"
 #include "clean-ipc.h"
+#include "clean-keyring.h"
 #include "errno-util.h"
 #include "fd-util.h"
 #include "fileio.h"
@@ -558,6 +559,9 @@ int userns_registry_queue_clean_ipc(int dir_fd, IPCCleanup *c, uid_t start_uid, 
          * namespace is released, and also before we hand out a range again, so that its new user never gets
          * access to objects of a previous user.
          *
+         * The same applies to the kernel keyrings of these UIDs in our user namespace, which processes may
+         * have populated before they entered the user namespace. Hence we clear them at the same time.
+         *
          * Ranges that are allocated from a range delegated to a user namespace are left alone: once
          * released they go back to that namespace, which has them mapped and might still use them itself.
          *
@@ -604,6 +608,14 @@ void ipc_cleanup_execute(IPCCleanup *c) {
                         log_debug_errno(r, "Failed to remove IPC objects of released UID/GID ranges, ignoring: %m");
                 else if (r > 0)
                         log_debug("Removed IPC objects of released UID/GID ranges.");
+
+                /* Similar, also logs on its own. The range might be handed out to somebody else next, hence
+                 * clear the persistent keyrings, too. */
+                r = clean_keyring_by_ranges(c->uids, CLEAN_KEYRING_PERSISTENT);
+                if (r < 0)
+                        log_debug_errno(r, "Failed to clear kernel keyrings of released UID ranges, ignoring: %m");
+                else if (r > 0)
+                        log_debug("Cleared kernel keyrings of released UID ranges.");
         }
 
         ipc_cleanup_done(c);
