@@ -256,6 +256,8 @@ static inline int mount_image_privately_interactively(const char *image, const I
                         ret_loop_device);
 }
 
+int mount_image_privately_as_root(const char *image, const ImagePolicy *image_policy, DissectImageFlags flags, char **root_variable, char **ret_directory, LoopDevice **ret_loop_device);
+
 int verity_dissect_and_mount(
                 int src_fd,
                 const char *src,
