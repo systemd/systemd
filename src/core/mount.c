@@ -901,11 +901,12 @@ static void mount_enter_dead(Mount *m, MountResult f, bool flush_result) {
 
         mount_set_state(m, m->result != MOUNT_SUCCESS ? MOUNT_FAILED : MOUNT_DEAD);
 
+        /* Remove IPC objects before releasing the dynamic UID/GID, see service_enter_dead() */
+        unit_unref_uid_gid(UNIT(m), /* destroy_now= */ true);
+
         m->exec_runtime = exec_runtime_destroy(m->exec_runtime);
 
         unit_destroy_runtime_data(UNIT(m), &m->exec_context, /* destroy_runtime_dir= */ true);
-
-        unit_unref_uid_gid(UNIT(m), /* destroy_now= */ true);
 
         /* Any dependencies based on /proc/self/mountinfo are now stale. Let's re-generate dependencies from
          * .mount unit. */

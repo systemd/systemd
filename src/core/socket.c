@@ -2159,11 +2159,12 @@ static void socket_enter_dead(Socket *s, SocketResult f) {
 
         socket_set_state(s, s->result != SOCKET_SUCCESS ? SOCKET_FAILED : SOCKET_DEAD);
 
+        /* Remove IPC objects before releasing the dynamic UID/GID, see service_enter_dead() */
+        unit_unref_uid_gid(UNIT(s), /* destroy_now= */ true);
+
         s->exec_runtime = exec_runtime_destroy(s->exec_runtime);
 
         unit_destroy_runtime_data(UNIT(s), &s->exec_context, /* destroy_runtime_dir= */ true);
-
-        unit_unref_uid_gid(UNIT(s), /* destroy_now= */ true);
 }
 
 static void socket_enter_signal(Socket *s, SocketState state, SocketResult f);

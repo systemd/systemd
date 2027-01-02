@@ -2734,6 +2734,11 @@ static void service_enter_dead(Service *s, ServiceResult f, bool allow_restart) 
         s->notify_access_override = _NOTIFY_ACCESS_INVALID;
         s->notify_state = _NOTIFY_STATE_INVALID;
 
+        /* Get rid of the IPC bits of the user. Do this before we destroy the runtime below, since that releases
+         * the dynamic UID/GID (if there is one), and another unit might then immediately acquire it, and create
+         * its own IPC objects. */
+        unit_unref_uid_gid(UNIT(s), /* destroy_now= */ true);
+
         /* We want fresh tmpdirs and ephemeral snapshots in case the service is started again immediately. */
         s->exec_runtime = exec_runtime_destroy(s->exec_runtime);
 
@@ -2744,9 +2749,6 @@ static void service_enter_dead(Service *s, ServiceResult f, bool allow_restart) 
         if (s->fd_store_preserve_mode == EXEC_PRESERVE_NO ||
             (s->fd_store_preserve_mode == EXEC_PRESERVE_ON_SUCCESS && s->state == SERVICE_FAILED))
                 service_release_fd_store(s, /* propagate_upstream= */ false);
-
-        /* Get rid of the IPC bits of the user */
-        unit_unref_uid_gid(UNIT(s), /* destroy_now= */ true);
 
         /* Try to delete the pid file. At this point it will be
          * out-of-date, and some software might be confused by it, so
