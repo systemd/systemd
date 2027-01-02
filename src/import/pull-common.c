@@ -9,10 +9,12 @@
 #include "dirent-util.h"
 #include "escape.h"
 #include "fd-util.h"
+#include "fileio.h"
 #include "hexdecoct.h"
 #include "io-util.h"
 #include "iovec-util.h"
 #include "log.h"
+#include "memfd-util.h"
 #include "memory-util.h"
 #include "os-util.h"
 #include "path-util.h"
@@ -757,11 +759,66 @@ static int verify_uapi16(
         return 0;
 }
 
+static int verify_gpg_status(int _fd) {
+        _cleanup_close_ int fd = ASSERT_FD(_fd); /* donated fd */
+        int r;
+
+        /* Parses the output gpg generated via --status-fd=, and checks that there's at least one good
+         * signature by a key that has not been revoked. gpg's exit status does not tell us that: it is zero
+         * for good signatures by revoked keys too.
+         *
+         * Returns > 0 if there is such a signature, 0 if all good signatures are by revoked keys, and
+         * -ENODATA if there are no good signatures at all. */
+
+        if (lseek(fd, 0, SEEK_SET) < 0)
+                return -errno;
+
+        _cleanup_fclose_ FILE *f = take_fdopen(&fd, "r");
+        if (!f)
+                return -errno;
+
+        bool good = false, revoked = false, any_revoked = false;
+        for (;;) {
+                _cleanup_free_ char *line = NULL;
+
+                r = read_line(f, LONG_LINE_MAX, &line);
+                if (r < 0)
+                        return r;
+
+                const char *status = r > 0 ? startswith(line, "[GNUPG:] ") : NULL;
+
+                /* NEWSIG is generated before each signature, hence on NEWSIG and on EOF the information about
+                 * the previous signature is complete. */
+                if (r == 0 || (status && first_word(status, "NEWSIG"))) {
+                        if (good && !revoked)
+                                return 1;
+
+                        any_revoked = any_revoked || revoked;
+                        good = revoked = false;
+                }
+                if (r == 0)
+                        break;
+                if (!status)
+                        continue;
+
+                /* Exactly one of GOODSIG, EXPKEYSIG, REVKEYSIG is generated for each good signature. If a key
+                 * is both expired and revoked we only get EXPKEYSIG, but there's a separate KEYREVOKED in
+                 * that case. Note that we do accept expired keys. */
+                if (first_word(status, "GOODSIG") || first_word(status, "EXPKEYSIG"))
+                        good = true;
+                else if (first_word(status, "REVKEYSIG") || first_word(status, "KEYREVOKED"))
+                        revoked = true;
+        }
+
+        return any_revoked ? 0 : -ENODATA;
+}
+
 static int verify_gpg(
                 const struct iovec *payload,
                 const struct iovec *signature) {
 
         _cleanup_close_pair_ int gpg_pipe[2] = EBADF_PAIR;
+        _cleanup_close_ int status_fd = -EBADF;
         _cleanup_(rm_rf_physical_and_freep) char *gpg_home = NULL;
         char sig_file_path[] = "/tmp/sigXXXXXX";
         _cleanup_(pidref_done_sigkill_wait) PidRef pidref = PIDREF_NULL;
@@ -783,6 +840,12 @@ static int verify_gpg(
         r = pipe2(gpg_pipe, O_CLOEXEC);
         if (r < 0)
                 return log_error_errno(errno, "Failed to create pipe for gpg: %m");
+
+        /* Use a memfd rather than a pipe here, so that gpg never blocks on us reading the status output while
+         * we are still busy writing the payload. */
+        status_fd = memfd_new("gpg-status");
+        if (status_fd < 0)
+                return log_error_errno(status_fd, "Failed to allocate memfd for gpg status output: %m");
 
         {
                 _cleanup_close_ int sig_file = -EBADF;
@@ -864,6 +927,9 @@ static int verify_gpg(
                 }
         }
 
+        /* Note that we use the "direct" trust model rather than "always", since gpg does not look for
+         * revocations with the latter if the key is also expired. As our temporary home carries no ownertrust
+         * information, this has no effect on which keys are accepted otherwise. */
         cmd = strv_new(
                         "gpg",
                         "--no-options",
@@ -871,7 +937,8 @@ static int verify_gpg(
                         "--no-auto-key-locate",
                         "--no-auto-check-trustdb",
                         "--batch",
-                        "--trust-model=always",
+                        "--trust-model=direct",
+                        "--status-fd=1",
                         "--auto-key-import",
                         "--import-options=merge-only,import-clean");
         if (!cmd) {
@@ -901,7 +968,7 @@ static int verify_gpg(
 
         r = pidref_safe_fork_full(
                         "(gpg)",
-                        (int[]) { gpg_pipe[0], -EBADF, STDERR_FILENO },
+                        (int[]) { gpg_pipe[0], status_fd, STDERR_FILENO },
                         /* except_fds= */ NULL, /* n_except_fds= */ 0,
                         FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_DEATHSIG_SIGTERM|FORK_REARRANGE_STDIO|FORK_LOG|FORK_RLIMIT_NOFILE_SAFE,
                         &pidref);
@@ -932,13 +999,30 @@ static int verify_gpg(
         if (r < 0)
                 goto finish;
         pidref_done(&pidref);
-        if (r != EXIT_SUCCESS)
+        if (r != EXIT_SUCCESS) {
                 r = log_error_errno(SYNTHETIC_ERRNO(EBADMSG),
                                     "DOWNLOAD INVALID: Signature verification failed.");
-        else {
-                log_info("Signature verification succeeded.");
-                r = 0;
+                goto finish;
         }
+
+        r = verify_gpg_status(TAKE_FD(status_fd));
+        if (r == -ENODATA) {
+                r = log_error_errno(SYNTHETIC_ERRNO(EBADMSG),
+                                    "DOWNLOAD INVALID: gpg reported no good signature.");
+                goto finish;
+        }
+        if (r < 0) {
+                log_error_errno(r, "Failed to parse gpg status output: %m");
+                goto finish;
+        }
+        if (r == 0) {
+                r = log_error_errno(SYNTHETIC_ERRNO(EBADMSG),
+                                    "DOWNLOAD INVALID: Signature was made with a revoked key.");
+                goto finish;
+        }
+
+        log_info("Signature verification succeeded.");
+        r = 0;
 
 finish:
         (void) unlink(sig_file_path);
