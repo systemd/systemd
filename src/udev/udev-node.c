@@ -66,7 +66,7 @@ static int node_create_symlink(sd_device *dev, const char *devnode, const char *
         } else if (errno != ENOENT)
                 return log_device_debug_errno(dev, errno, "Failed to lstat() '%s': %m", slink);
 
-        r = mkdir_parents_label(slink, 0755);
+        r = mkdir_parents_full(slink, 0755, MKDIR_LABEL);
         if (r < 0)
                 return log_device_debug_errno(dev, r, "Failed to create parent directory of '%s': %m", slink);
 

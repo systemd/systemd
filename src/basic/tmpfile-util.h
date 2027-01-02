@@ -3,7 +3,31 @@
 
 #include "forward.h"
 
-int fopen_temporary_at(int dir_fd, const char *path, FILE **ret_file, char **ret_path);
+typedef enum FopenTemporaryFlags {
+        FOPEN_TEMPORARY_LABEL = 1 << 0,
+} FopenTemporaryFlags;
+
+int fopen_temporary_at_full_label(
+                int dir_fd,
+                const char *path,
+                const char *label_path,
+                FopenTemporaryFlags flags,
+                LabelContext *label_context,
+                FILE **ret_file,
+                char **ret_path);
+static inline int fopen_temporary_at_full(
+                int dir_fd,
+                const char *path,
+                const char *label_path,
+                FopenTemporaryFlags flags,
+                FILE **ret_file,
+                char **ret_path) {
+
+        return fopen_temporary_at_full_label(dir_fd, path, label_path, flags, /* label_context= */ NULL, ret_file, ret_path);
+}
+static inline int fopen_temporary_at(int dir_fd, const char *path, FILE **ret_file, char **ret_path) {
+        return fopen_temporary_at_full(dir_fd, path, /* label_path= */ NULL, /* flags= */ 0, ret_file, ret_path);
+}
 static inline int fopen_temporary(const char *path, FILE **ret_file, char **ret_path) {
         return fopen_temporary_at(AT_FDCWD, path, ret_file, ret_path);
 }

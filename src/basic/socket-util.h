@@ -272,7 +272,18 @@ int socket_dequeue_error(int fd, int *ret_error);
 #define UCRED_INVALID { .pid = 0, .uid = UID_INVALID, .gid = GID_INVALID }
 
 int connect_unix_path(int fd, int dir_fd, const char *path);
-int bind_unix_path(int fd, int dir_fd, const char *path);
+
+typedef enum BindUnixPathFlags {
+        BIND_UNIX_PATH_LABEL = 1 << 0,
+} BindUnixPathFlags;
+
+int bind_unix_path_full_label(int fd, int dir_fd, const char *path, BindUnixPathFlags flags, LabelContext *label_context);
+static inline int bind_unix_path_full(int fd, int dir_fd, const char *path, BindUnixPathFlags flags) {
+        return bind_unix_path_full_label(fd, dir_fd, path, flags, /* label_context= */ NULL);
+}
+static inline int bind_unix_path(int fd, int dir_fd, const char *path) {
+        return bind_unix_path_full(fd, dir_fd, path, /* flags= */ 0);
+}
 
 /* The highest AF_VSOCK port that requires CAP_NET_BIND_SERVICE to bind to. Matches LAST_RESERVED_PORT in the
  * kernel's include/net/af_vsock.h, which is not exported to userspace. */

@@ -341,7 +341,7 @@ static int save_external_coredump(
         if (r < 0)
                 return log_error_errno(r, "Failed to determine coredump file name: %m");
 
-        (void) mkdir_parents_label(fn, 0755);
+        (void) mkdir_parents_full(fn, 0755, MKDIR_LABEL);
 
         fd = open_tmpfile_linkable(fn, O_RDWR, &tmp);
         if (fd < 0)
@@ -614,7 +614,7 @@ static int attach_mount_tree(const CoredumpConfig *config, CoredumpContext *cont
         if (r < 0)
                 return log_warning_errno(r, "Failed to detach mount namespace: %m");
 
-        r = mkdir_p_label(MOUNT_TREE_ROOT, 0555);
+        r = mkdir_p_full(MOUNT_TREE_ROOT, 0555, MKDIR_LABEL);
         if (r < 0)
                 return log_warning_errno(r, "Failed to create directory: %m");
 

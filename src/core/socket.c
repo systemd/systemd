@@ -1208,11 +1208,7 @@ static int fifo_address_create(
 
         assert(path);
 
-        (void) mkdir_parents_label(path, directory_mode);
-
-        r = mac_selinux_create_file_prepare(path, S_IFIFO, /* label_context= */ NULL);
-        if (r < 0)
-                return r;
+        (void) mkdir_parents_full(path, directory_mode, MKDIR_LABEL);
 
         /* Enforce the right access mode for the fifo */
         old_mask = umask(~socket_mode);
@@ -1220,40 +1216,26 @@ static int fifo_address_create(
         /* Include the original umask in our mask */
         (void) umask(~socket_mode | old_mask);
 
-        r = mkfifo(path, socket_mode);
+        r = mknodat_full(AT_FDCWD, path, S_IFIFO | socket_mode, /* dev= */ 0, MKNOD_LABEL);
         (void) umask(old_mask);
 
-        if (r < 0 && errno != EEXIST) {
-                r = -errno;
-                goto fail;
-        }
+        if (r < 0 && r != -EEXIST)
+                return r;
 
         fd = xopenat(AT_FDCWD, path, O_RDWR | O_NOCTTY | O_NONBLOCK | O_NOFOLLOW);
-        if (fd < 0) {
-                r = fd;
-                goto fail;
-        }
+        if (fd < 0)
+                return fd;
 
-        mac_selinux_create_file_clear();
-
-        if (fstat(fd, &st) < 0) {
-                r = -errno;
-                goto fail;
-        }
+        if (fstat(fd, &st) < 0)
+                return -errno;
 
         if (!S_ISFIFO(st.st_mode) ||
             (st.st_mode & 0777) != (socket_mode & ~old_mask) ||
             st.st_uid != getuid() ||
-            st.st_gid != getgid()) {
-                r = -EEXIST;
-                goto fail;
-        }
+            st.st_gid != getgid())
+                return -EEXIST;
 
         return TAKE_FD(fd);
-
-fail:
-        mac_selinux_create_file_clear();
-        return r;
 }
 
 static int special_address_create(const char *path, bool writable) {
@@ -1351,7 +1333,7 @@ static int socket_symlink(Socket *s) {
                 return 0;
 
         STRV_FOREACH(linkpath, s->symlinks) {
-                (void) mkdir_parents_label(*linkpath, s->directory_mode);
+                (void) mkdir_parents_full(*linkpath, s->directory_mode, MKDIR_LABEL);
 
                 r = symlink_idempotent(target, *linkpath, /* make_relative= */ false);
                 if (r == -EEXIST && s->remove_on_stop) {

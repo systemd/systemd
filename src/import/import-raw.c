@@ -292,7 +292,7 @@ static int raw_import_open_disk(RawImport *i) {
         assert(i->output_fd < 0);
 
         if (i->flags & IMPORT_DIRECT) {
-                (void) mkdir_parents_label(i->local, 0700);
+                (void) mkdir_parents_full(i->local, 0700, MKDIR_LABEL);
 
                 /* In direct mode we just open/create the local path and truncate it (like shell >
                  * redirection would do it) — except if an offset was passed, in which case we are supposed
@@ -316,7 +316,7 @@ static int raw_import_open_disk(RawImport *i) {
                 if (r < 0)
                         return log_oom();
 
-                (void) mkdir_parents_label(i->temp_path, 0700);
+                (void) mkdir_parents_full(i->temp_path, 0700, MKDIR_LABEL);
 
                 i->output_fd = xopenat_full(AT_FDCWD, i->temp_path, O_RDWR|O_CREAT|O_EXCL|O_NOCTTY, /* xopen_flags= */ 0, 0664);
                 if (i->output_fd < 0)

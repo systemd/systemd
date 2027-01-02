@@ -3276,7 +3276,7 @@ static int create_many_symlinks(const char *root, const char *source, char **sym
                 if (!dst_abs)
                         return -ENOMEM;
 
-                r = mkdir_parents_label(dst_abs, 0755);
+                r = mkdir_parents_full(dst_abs, 0755, MKDIR_LABEL);
                 if (r < 0)
                         return r;
 
@@ -3549,7 +3549,7 @@ static int setup_exec_directory(
                 if (!nested) {
                         outer = i->path;
                         outer_fd = safe_close(outer_fd);
-                        r = mkdir_parents_label(p, 0755);
+                        r = mkdir_parents_full(p, 0755, MKDIR_LABEL);
                         if (r < 0)
                                 goto fail;
                 }
@@ -3673,7 +3673,7 @@ static int setup_exec_directory(
                         }
 
                         /* First set up private root if it doesn't exist yet, with access mode 0700 and owned by root:root */
-                        r = mkdir_safe_label(pp, 0700, /* uid= */ 0, /* gid= */ 0, MKDIR_WARN_MODE);
+                        r = mkdir_safe(pp, 0700, /* uid= */ 0, /* gid= */ 0, MKDIR_WARN_MODE|MKDIR_LABEL);
                         if (r < 0)
                                 goto fail;
 
@@ -3683,7 +3683,7 @@ static int setup_exec_directory(
                         }
 
                         /* Create all directories between the configured directory and this private root, and mark them 0755 */
-                        r = mkdir_parents_label(pp, 0755);
+                        r = mkdir_parents_full(pp, 0755, MKDIR_LABEL);
                         if (r < 0)
                                 goto fail;
 
@@ -3704,7 +3704,7 @@ static int setup_exec_directory(
                         } else {
                                 /* Otherwise, create the actual directory for the service */
 
-                                r = mkdir_label(pp, context->directories[type].mode);
+                                r = mkdir_full(pp, context->directories[type].mode, MKDIR_LABEL);
                                 if (r < 0 && r != -EEXIST)
                                         goto fail;
                         }
@@ -3763,7 +3763,7 @@ static int setup_exec_directory(
                                 }
                         }
 
-                        r = mkdir_label(p, context->directories[type].mode);
+                        r = mkdir_full(p, context->directories[type].mode, MKDIR_LABEL);
                         if (r < 0 && r != -EEXIST)
                                 goto fail;
                         existing = r == -EEXIST;

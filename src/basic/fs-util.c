@@ -583,38 +583,64 @@ int symlinkat_idempotent(const char *target, int atfd, const char *linkpath, boo
         return 0;
 }
 
-int symlinkat_atomic_full_label(const char *target, int atfd, const char *linkpath, SymlinkFlags flags, LabelContext *label_context) {
-        int r;
+static int symlinkat_internal(
+                const char *target,
+                int atfd,
+                const char *linkpath,
+                const char *label_path, /* final path relative to atfd, used for label lookup and SYMLINK_MAKE_RELATIVE */
+                SymlinkFlags flags,
+                LabelContext *label_context) {
+
+        int r, q;
 
         assert(target);
         assert(linkpath);
+        assert(label_path);
 
         _cleanup_free_ char *relpath = NULL;
         if (FLAGS_SET(flags, SYMLINK_MAKE_RELATIVE)) {
-                r = path_make_relative_parent(linkpath, target, &relpath);
+                r = path_make_relative_parent(label_path, target, &relpath);
                 if (r < 0)
                         return r;
 
                 target = relpath;
         }
 
+        if (!FLAGS_SET(flags, SYMLINK_LABEL))
+                return RET_NERRNO(symlinkat(target, atfd, linkpath));
+
+        r = label_ops_pre(atfd, label_path, S_IFLNK, label_context);
+        if (r < 0)
+                return r;
+
+        r = RET_NERRNO(symlinkat(target, atfd, linkpath));
+        q = label_ops_post(atfd, linkpath, /* created= */ r >= 0, label_context);
+        if (r < 0)
+                return r;
+        if (q < 0) {
+                (void) unlinkat(atfd, linkpath, /* flags= */ 0);
+                return q;
+        }
+
+        return 0;
+}
+
+int symlinkat_full_label(const char *target, int atfd, const char *linkpath, SymlinkFlags flags, LabelContext *label_context) {
+        return symlinkat_internal(target, atfd, linkpath, /* label_path= */ linkpath, flags, label_context);
+}
+
+int symlinkat_atomic_full_label(const char *target, int atfd, const char *linkpath, SymlinkFlags flags, LabelContext *label_context) {
+        int r;
+
+        assert(target);
+        assert(linkpath);
+
         _cleanup_free_ char *t = NULL;
         r = tempfn_random(linkpath, /* extra= */ NULL, &t);
         if (r < 0)
                 return r;
 
-        bool call_label_ops_post = false;
-        if (FLAGS_SET(flags, SYMLINK_LABEL)) {
-                r = label_ops_pre(atfd, linkpath, S_IFLNK, label_context);
-                if (r < 0)
-                        return r;
-
-                call_label_ops_post = true;
-        }
-
-        r = RET_NERRNO(symlinkat(target, atfd, t));
-        if (call_label_ops_post)
-                RET_GATHER(r, label_ops_post(atfd, t, /* created= */ r >= 0, label_context));
+        r = symlinkat_internal(target, atfd, t, /* label_path= */ linkpath, flags, label_context);
         if (r < 0)
                 return r;
 
@@ -627,45 +653,60 @@ int symlinkat_atomic_full_label(const char *target, int atfd, const char *linkpa
         return 0;
 }
 
-int mknodat_atomic(int atfd, const char *path, mode_t mode, dev_t dev) {
-        _cleanup_free_ char *t = NULL;
-        int r;
+static int mknodat_internal(
+                int atfd,
+                const char *path,
+                const char *label_path, /* path relative to atfd to look up the label for */
+                mode_t mode,
+                dev_t dev,
+                MknodFlags flags,
+                LabelContext *label_context) {
+
+        int r, q;
 
         assert(path);
+        assert(label_path);
 
-        r = tempfn_random(path, /* extra= */ NULL, &t);
+        if (!FLAGS_SET(flags, MKNOD_LABEL))
+                return RET_NERRNO(mknodat(atfd, path, mode, dev));
+
+        r = label_ops_pre(atfd, label_path, mode & S_IFMT, label_context);
         if (r < 0)
                 return r;
 
-        if (mknodat(atfd, t, mode, dev) < 0)
-                return -errno;
-
-        r = RET_NERRNO(renameat(atfd, t, atfd, path));
-        if (r < 0) {
-                (void) unlinkat(atfd, t, 0);
+        r = RET_NERRNO(mknodat(atfd, path, mode, dev));
+        q = label_ops_post(atfd, path, /* created= */ r >= 0, label_context);
+        if (r < 0)
                 return r;
+        if (q < 0) {
+                (void) unlinkat(atfd, path, /* flags= */ 0);
+                return q;
         }
 
         return 0;
 }
 
-int mkfifoat_atomic(int dir_fd, const char *path, mode_t mode) {
+int mknodat_full_label(int atfd, const char *path, mode_t mode, dev_t dev, MknodFlags flags, LabelContext *label_context) {
+        return mknodat_internal(atfd, path, /* label_path= */ path, mode, dev, flags, label_context);
+}
+
+int mknodat_atomic_full_label(int atfd, const char *path, mode_t mode, dev_t dev, MknodFlags flags, LabelContext *label_context) {
         _cleanup_free_ char *t = NULL;
         int r;
 
         assert(path);
 
-        /* We're only interested in the (random) filename.  */
         r = tempfn_random(path, /* extra= */ NULL, &t);
         if (r < 0)
                 return r;
 
-        if (mkfifoat(dir_fd, t, mode) < 0)
-                return -errno;
+        r = mknodat_internal(atfd, t, /* label_path= */ path, mode, dev, flags, label_context);
+        if (r < 0)
+                return r;
 
-        r = RET_NERRNO(renameat(dir_fd, t, dir_fd, path));
+        r = RET_NERRNO(renameat(atfd, t, atfd, path));
         if (r < 0) {
-                (void) unlinkat(dir_fd, t, 0);
+                (void) unlinkat(atfd, t, 0);
                 return r;
         }
 

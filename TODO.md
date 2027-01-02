@@ -2192,10 +2192,6 @@ SPDX-License-Identifier: LGPL-2.1-or-later
 - replace bootctl's PE version check to actually use APIs from pe-binary.[ch]
   to find binary version.
 
-- replace symlink_label(), mknodat_label(), btrfs_subvol_make_label(),
-  mkdir_label() and related calls by flags-based calls that use
-  label_ops_pre()/label_ops_post().
-
 - report: have something that requests cloud workload identity bearer tokens
   and includes it in the report
 

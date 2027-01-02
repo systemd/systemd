@@ -7,7 +7,6 @@
 #include "dev-setup.h"
 #include "fd-util.h"
 #include "fs-util.h"
-#include "label-util.h"
 #include "log.h"
 #include "mkdir.h"
 #include "nulstr-util.h"
@@ -46,7 +45,7 @@ int dev_setup(const char *prefix, uid_t uid, gid_t gid) {
                 } else
                         n = k;
 
-                r = symlink_label(j, n, /* label_context= */ NULL);
+                r = symlinkat_full(j, AT_FDCWD, n, SYMLINK_LABEL);
                 if (r < 0)
                         log_debug_errno(r, "Failed to symlink %s to %s: %m", j, n);
 
@@ -113,9 +112,9 @@ int make_inaccessible_nodes(
                         return log_oom();
 
                 if (S_ISDIR(inode_type))
-                        r = mkdirat_label(inaccessible_fd, fn, 0000, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, /* label_context= */ NULL);
+                        r = mkdirat_full(inaccessible_fd, fn, 0000, MKDIR_LABEL);
                 else
-                        r = mknodat_label(inaccessible_fd, fn, inode_type | 0000, makedev(0, 0), /* label_context= */ NULL);
+                        r = mknodat_full(inaccessible_fd, fn, inode_type | 0000, makedev(0, 0), MKNOD_LABEL);
                 if (r == -EEXIST) {
                         if (fchmodat(inaccessible_fd, fn, 0000, AT_SYMLINK_NOFOLLOW) < 0)
                                 log_debug_errno(errno, "Failed to adjust access mode of existing inode '%s', ignoring: %m", path);

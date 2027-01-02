@@ -44,9 +44,9 @@ expression f, path, p;
     return ...;
 - (void) __fsetlocking(f, FSETLOCKING_BYCALLER);
 @@
-expression f, g, path, p;
+expression f, dir_fd, path, label_path, flags, p;
 @@
-  r = fopen_temporary_label(path, g, &f, &p);
+  r = fopen_temporary_at_full(dir_fd, path, label_path, flags, &f, &p);
   if (r < 0)
     return ...;
 - (void) __fsetlocking(f, FSETLOCKING_BYCALLER);

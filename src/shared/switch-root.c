@@ -243,7 +243,7 @@ int switch_root(const char *new_root,
                 if (r < 0)
                         return log_error_errno(r, "Failed to resolve %s/%s: %m", new_root, old_root_after);
                 if (r == 0) /* Doesn't exist yet. Let's create it */
-                        (void) mkdir_p_label(resolved_old_root_after, 0755);
+                        (void) mkdir_p_full(resolved_old_root_after, 0755, MKDIR_LABEL);
         }
 
         /* We are about to unmount various file systems with MNT_DETACH (either explicitly via umount() or

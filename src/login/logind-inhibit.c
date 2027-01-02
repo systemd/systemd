@@ -95,7 +95,7 @@ static int inhibitor_save(Inhibitor *i) {
 
         assert(i);
 
-        r = mkdir_safe_label("/run/systemd/inhibit", 0755, /* uid= */ 0, /* gid= */ 0, MKDIR_WARN_MODE);
+        r = mkdir_safe("/run/systemd/inhibit", 0755, /* uid= */ 0, /* gid= */ 0, MKDIR_WARN_MODE|MKDIR_LABEL);
         if (r < 0)
                 return log_error_errno(r, "Failed to create /run/systemd/inhibit/: %m");
 
@@ -298,7 +298,7 @@ int inhibitor_create_fifo(Inhibitor *i) {
 
         /* Create FIFO */
         if (!i->fifo_path) {
-                r = mkdir_safe_label("/run/systemd/inhibit", 0755, /* uid= */ 0, /* gid= */ 0, MKDIR_WARN_MODE);
+                r = mkdir_safe("/run/systemd/inhibit", 0755, /* uid= */ 0, /* gid= */ 0, MKDIR_WARN_MODE|MKDIR_LABEL);
                 if (r < 0)
                         return r;
 

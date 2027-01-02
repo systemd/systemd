@@ -1222,7 +1222,7 @@ static void mount_enter_mounting(Mount *m) {
                                         "Failed to determine upper directory for OverlayFS, ignoring: %m");
                 else
                         STRV_FOREACH(d, dirs) {
-                                r = mkdir_p_label(*d, m->directory_mode);
+                                r = mkdir_p_full(*d, m->directory_mode, MKDIR_LABEL);
                                 if (r < 0 && r != -EEXIST)
                                         log_unit_warning_errno(
                                                         UNIT(m),
@@ -1237,8 +1237,8 @@ static void mount_enter_mounting(Mount *m) {
 
         /* Create the source directory for bind-mounts if needed */
         if (mount_is_bind(p)) {
-                r = mkdir_p_label(p->what, m->directory_mode);
-                /* mkdir_p_label() can return -EEXIST if the target path exists and is not a directory - which is
+                r = mkdir_p_full(p->what, m->directory_mode, MKDIR_LABEL);
+                /* mkdir_p_full() can return -EEXIST if the target path exists and is not a directory - which is
                  * totally OK, in case the user wants us to overmount a non-directory inode. Also -EROFS can be
                  * returned on read-only filesystem. Moreover, -EACCES (and also maybe -EPERM?) may be returned
                  * when the path is on NFS. See issue #24120. All such errors will be logged in the debug level. */

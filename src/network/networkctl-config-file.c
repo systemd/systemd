@@ -13,6 +13,7 @@
 #include "errno-util.h"
 #include "extract-word.h"
 #include "fd-util.h"
+#include "label-util.h"
 #include "log.h"
 #include "mkdir.h"
 #include "netlink-util.h"
@@ -23,7 +24,6 @@
 #include "pager.h"
 #include "path-util.h"
 #include "pretty-print.h"
-#include "selinux-util.h"
 #include "socket-util.h"
 #include "stat-util.h"
 #include "string-table.h"
@@ -437,7 +437,7 @@ int verb_edit(int argc, char *argv[], uintptr_t _data, void *userdata) {
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                        "When 'edit --stdin' without '--drop-in=', exactly one config file for editing must be specified.");
 
-        r = mac_selinux_init();
+        r = mac_init();
         if (r < 0)
                 return r;
 
@@ -634,7 +634,7 @@ int verb_mask(int argc, char *argv[], uintptr_t _data, void *userdata) {
         ReloadFlags flags = 0;
         int r;
 
-        r = mac_selinux_init();
+        r = mac_init();
         if (r < 0)
                 return r;
 
@@ -681,7 +681,7 @@ int verb_mask(int argc, char *argv[], uintptr_t _data, void *userdata) {
                 if (!symlink_path)
                         return log_oom();
 
-                (void) mkdir_parents_label(symlink_path, 0755);
+                (void) mkdir_parents_full(symlink_path, 0755, MKDIR_LABEL);
 
                 if (symlink("/dev/null", symlink_path) < 0)
                         return log_error_errno(errno,
