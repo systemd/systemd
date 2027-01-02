@@ -202,7 +202,7 @@ static int property_get_syscall_filter(
         if (r < 0)
                 return r;
 
-        r = sd_bus_message_append(reply, "b", c->syscall_allow_list);
+        r = sd_bus_message_append(reply, "b", c->syscall_filter_context.allow_list);
         if (r < 0)
                 return r;
 
@@ -237,7 +237,7 @@ static int property_get_syscall_log(
         if (r < 0)
                 return r;
 
-        r = sd_bus_message_append(reply, "b", c->syscall_log_allow_list);
+        r = sd_bus_message_append(reply, "b", c->syscall_filter_context.log_allow_list);
         if (r < 0)
                 return r;
 
@@ -1387,7 +1387,7 @@ const sd_bus_vtable bus_exec_vtable[] = {
         SD_BUS_PROPERTY("NoNewPrivileges", "b", bus_property_get_bool, offsetof(ExecContext, no_new_privileges), SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("SystemCallFilter", "(bas)", property_get_syscall_filter, 0, SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("SystemCallArchitectures", "as", property_get_syscall_archs, 0, SD_BUS_VTABLE_PROPERTY_CONST),
-        SD_BUS_PROPERTY("SystemCallErrorNumber", "i", bus_property_get_int, offsetof(ExecContext, syscall_errno), SD_BUS_VTABLE_PROPERTY_CONST),
+        SD_BUS_PROPERTY("SystemCallErrorNumber", "i", bus_property_get_int, offsetof(ExecContext, syscall_filter_context.filter_errno), SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("SystemCallLog", "(bas)", property_get_syscall_log, 0, SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("Personality", "s", property_get_personality, offsetof(ExecContext, personality), SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("LockPersonality", "b", bus_property_get_bool, offsetof(ExecContext, lock_personality), SD_BUS_VTABLE_PROPERTY_CONST),
@@ -2875,7 +2875,7 @@ int bus_exec_context_set_transient_property(
 #if HAVE_SECCOMP
 
         if (streq(name, "SystemCallErrorNumber"))
-                return bus_set_transient_errno(u, name, &c->syscall_errno, message, flags, reterr_error);
+                return bus_set_transient_errno(u, name, &c->syscall_filter_context.filter_errno, message, flags, reterr_error);
 
         if (streq(name, "SystemCallFilter")) {
                 int allow_list;
@@ -2902,24 +2902,24 @@ int bus_exec_context_set_transient_property(
                         SeccompParseFlags invert_flag = allow_list ? 0 : SECCOMP_PARSE_INVERT;
 
                         if (strv_isempty(l)) {
-                                c->syscall_allow_list = false;
-                                c->syscall_filter = hashmap_free(c->syscall_filter);
+                                c->syscall_filter_context.allow_list = false;
+                                c->syscall_filter_context.filter = hashmap_free(c->syscall_filter_context.filter);
 
                                 unit_write_settingf(u, flags, name, "SystemCallFilter=");
                                 return 1;
                         }
 
-                        if (!c->syscall_filter) {
-                                c->syscall_filter = hashmap_new(/* hash_ops= */ NULL);
-                                if (!c->syscall_filter)
+                        if (!c->syscall_filter_context.filter) {
+                                c->syscall_filter_context.filter = hashmap_new(/* hash_ops= */ NULL);
+                                if (!c->syscall_filter_context.filter)
                                         return log_oom();
 
-                                c->syscall_allow_list = allow_list;
+                                c->syscall_filter_context.allow_list = allow_list;
 
-                                if (c->syscall_allow_list) {
+                                if (c->syscall_filter_context.allow_list) {
                                         r = seccomp_parse_syscall_filter("@default",
                                                                          -1,
-                                                                         c->syscall_filter,
+                                                                         c->syscall_filter_context.filter,
                                                                          SECCOMP_PARSE_PERMISSIVE |
                                                                          SECCOMP_PARSE_ALLOW_LIST,
                                                                          u->id,
@@ -2942,10 +2942,10 @@ int bus_exec_context_set_transient_property(
 
                                 r = seccomp_parse_syscall_filter(n,
                                                                  e,
-                                                                 c->syscall_filter,
+                                                                 c->syscall_filter_context.filter,
                                                                  SECCOMP_PARSE_LOG | SECCOMP_PARSE_PERMISSIVE |
                                                                  invert_flag |
-                                                                 (c->syscall_allow_list ? SECCOMP_PARSE_ALLOW_LIST : 0),
+                                                                 (c->syscall_filter_context.allow_list ? SECCOMP_PARSE_ALLOW_LIST : 0),
                                                                  u->id,
                                                                  /* filename= */ NULL, /* line= */ 0);
                                 if (r < 0)
@@ -2986,28 +2986,28 @@ int bus_exec_context_set_transient_property(
                         SeccompParseFlags invert_flag = allow_list ? 0 : SECCOMP_PARSE_INVERT;
 
                         if (strv_isempty(l)) {
-                                c->syscall_log_allow_list = false;
-                                c->syscall_log = hashmap_free(c->syscall_log);
+                                c->syscall_filter_context.log_allow_list = false;
+                                c->syscall_filter_context.log = hashmap_free(c->syscall_filter_context.log);
 
                                 unit_write_settingf(u, flags, name, "SystemCallLog=");
                                 return 1;
                         }
 
-                        if (!c->syscall_log) {
-                                c->syscall_log = hashmap_new(/* hash_ops= */ NULL);
-                                if (!c->syscall_log)
+                        if (!c->syscall_filter_context.log) {
+                                c->syscall_filter_context.log = hashmap_new(/* hash_ops= */ NULL);
+                                if (!c->syscall_filter_context.log)
                                         return log_oom();
 
-                                c->syscall_log_allow_list = allow_list;
+                                c->syscall_filter_context.log_allow_list = allow_list;
                         }
 
                         STRV_FOREACH(s, l) {
                                 r = seccomp_parse_syscall_filter(*s,
                                                                  -1, /* errno not used */
-                                                                 c->syscall_log,
+                                                                 c->syscall_filter_context.log,
                                                                  SECCOMP_PARSE_LOG | SECCOMP_PARSE_PERMISSIVE |
                                                                  invert_flag |
-                                                                 (c->syscall_log_allow_list ? SECCOMP_PARSE_ALLOW_LIST : 0),
+                                                                 (c->syscall_filter_context.log_allow_list ? SECCOMP_PARSE_ALLOW_LIST : 0),
                                                                  u->id,
                                                                  /* filename= */ NULL, /* line= */ 0);
                                 if (r < 0)
