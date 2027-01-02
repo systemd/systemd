@@ -594,7 +594,7 @@ static int record_pre(int dir_fd, const char *path, mode_t mode, LabelContext *l
 
         ASSERT_TRUE(S_ISDIR(mode));
 
-        /* Record the path a label is looked up for, like mac_selinux_create_file_prepare_at() does it. This is
+        /* Record the path a label is looked up for, like the SELinux label operations do it. This is
          * called before mkdirat(), so also for what is in the way. */
         if (path_is_absolute(path))
                 ASSERT_NOT_NULL(p = strdup(path));

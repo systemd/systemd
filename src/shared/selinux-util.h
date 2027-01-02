@@ -103,10 +103,6 @@ int pidref_getcon_raw(const PidRef *pidref, char **ret_label);
 int mac_selinux_get_peer_label(int socket_fd, char **ret_label);
 int mac_selinux_get_child_mls_label(int socket_fd, const char *exe, const char *exec_label, char **ret_label);
 
-int mac_selinux_create_file_prepare_at(int dir_fd, const char *path, mode_t mode, LabelContext *label_context);
-static inline int mac_selinux_create_file_prepare(const char *path, mode_t mode, LabelContext *label_context) {
-        return mac_selinux_create_file_prepare_at(AT_FDCWD, path, mode, label_context);
-}
 int mac_selinux_create_file_prepare_label(const char *path, const char *label);
 void mac_selinux_create_file_clear(void);
 

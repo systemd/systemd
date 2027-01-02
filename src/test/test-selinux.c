@@ -142,15 +142,19 @@ static void test_pidref_getcon_raw(void) {
         }
 }
 
-static void test_create_file_prepare(const char* fname) {
+static void test_label_ops_pre(const char *fname) {
         int r;
 
         log_info("============ %s ==========", __func__);
 
-        r = mac_selinux_create_file_prepare(fname, S_IRWXU, /* label_context= */ NULL);
-        log_info_errno(r, "mac_selinux_create_file_prepare → %d (%m)", r);
+        /* The label operations are only installed once we are initialized */
+        r = mac_selinux_init();
+        log_info_errno(r, "mac_selinux_init → %d (%m)", r);
 
-        mac_selinux_create_file_clear();
+        r = label_ops_pre(AT_FDCWD, fname, S_IFREG, /* label_context= */ NULL);
+        log_info_errno(r, "label_ops_pre → %d (%m)", r);
+
+        ASSERT_OK(label_ops_post(AT_FDCWD, fname, /* created= */ false, /* label_context= */ NULL));
 }
 
 int main(int argc, char **argv) {
@@ -164,7 +168,7 @@ int main(int argc, char **argv) {
         test_loading();
         test_misc(path);
         test_pidref_getcon_raw();
-        test_create_file_prepare(path);
+        test_label_ops_pre(path);
         test_cleanup();
         test_reinit();
         test_lazy();
