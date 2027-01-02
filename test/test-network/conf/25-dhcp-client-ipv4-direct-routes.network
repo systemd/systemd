@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+[Match]
+Name=veth99
+
+[Network]
+DHCP=ipv4
+IPv6AcceptRA=no
+
+# Main table: exact leased prefix (coexists with kernel prefix route at same key/metric) and in-prefix subnet.
+[Route]
+Gateway=_dhcp4
+Destination=192.168.5.0/24
+
+[Route]
+Gateway=_dhcp4
+Destination=192.168.5.80/28
+
+# Table 200: in-prefix routes with GatewayOnLink=yes (must clear RTNH_F_ONLINK), Type=local (must keep
+# scope host), and explicit Scope=global (must not be overwritten to scope link).
+[Route]
+Gateway=_dhcp4
+GatewayOnLink=yes
+Destination=192.168.5.80/28
+Table=200
+
+[Route]
+Gateway=_dhcp4
+Destination=192.168.5.96/28
+Type=local
+Table=200
+
+[Route]
+Gateway=_dhcp4
+Destination=192.168.5.112/28
+Scope=global
+Table=200
+
+# Table 200: out-of-prefix Option 121 on-link route, self-gateway /32 with custom Metric=, and normal via-gw route.
+[Route]
+Gateway=_dhcp4
+Destination=192.168.8.0/24
+Table=200
+
+[Route]
+Gateway=_dhcp4
+Destination=192.168.6.1/32
+Metric=100
+Table=200
+
+[Route]
+Gateway=_dhcp4
+Destination=192.168.7.0/24
+Table=200
+
+# Table 201: only an Option 121 on-link route (must not leave the table empty; no gateway route needed).
+[Route]
+Gateway=_dhcp4
+Destination=192.168.8.0/24
+Table=201
