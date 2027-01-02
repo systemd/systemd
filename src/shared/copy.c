@@ -1039,14 +1039,12 @@ static int fd_copy_node(
         if (r > 0) /* worked! */
                 return 0;
 
-        if (copy_flags & COPY_MAC_CREATE) {
-                r = mac_selinux_create_file_prepare_at(dt, to, st->st_mode & S_IFMT, /* label_context= */ NULL);
-                if (r < 0)
-                        return r;
-        }
-        r = RET_NERRNO(mknodat(dt, to, st->st_mode, st->st_rdev));
-        if (copy_flags & COPY_MAC_CREATE)
-                mac_selinux_create_file_clear();
+        r = mknodat_full(
+                        dt,
+                        to,
+                        st->st_mode,
+                        st->st_rdev,
+                        FLAGS_SET(copy_flags, COPY_MAC_CREATE) ? MKNOD_LABEL : 0);
         if (FLAGS_SET(copy_flags, COPY_GRACEFUL_WARN) && (ERRNO_IS_NEG_PRIVILEGE(r) || ERRNO_IS_NEG_NOT_SUPPORTED(r))) {
                 log_notice_errno(r, "Failed to copy node%s%s%s, ignoring: %m",
                                  isempty(from) ? "" : " '",
