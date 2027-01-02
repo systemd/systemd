@@ -394,7 +394,7 @@ static int relabel_cb(
 
         default:
                 /* Otherwise, label it, even if we had trouble stat()ing it and similar. SELinux can figure this out */
-                (void) label_fix_full(dir_fd, de->d_name, path, /* flags= */ 0, /* label_context= */ NULL);
+                (void) label_ops_fix(dir_fd, de->d_name, path, /* flags= */ 0, /* label_context= */ NULL);
                 return RECURSE_DIR_CONTINUE;
         }
 }
