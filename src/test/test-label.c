@@ -124,7 +124,7 @@ TEST(label_ops_pre) {
 
         /* The test policy rejects long names, including intermediate directories created by chaseat(). */
         ASSERT_ERROR(chaseat(fd, fd, "directory-name-longer-than-the-forty-character-limit/leaf",
-                             CHASE_MKDIR_0755_LABEL|CHASE_PARENT, /* ret_path= */ NULL, /* ret_fd= */ NULL), ENAMETOOLONG);
+                             CHASE_MKDIR_0755|CHASE_MKDIR_LABEL|CHASE_PARENT, /* ret_path= */ NULL, /* ret_fd= */ NULL), ENAMETOOLONG);
 }
 
 TEST(label_ops_post) {
