@@ -7,7 +7,7 @@
   "debian": {
     "repository": "https://github.com/systemd/systemd-deb.git",
     "ref": "deb/main",
-    "commit": "23cf74c5cde1e6c8b17b2157c7660a6a97c7a092"
+    "commit": "9e5e932b61d4c77a58402298b1dd452b8572c7fb"
   },
   "fedora": {
     "repository": "https://src.fedoraproject.org/rpms/systemd.git",
@@ -22,7 +22,7 @@
   "nura": {
     "repository": "https://gitlab.nura.eco/nura/pmaports",
     "ref": "main",
-    "commit": "9758632276a494f2d0fab5d49a8f2c8dd7351d0b"
+    "commit": "9fdaf1a49587971957722829c0386a71909c6b66"
   },
   "opensuse": {
     "repository": "https://github.com/bmwiedemann/openSUSE",
