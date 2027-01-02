@@ -1,0 +1,124 @@
+# This file is part of systemd.
+#
+# Database for programmable remote controls and their hubs that should be
+# accessible to the seat owner.
+#
+# The lookup keys are $MODALIAS strings, see udev's hwdb builtin.
+#
+# To add local entries, create a new file
+#   /etc/udev/hwdb.d/71-remote-control-local.hwdb
+# and add your rules there. To load the new rules execute (as root):
+#   systemd-hwdb update
+#   udevadm trigger /dev/…
+#
+# If your changes are generally applicable, send them as a pull request to
+#   https://github.com/systemd/systemd
+# or create a bug report on https://github.com/systemd/systemd/issues and
+# include your new rules, a description of the device, and the output of
+#   udevadm info
+# for the device.
+#
+# Allowed properties are:
+#   ID_REMOTE_CONTROL=0|1
+
+################
+# Logitech
+################
+# Harmony 785/880/885 Remote
+usb:v046DpC110*
+ ID_REMOTE_CONTROL=1
+
+# Harmony 525 Remote
+usb:v046DpC111*
+ ID_REMOTE_CONTROL=1
+
+# Harmony 890 Remote
+usb:v046DpC112*
+ ID_REMOTE_CONTROL=1
+
+# Harmony 900/1100 Remote
+usb:v046DpC11F*
+ ID_REMOTE_CONTROL=1
+
+# Harmony One Remote
+usb:v046DpC121*
+ ID_REMOTE_CONTROL=1
+
+# Harmony 650/700 Remote
+usb:v046DpC122*
+ ID_REMOTE_CONTROL=1
+
+# Harmony 300/350 Remote
+usb:v046DpC124*
+ ID_REMOTE_CONTROL=1
+
+# Harmony 200 Remote
+usb:v046DpC125*
+ ID_REMOTE_CONTROL=1
+
+# Harmony Link
+usb:v046DpC126*
+ ID_REMOTE_CONTROL=1
+
+# Harmony Hub
+usb:v046DpC129*
+ ID_REMOTE_CONTROL=1
+
+# Harmony Touch/Ultimate/Elite/950 Remote
+usb:v046DpC12B*
+ ID_REMOTE_CONTROL=1
+
+# Harmony Pro 2400 Hub
+usb:v046DpC132*
+ ID_REMOTE_CONTROL=1
+
+# Older Harmony 6xx and 7xx remotes
+usb:v0400pC359*
+ ID_REMOTE_CONTROL=1
+
+################
+# Universal Electronics
+################
+# Monster Central Revolution 200
+usb:v06E7p0007*
+ ID_REMOTE_CONTROL=1
+
+# One For All URC-8603
+usb:v06E7p8001*
+ ID_REMOTE_CONTROL=1
+
+# One For All URC-8602
+usb:v06E7p8002*
+ ID_REMOTE_CONTROL=1
+
+# Acoustic Research ARRX15G
+usb:v06E7p8004*
+ ID_REMOTE_CONTROL=1
+
+# Acoustic Research ARRX18G
+usb:v06E7p8005*
+ ID_REMOTE_CONTROL=1
+
+# Nevo C2
+usb:v06E7p8006*
+ ID_REMOTE_CONTROL=1
+
+# Nevo C3
+usb:v06E7p8007*
+ ID_REMOTE_CONTROL=1
+
+# One For All URC-8610
+usb:v06E7p8008*
+ ID_REMOTE_CONTROL=1
+
+# One For All URC-8620
+usb:v06E7p8009*
+ ID_REMOTE_CONTROL=1
+
+# Acoustic Research ARRX06G
+usb:v06E7p8010*
+ ID_REMOTE_CONTROL=1
+
+# Acoustic Research ARRX12G
+usb:v06E7p8011*
+ ID_REMOTE_CONTROL=1
