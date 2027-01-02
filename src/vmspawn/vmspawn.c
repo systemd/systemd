@@ -3322,7 +3322,16 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                 kvm_device_fd = safe_close(kvm_device_fd);
         }
 
-        if (use_kvm && kvm_device_fd >= 0) {
+        _cleanup_close_ int opened_kvm_device_fd = -EBADF;
+        if (use_kvm && kvm_device_fd < 0) {
+                opened_kvm_device_fd = xopenat(AT_FDCWD, "/dev/kvm", O_RDWR);
+                if (opened_kvm_device_fd < 0)
+                        return log_error_errno(opened_kvm_device_fd, "Failed to open /dev/kvm: %m");
+
+                kvm_device_fd = opened_kvm_device_fd;
+        }
+
+        if (use_kvm) {
                 r = cmdline_add_fdset(&cmdline, &pass_fds, &n_pass_fds, QEMU_FDSET_KVM, kvm_device_fd, "/dev/kvm");
                 if (r < 0)
                         return r;
@@ -3334,7 +3343,7 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                         return r;
         } else {
                 r = qemu_config_section(config_file, "accel", /* id= */ NULL,
-                                        "accel", use_kvm ? "kvm" : "tcg");
+                                        "accel", "tcg");
                 if (r < 0)
                         return r;
         }
