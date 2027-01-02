@@ -1606,12 +1606,10 @@ static int cmdline_add_kernel_cmdline(char ***cmdline, FDSet *owned_fds, int **p
         return 0;
 }
 
-static int cmdline_add_credentials(char ***cmdline, int smbios_dir_fd, const char *smbios_dir) {
+static int cmdline_add_credentials(char ***cmdline, FDSet *owned_fds, int **pass_fds, size_t *n_pass_fds) {
         int r;
 
         assert(cmdline);
-        assert(smbios_dir_fd >= 0);
-        assert(smbios_dir);
 
         FOREACH_ARRAY(cred, arg_credentials.credentials, arg_credentials.n_credentials) {
                 _cleanup_free_ char *cred_data_b64 = NULL;
@@ -1622,25 +1620,13 @@ static int cmdline_add_credentials(char ***cmdline, int smbios_dir_fd, const cha
                         return log_oom();
 
                 if (smbios_supported()) {
-                        _cleanup_free_ char *content = NULL;
+                        _cleanup_(erase_and_freep) char *content = NULL;
                         if (asprintf(&content, "io.systemd.credential.binary:%s=%s", cred->id, cred_data_b64) < 0)
                                 return log_oom();
 
-                        r = write_string_file_at(
-                                        smbios_dir_fd, cred->id, content,
-                                        WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_AVOID_NEWLINE|WRITE_STRING_FILE_MODE_0600);
+                        r = cmdline_add_smbios11_string(cmdline, owned_fds, pass_fds, n_pass_fds, content, cred->id);
                         if (r < 0)
-                                return log_error_errno(r, "Failed to write smbios credential file: %m");
-
-                        _cleanup_free_ char *p = path_join(smbios_dir, cred->id);
-                        if (!p)
-                                return log_oom();
-
-                        if (strv_extend(cmdline, "-smbios") < 0)
-                                return log_oom();
-
-                        if (strv_extend_joined(cmdline, "type=11,path=", p) < 0)
-                                return log_oom();
+                                return r;
 
                 } else if (ARCHITECTURE_SUPPORTS_FW_CFG) {
                         /* fw_cfg keys are limited to 55 characters */
@@ -1649,16 +1635,10 @@ static int cmdline_add_credentials(char ***cmdline, int smbios_dir_fd, const cha
                                 return log_oom();
 
                         if (strlen(key) <= QEMU_FW_CFG_MAX_KEY_LEN) {
-                                r = write_data_file_atomic_at(
-                                                smbios_dir_fd, cred->id,
-                                                &IOVEC_MAKE(cred->data, cred->size),
-                                                WRITE_DATA_FILE_MODE_0400);
+                                _cleanup_free_ char *p = NULL;
+                                r = pass_data(owned_fds, pass_fds, n_pass_fds, &IOVEC_MAKE(cred->data, cred->size), cred->id, &p);
                                 if (r < 0)
-                                        return log_error_errno(r, "Failed to write fw_cfg credential file: %m");
-
-                                _cleanup_free_ char *p = path_join(smbios_dir, cred->id);
-                                if (!p)
-                                        return log_oom();
+                                        return r;
 
                                 if (strv_extend(cmdline, "-fw_cfg") < 0)
                                         return log_oom();
@@ -3982,11 +3962,6 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                         return r;
         }
 
-        _cleanup_(rm_rf_physical_and_freep) char *smbios_dir = NULL;
-        _cleanup_close_ int smbios_dir_fd = mkdtemp_open("/var/tmp/vmspawn-smbios-XXXXXX", /* flags= */ 0, &smbios_dir);
-        if (smbios_dir_fd < 0)
-                return log_error_errno(smbios_dir_fd, "Failed to create temporary directory: %m");
-
         r = cmdline_add_smbios1(&cmdline);
         if (r < 0)
                 return r;
@@ -4239,7 +4214,7 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         /* Where the initrd cpio carries the credentials (see above), skip the host channels. For
          * everyone else, use the SMBIOS/fw_cfg/cmdline path. */
         if (!use_initrd_cpio) {
-                r = cmdline_add_credentials(&cmdline, smbios_dir_fd, smbios_dir);
+                r = cmdline_add_credentials(&cmdline, owned_fds, &pass_fds, &n_pass_fds);
                 if (r < 0)
                         return r;
         }
