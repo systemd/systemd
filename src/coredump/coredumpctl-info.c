@@ -45,8 +45,15 @@ static int print_field(FILE *file, sd_journal *j) {
                 r = retrieve(d, l, arg_field, &value);
                 if (r < 0)
                         return r;
-                if (r > 0)
-                        fprintf(file, "%s\n", value);
+                if (r == 0)
+                        continue;
+
+                /* Arbitrary fields may legitimately span multiple lines, hence leave newlines in place */
+                _cleanup_free_ char *escaped = utf8_escape_non_printable(value);
+                if (!escaped)
+                        return log_oom();
+
+                fprintf(file, "%s\n", escaped);
         }
 
         return 0;
@@ -164,8 +171,20 @@ static int print_list(FILE *file, sd_journal *j, Table *t) {
         has_inline_coredump = sd_journal_get_data(j, "COREDUMP", /* ret_data= */ NULL, /* ret_size= */ NULL) >= 0;
 
         if (!pid || !uid || !gid || !sgnl || !comm) {
-                log_warning("Found a coredump entry without mandatory fields (PID=%s, UID=%s, GID=%s, SIGNAL=%s, COMM=%s), ignoring.",
-                            strna(pid), strna(uid), strna(gid), strna(sgnl), strna(comm));
+                _cleanup_free_ char *fields = strjoin(
+                                "PID=", strna(pid),
+                                ", UID=", strna(uid),
+                                ", GID=", strna(gid),
+                                ", SIGNAL=", strna(sgnl),
+                                ", COMM=", strna(comm));
+                if (!fields)
+                        return log_oom();
+
+                _cleanup_free_ char *escaped = escape_field(fields);
+                if (!escaped)
+                        return log_oom();
+
+                log_warning("Found a coredump entry without mandatory fields (%s), ignoring.", escaped);
                 return 0;
         }
 
@@ -197,6 +216,17 @@ static int print_list(FILE *file, sd_journal *j, Table *t) {
         if (STRPTR_IN_SET(present, "present", "journal") && truncated && parse_boolean(truncated) > 0)
                 present = "truncated";
 
+        const char *name = exe ?: comm;
+        _cleanup_free_ char *name_escaped = NULL;
+        if (!sd_json_format_enabled(arg_json_format_flags)) {
+                /* The JSON formatter does its own escaping */
+                name_escaped = escape_field(name);
+                if (!name_escaped)
+                        return log_oom();
+
+                name = name_escaped;
+        }
+
         if (sd_id128_is_null(coredump_id))
                 r = table_add_cell(t, /* ret_cell= */ NULL, TABLE_EMPTY, /* data= */ NULL);
         else
@@ -213,7 +243,7 @@ static int print_list(FILE *file, sd_journal *j, Table *t) {
                         TABLE_SIGNAL, normal_coredump ? signal_as_int : 0,
                         TABLE_STRING, present,
                         TABLE_SET_COLOR, color,
-                        TABLE_STRING, exe ?: comm,
+                        TABLE_STRING, name,
                         TABLE_SIZE, size);
         if (r < 0)
                 return table_log_add_error(r);
@@ -323,8 +353,10 @@ static int coredump_fields_load(sd_journal *j, CoredumpFields *f) {
 
         if (f->fields[COREDUMP_FIELD_ID]) {
                 r = sd_id128_from_string(f->fields[COREDUMP_FIELD_ID], &f->coredump_id);
-                if (r < 0)
-                        log_debug_errno(r, "Failed to parse coredump ID '%s', ignoring: %m", f->fields[COREDUMP_FIELD_ID]);
+                if (r < 0) {
+                        _cleanup_free_ char *escaped = escape_field(f->fields[COREDUMP_FIELD_ID]);
+                        log_debug_errno(r, "Failed to parse coredump ID '%s', ignoring: %m", strna(escaped));
+                }
         }
 
         if (f->fields[COREDUMP_FIELD_FILENAME]) {
@@ -364,7 +396,6 @@ static int coredump_fields_load(sd_journal *j, CoredumpFields *f) {
 static int table_add_string_field_full(
                 Table *table,
                 const char *field,
-                TableDataType type,
                 const char *value,
                 const char *supp,
                 const char *color) {
@@ -384,26 +415,26 @@ static int table_add_string_field_full(
                 value = v;
         }
 
-        _cleanup_free_ char *escaped = utf8_escape_invalid(value);
+        _cleanup_free_ char *escaped = escape_field(value);
         if (!escaped)
                 return -ENOMEM;
 
         return table_add_many(table,
                               TABLE_FIELD, field,
-                              type, escaped,
+                              TABLE_STRING, escaped,
                               TABLE_SET_COLOR, color);
 }
 
 static int table_add_string_field(Table *table, const char *field, const char *value) {
-        return table_add_string_field_full(table, field, TABLE_STRING, value, /* supp= */ NULL, /* color= */ NULL);
+        return table_add_string_field_full(table, field, value, /* supp= */ NULL, /* color= */ NULL);
 }
 
 static int table_add_string_field_color(Table *table, const char *field, const char *value, const char *color) {
-        return table_add_string_field_full(table, field, TABLE_STRING, value, /* supp= */ NULL, color);
+        return table_add_string_field_full(table, field, value, /* supp= */ NULL, color);
 }
 
 static int table_add_string_field_supp(Table *table, const char *field, const char *value, const char *supp) {
-        return table_add_string_field_full(table, field, TABLE_STRING, value, supp, /* color= */ NULL);
+        return table_add_string_field_full(table, field, value, supp, /* color= */ NULL);
 }
 
 static int table_add_uid_field(Table *table, const char *field, const char *value) {
@@ -442,8 +473,8 @@ static int table_add_gid_field(Table *table, const char *field, const char *valu
         return table_add_string_field_supp(table, field, value, name);
 }
 
-_printf_(4, 5)
-static int table_add_string_fieldf_full(Table *table, const char *field, TableDataType type, const char *format, ...) {
+_printf_(3, 4)
+static int table_add_string_fieldf(Table *table, const char *field, const char *format, ...) {
         _cleanup_free_ char *value = NULL;
         va_list ap;
         int r;
@@ -458,11 +489,8 @@ static int table_add_string_fieldf_full(Table *table, const char *field, TableDa
         if (r < 0)
                 return -ENOMEM;
 
-        return table_add_string_field_full(table, field, type, value, /* supp= */ NULL, /* color= */ NULL);
+        return table_add_string_field(table, field, value);
 }
-
-#define table_add_string_fieldf(table, field, format, ...) \
-        table_add_string_fieldf_full(table, field, TABLE_STRING, format, __VA_ARGS__)
 
 static int print_info(FILE *file, sd_journal *j, bool need_space) {
         _cleanup_(coredump_fields_done) CoredumpFields f = {
@@ -492,12 +520,21 @@ static int print_info(FILE *file, sd_journal *j, bool need_space) {
                         return table_log_add_error(r);
         }
 
-        if (f.fields[COREDUMP_FIELD_COMM])
-                r = table_add_string_fieldf_full(
-                                table, "PID", TABLE_STRING_WITH_ANSI, "%s%s%s (%s)",
-                                ansi_highlight(), strna(f.fields[COREDUMP_FIELD_PID]), ansi_normal(),
-                                f.fields[COREDUMP_FIELD_COMM]);
-        else
+        if (f.fields[COREDUMP_FIELD_COMM]) {
+                /* This cell carries our own ANSI sequences, hence escape the individual parts, not the result */
+                _cleanup_free_ char *pid = escape_field(strna(f.fields[COREDUMP_FIELD_PID])),
+                        *comm = escape_field(f.fields[COREDUMP_FIELD_COMM]);
+                if (!pid || !comm)
+                        return log_oom();
+
+                _cleanup_free_ char *s = strjoin(ansi_highlight(), pid, ansi_normal(), " (", comm, ")");
+                if (!s)
+                        return log_oom();
+
+                r = table_add_many(table,
+                                   TABLE_FIELD, "PID",
+                                   TABLE_STRING_WITH_ANSI, s);
+        } else
                 r = table_add_string_field_color(table, "PID", strna(f.fields[COREDUMP_FIELD_PID]), ansi_highlight());
         if (r < 0)
                 return table_log_add_error(r);
@@ -600,7 +637,7 @@ static int print_info(FILE *file, sd_journal *j, bool need_space) {
         if (f.fields[COREDUMP_FIELD_FILENAME]) {
                 r = table_add_string_field_full(
                                 table, "Storage",
-                                TABLE_STRING, f.fields[COREDUMP_FIELD_FILENAME], f.storage_state, f.storage_color);
+                                f.fields[COREDUMP_FIELD_FILENAME], f.storage_state, f.storage_color);
                 if (r < 0)
                         return table_log_add_error(r);
 
@@ -647,7 +684,7 @@ static int print_info(FILE *file, sd_journal *j, bool need_space) {
         }
 
         if (f.fields[COREDUMP_FIELD_MESSAGE]) {
-                _cleanup_free_ char *escaped = utf8_escape_invalid(strstrip(f.fields[COREDUMP_FIELD_MESSAGE]));
+                _cleanup_free_ char *escaped = utf8_escape_non_printable(strstrip(f.fields[COREDUMP_FIELD_MESSAGE]));
                 if (!escaped)
                         return log_oom();
 
