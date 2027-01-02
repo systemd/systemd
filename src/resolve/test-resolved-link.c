@@ -5,14 +5,22 @@
 #include "sd-event.h"
 #include "sd-netlink.h"
 
+#include "alloc-util.h"
 #include "dns-packet.h"
+#include "fileio.h"
 #include "netlink-internal.h"
+#include "path-util.h"
 #include "resolved-dns-scope.h"
+#include "resolved-dns-search-domain.h"
 #include "resolved-dns-server.h"
 #include "resolved-dns-transport-dns.h"
 #include "resolved-link.h"
 #include "resolved-manager.h"
+#include "rm-rf.h"
+#include "set.h"
+#include "strv.h"
 #include "tests.h"
+#include "tmpfile-util.h"
 
 DEFINE_TRIVIAL_CLEANUP_FUNC(LinkAddress*, link_address_free);
 
@@ -26,6 +34,88 @@ TEST(link_new) {
 
         ASSERT_OK(link_new(&manager, &link, 1));
         ASSERT_NOT_NULL(link);
+}
+
+/* ================================================================
+ * link_save_user() / link_load_user()
+ * ================================================================ */
+
+TEST(link_user_dns_names) {
+        _cleanup_(rm_rf_physical_and_freep) char *dir = NULL;
+        Manager manager = {};
+        DnsSearchDomain *d;
+
+        ASSERT_OK(mkdtemp_malloc(/* template= */ NULL, &dir));
+        _cleanup_free_ char *path = ASSERT_NOT_NULL(path_join(dir, "link"));
+        Link link = { .manager = &manager, .ifindex = 1, .state_file = path };
+
+        /* A literal dot in one label must not turn into a label separator on reload. */
+        ASSERT_OK(dns_search_domain_new(&manager, &d, DNS_SEARCH_DOMAIN_LINK, &link, /* delegate= */ NULL, "a.b"));
+        ASSERT_OK(dns_search_domain_new(&manager, &d, DNS_SEARCH_DOMAIN_LINK, &link, /* delegate= */ NULL, "c\\\\d"));
+        ASSERT_OK(dns_search_domain_new(&manager, &d, DNS_SEARCH_DOMAIN_LINK, &link, /* delegate= */ NULL, "a\\.b"));
+        d->route_only = true;
+        ASSERT_OK(link_put_dnssec_negative_trust_anchor(&link.dnssec_negative_trust_anchors, "a\\.b"));
+        ASSERT_OK(link_put_dnssec_negative_trust_anchor(&link.dnssec_negative_trust_anchors, "c\\032d"));
+        ASSERT_OK(link_put_dnssec_negative_trust_anchor(&link.dnssec_negative_trust_anchors, "foo com"));
+        ASSERT_OK_ZERO(link_put_dnssec_negative_trust_anchor(&link.dnssec_negative_trust_anchors, "foo\\032com"));
+        ASSERT_ERROR(link_put_dnssec_negative_trust_anchor(&link.dnssec_negative_trust_anchors, "bad..name"), EINVAL);
+        ASSERT_STREQ(set_get(link.dnssec_negative_trust_anchors, "foo com"), "foo\\032com");
+
+        ASSERT_OK(link_save_user(&link));
+        link_flush_settings(&link);
+        ASSERT_OK(link_load_user(&link));
+
+        ASSERT_EQ(link.n_search_domains, 3U);
+        ASSERT_OK_POSITIVE(dns_search_domain_find(link.search_domains, "a.b", &d));
+        ASSERT_FALSE(d->route_only);
+        ASSERT_OK_POSITIVE(dns_search_domain_find(link.search_domains, "c\\\\d", &d));
+        ASSERT_FALSE(d->route_only);
+        ASSERT_OK_POSITIVE(dns_search_domain_find(link.search_domains, "a\\.b", &d));
+        ASSERT_TRUE(d->route_only);
+        ASSERT_EQ(set_size(link.dnssec_negative_trust_anchors), 3U);
+        ASSERT_TRUE(set_contains(link.dnssec_negative_trust_anchors, "a\\.b"));
+        ASSERT_FALSE(set_contains(link.dnssec_negative_trust_anchors, "a.b"));
+        ASSERT_TRUE(set_contains(link.dnssec_negative_trust_anchors, "c\\032d"));
+        ASSERT_STREQ(set_get(link.dnssec_negative_trust_anchors, "foo com"), "foo\\032com");
+
+        link_flush_settings(&link);
+
+        /* A quote at the start of NTAS= must not be interpreted as shell quoting. */
+        link.loaded = false;
+        ASSERT_OK(link_put_dnssec_negative_trust_anchor(&link.dnssec_negative_trust_anchors, "\"foo.com"));
+        ASSERT_STREQ(set_get(link.dnssec_negative_trust_anchors, "\"foo.com"), "\\034foo.com");
+        ASSERT_OK(link_save_user(&link));
+        link_flush_settings(&link);
+        ASSERT_OK(link_load_user(&link));
+        ASSERT_EQ(set_size(link.dnssec_negative_trust_anchors), 1U);
+        ASSERT_STREQ(set_get(link.dnssec_negative_trust_anchors, "\"foo.com"), "\\034foo.com");
+
+        link_flush_settings(&link);
+
+        /* Older state files may contain names that have not been normalized. */
+        link.loaded = false;
+        ASSERT_OK(write_string_file(path, "NTAS=example.org. bad..name", WRITE_STRING_FILE_TRUNCATE));
+        ASSERT_OK(link_load_user(&link));
+        ASSERT_EQ(set_size(link.dnssec_negative_trust_anchors), 1U);
+        ASSERT_STREQ(set_get(link.dnssec_negative_trust_anchors, "example.org"), "example.org");
+
+        link_flush_settings(&link);
+}
+
+TEST(link_set_dnssec_negative_trust_anchors) {
+        Link link = { .ifindex = 1 };
+
+        /* A malformed name from networkd must not discard the other anchors. */
+        char **names = STRV_MAKE("example.org", "a..b", "example.net", "example.org.", "a\\.\\.b");
+        ASSERT_OK(link_set_dnssec_negative_trust_anchors(&link, names));
+        ASSERT_EQ(set_size(link.dnssec_negative_trust_anchors), 3U);
+        ASSERT_TRUE(set_contains(link.dnssec_negative_trust_anchors, "example.org"));
+        ASSERT_TRUE(set_contains(link.dnssec_negative_trust_anchors, "example.net"));
+        ASSERT_TRUE(set_contains(link.dnssec_negative_trust_anchors, "a\\.\\.b"));
+
+        ASSERT_OK(link_set_dnssec_negative_trust_anchors(&link, STRV_MAKE("a..b")));
+        ASSERT_TRUE(set_isempty(link.dnssec_negative_trust_anchors));
+        link_flush_settings(&link);
 }
 
 /* ================================================================
