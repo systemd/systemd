@@ -8,6 +8,8 @@
 #include "fs-util.h"
 #include "path-util.h"
 #include "rm-rf.h"
+#include "string-util.h"
+#include "strv.h"
 #include "tests.h"
 #include "tmpfile-util.h"
 #include "vpick.h"
@@ -472,6 +474,239 @@ TEST(path_pick_xattr_match) {
         _cleanup_free_ char *literal = ASSERT_NOT_NULL(path_join(p, "foo.v/foo_3.raw"));
         ASSERT_OK_POSITIVE(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, literal, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_ARCHITECTURE|PICK_TRIES, &result));
         ASSERT_TRUE(endswith(result.path, "/foo_3.raw"));
+}
+
+TEST(path_pick_manifest) {
+        _cleanup_(rm_rf_physical_and_freep) char *p = NULL;
+        _cleanup_close_ int dfd = -EBADF, sub_dfd = -EBADF;
+
+        dfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, O_DIRECTORY, &p));
+        sub_dfd = ASSERT_OK(open_mkdir_at(dfd, "foo.v", /* flags= */ 0, 0777));
+
+        ASSERT_OK(write_string_file_at(sub_dfd, "foo_1.raw", "1", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(sub_dfd, "foo_2.raw", "2", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(sub_dfd, "foo_3.raw", "3", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(sub_dfd, "foo_4.raw", "4", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(sub_dfd, "foo_9.raw", "9", WRITE_STRING_FILE_CREATE));
+        /* These exist, but their manifest entries are not usable, hence they must not be picked even though
+         * their versions are newer */
+        ASSERT_OK(write_string_file_at(sub_dfd, "foo_5.raw", "5", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(sub_dfd, "foo_6.raw", "6", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(sub_dfd, "foo_7.raw", "7", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(sub_dfd, "foo_8.raw", "8", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(sub_dfd, "foo_10.raw", "10", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(sub_dfd, "foo_11.raw", "11", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(sub_dfd, "foo_12.raw", "12", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(sub_dfd, "foo_15.raw", "15", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(sub_dfd, "foo_4.5.raw", "45", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(sub_dfd, "foo_4.6.raw", "46", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(sub_dfd, "sub/foo_10.raw", "10", WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
+        /* Directories whose "contents" refer to a sub-manifest */
+        ASSERT_OK(write_string_file_at(sub_dfd, "foo_3.5.raw/Uapi16Manifest", "", WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
+        ASSERT_OK_ERRNO(mkdirat(sub_dfd, "foo_3.6.raw", 0755));
+
+        ASSERT_OK(write_string_file_at(
+                        sub_dfd,
+                        "Uapi16Manifest",
+                        /* The manifest itself */
+                        "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"features\":[\"size\",\"user-xattr\"]}\n"
+                        /* Plain entry, file is located at its name */
+                        "\x1e{\"name\":\"foo_1.raw\"}\n"
+                        /* Restricted to a machine ID no system has */
+                        "\x1e{\"name\":\"foo_2.raw\",\"extendedAttributes\":{\"user\":{\"uapi.match_machine_id\":{\"text\":\"00000000000000000000000000000000\"}}}}\n"
+                        /* One of the sources is the file of its own name, the others we do not support */
+                        "\x1e{\"name\":\"foo_4.raw\",\"size\":2,\"contents\":[{\"url\":\"https://example.com/foo_4.raw\"},{\"file\":\"foo_9.raw\"},{\"file\":\"foo_4.raw\"}]}\n"
+                        /* Sources we do not support */
+                        "\x1e{\"name\":\"foo_5.raw\",\"contents\":[{\"url\":\"https://example.com/foo_5.raw\"}]}\n"
+                        "\x1e{\"name\":\"foo_6.raw\",\"contents\":[{\"file\":\"foo_6.raw\",\"offset\":1}]}\n"
+                        "\x1e{\"name\":\"foo_8.raw\",\"contents\":[{\"file\":\"foo_8.raw\",\"encoding\":\"zstd\"}]}\n"
+                        "\x1e{\"name\":\"foo_11.raw\",\"contents\":[{\"literal\":\"MTEK\"}]}\n"
+                        /* Contents are only stored in files of a different name */
+                        "\x1e{\"name\":\"foo_7.raw\",\"contents\":[{\"file\":\"foo_9.raw\"}]}\n"
+                        "\x1e{\"name\":\"foo_10.raw\",\"contents\":[{\"file\":\"sub/foo_10.raw\"}]}\n"
+                        /* Revoked */
+                        "\x1e{\"name\":\"foo_12.raw\",\"validity\":\"revoked\"}\n"
+                        /* Size does not match the file's */
+                        "\x1e{\"name\":\"foo_4.5.raw\",\"size\":5}\n"
+                        /* Outside of its validity time window */
+                        "\x1e{\"name\":\"foo_4.6.raw\",\"validUntilUSec\":1}\n"
+                        /* Not a direct child */
+                        "\x1e{\"name\":\"sub\",\"type\":\"dir\"}\n"
+                        "\x1e{\"name\":\"sub/foo_13.raw\"}\n"
+                        /* Doesn't exist */
+                        "\x1e{\"name\":\"foo_14.raw\"}\n"
+                        /* Directories, whose "contents" refer to a sub-manifest rather than to the directory */
+                        "\x1e{\"name\":\"foo_3.5.raw\",\"type\":\"dir\",\"contents\":[{\"file\":\"foo_3.5.raw/Uapi16Manifest\"}]}\n"
+                        "\x1e{\"name\":\"foo_3.6.raw\",\"type\":\"dir\",\"contents\":[{\"url\":\"https://example.com/foo_3.6.raw/Uapi16Manifest\"}]}\n"
+                        /* Wrong inode type */
+                        "\x1e{\"name\":\"foo_15.raw\",\"type\":\"dir\"}\n"
+                        "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
+                        WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_AVOID_NEWLINE));
+
+        _cleanup_free_ char *pp = ASSERT_NOT_NULL(path_join(p, "foo.v"));
+        _cleanup_(pick_result_done) PickResult result = PICK_RESULT_NULL;
+        PickFilter filter = {
+                .architecture = _ARCHITECTURE_INVALID,
+                .suffix = ".raw",
+        };
+
+        /* Without the flag the manifest is ignored */
+        ASSERT_OK_POSITIVE(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_ARCHITECTURE|PICK_TRIES, &result));
+        ASSERT_STREQ(result.version, "15");
+        pick_result_done(&result);
+
+        /* The temporary directory is not on FAT, hence automatic mode ignores the manifest too */
+        ASSERT_OK_POSITIVE(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_ARCHITECTURE|PICK_TRIES|PICK_UAPI16_MANIFEST_AUTO, &result));
+        ASSERT_STREQ(result.version, "15");
+        pick_result_done(&result);
+
+        /* With the manifest only the listed entries backed by a file of their own name are considered */
+        ASSERT_OK_POSITIVE(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_ARCHITECTURE|PICK_TRIES|PICK_UAPI16_MANIFEST, &result));
+        ASSERT_STREQ(result.version, "4");
+        _cleanup_free_ char *four = ASSERT_NOT_NULL(path_join(pp, "foo_4.raw"));
+        ASSERT_STREQ(result.path, four);
+        ASSERT_TRUE(S_ISREG(result.st.st_mode));
+        pick_result_done(&result);
+
+        ASSERT_OK_POSITIVE(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_ARCHITECTURE|PICK_TRIES|PICK_UAPI16_MANIFEST|PICK_RESOLVE, &result));
+        ASSERT_STREQ(result.version, "4");
+        ASSERT_NOT_NULL(endswith(result.path, "/foo.v/foo_4.raw"));
+        ASSERT_TRUE(S_ISREG(result.st.st_mode));
+        pick_result_done(&result);
+
+        /* Entries whose contents are only stored in files of a different name are ignored, also if fully
+         * specified */
+        filter.version = "10";
+        ASSERT_OK_ZERO(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST, &result));
+        filter.version = "7";
+        ASSERT_OK_ZERO(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST, &result));
+
+        /* Fully specified versions are looked up in the manifest too */
+        filter.version = "3";
+        ASSERT_OK_ZERO(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST, &result));
+        ASSERT_OK_POSITIVE(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, /* flags= */ 0, &result));
+        ASSERT_STREQ(result.version, "3");
+        pick_result_done(&result);
+
+        /* The extended attributes are taken from the manifest */
+        filter.version = "2";
+        ASSERT_OK_ZERO(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST, &result));
+        ASSERT_OK_POSITIVE(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST|PICK_IGNORE_XATTR_MATCH, &result));
+        ASSERT_STREQ(result.version, "2");
+        pick_result_done(&result);
+
+        /* Directory entries are found under their name, regardless of their "contents" */
+        filter.version = "3.5";
+        ASSERT_OK_POSITIVE(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST, &result));
+        ASSERT_STREQ(result.version, "3.5");
+        ASSERT_TRUE(S_ISDIR(result.st.st_mode));
+        pick_result_done(&result);
+
+        filter.version = "3.6";
+        ASSERT_OK_POSITIVE(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST, &result));
+        ASSERT_STREQ(result.version, "3.6");
+        ASSERT_TRUE(S_ISDIR(result.st.st_mode));
+        pick_result_done(&result);
+
+        /* Entries whose size does not match the file's, or which are outside of their validity time window,
+         * are ignored, even though the files exist */
+        FOREACH_STRING(v, "4.5", "4.6") {
+                filter.version = v;
+                ASSERT_OK_ZERO(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST, &result));
+                ASSERT_OK_POSITIVE(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, /* flags= */ 0, &result));
+                ASSERT_STREQ(result.version, v);
+                pick_result_done(&result);
+        }
+
+        /* A directory entry that is a regular file on disk is ignored */
+        filter.version = "15";
+        ASSERT_OK_ZERO(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST, &result));
+
+        filter.version = "1";
+        ASSERT_OK_POSITIVE(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST, &result));
+        ASSERT_STREQ(result.version, "1");
+        pick_result_done(&result);
+        filter.version = NULL;
+
+        /* Only entries listed in the manifest are considered, regardless of whether it declares itself complete
+         * or not (or declares a completeness we do not know): unlisted files are never picked, also not
+         * for fully specified versions. */
+        FOREACH_STRING(complete, "yes", "no", "no-dir", "foobar") {
+                _cleanup_free_ char *m = ASSERT_NOT_NULL(strjoin(
+                                "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"complete\":\"", complete, "\"}\n"
+                                "\x1e{\"name\":\"foo_1.raw\"}\n"
+                                "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n"));
+                ASSERT_OK(write_string_file_at(sub_dfd, "Uapi16Manifest", m, WRITE_STRING_FILE_TRUNCATE|WRITE_STRING_FILE_AVOID_NEWLINE));
+
+                ASSERT_OK_POSITIVE(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST, &result));
+                ASSERT_STREQ(result.version, "1");
+                pick_result_done(&result);
+
+                filter.version = "9";
+                ASSERT_OK_ZERO(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST, &result));
+                filter.version = NULL;
+        }
+
+        /* Entries of a revoked manifest are ignored */
+        ASSERT_OK(write_string_file_at(
+                        sub_dfd,
+                        "Uapi16Manifest",
+                        "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"validity\":\"revoked\"}\n"
+                        "\x1e{\"name\":\"foo_1.raw\"}\n"
+                        "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
+                        WRITE_STRING_FILE_TRUNCATE|WRITE_STRING_FILE_AVOID_NEWLINE));
+        ASSERT_OK_ZERO(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST, &result));
+
+        /* Same for a manifest outside of its validity time window */
+        ASSERT_OK(write_string_file_at(
+                        sub_dfd,
+                        "Uapi16Manifest",
+                        "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"validUntilUSec\":1}\n"
+                        "\x1e{\"name\":\"foo_1.raw\"}\n"
+                        "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
+                        WRITE_STRING_FILE_TRUNCATE|WRITE_STRING_FILE_AVOID_NEWLINE));
+        ASSERT_OK_ZERO(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST, &result));
+
+        /* A broken manifest is an error */
+        ASSERT_OK(write_string_file_at(sub_dfd, "Uapi16Manifest", "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n", WRITE_STRING_FILE_TRUNCATE|WRITE_STRING_FILE_AVOID_NEWLINE));
+        ASSERT_ERROR(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST, &result), EBADMSG);
+}
+
+TEST(path_pick_entries_max) {
+        _cleanup_(rm_rf_physical_and_freep) char *p = NULL;
+        _cleanup_close_ int dfd = -EBADF, sub_dfd = -EBADF;
+        _cleanup_(pick_result_done) PickResult result = PICK_RESULT_NULL;
+        PickFilter filter = {
+                .architecture = _ARCHITECTURE_INVALID,
+                .suffix = ".raw",
+        };
+
+        dfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, O_DIRECTORY, &p));
+        sub_dfd = ASSERT_OK(open_mkdir_at(dfd, "foo.v", /* flags= */ 0, 0777));
+        _cleanup_free_ char *pp = ASSERT_NOT_NULL(path_join(p, "foo.v"));
+
+        /* A manifest with one entry too many is refused as a whole */
+        _cleanup_free_ char *mp = ASSERT_NOT_NULL(path_join(pp, "Uapi16Manifest"));
+        _cleanup_fclose_ FILE *f = ASSERT_NOT_NULL(fopen(mp, "wxe"));
+        fputs("\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n", f);
+        for (unsigned i = 0; i <= PICK_ENTRIES_MAX; i++)
+                fprintf(f, "\x1e{\"name\":\"foo_%u.raw\"}\n", i);
+        fputs("\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n", f);
+        ASSERT_OK(fflush_and_check(f));
+        f = safe_fclose(f);
+        ASSERT_ERROR(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST, &result), E2BIG);
+
+        /* The same applies to directories (together with the manifest file, the directory has one entry too
+         * many). Creating that many files is slow, hence only do it if asked to. */
+        if (!slow_tests_enabled())
+                return (void) log_tests_skipped("slow tests are disabled");
+
+        for (unsigned i = 0; i < PICK_ENTRIES_MAX; i++) {
+                char fn[STRLEN("foo_.raw") + DECIMAL_STR_MAX(unsigned)];
+                xsprintf(fn, "foo_%u.raw", i);
+                safe_close(ASSERT_OK(xopenat_full(sub_dfd, fn, O_CREAT|O_EXCL|O_WRONLY, /* xopen_flags= */ 0, 0644)));
+        }
+        ASSERT_ERROR(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, /* flags= */ 0, &result), E2BIG);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);

@@ -2978,7 +2978,7 @@ static int pick_paths(void) {
                                 &arg_directory,
                                 &filter,
                                 /* n_filters= */ 1,
-                                PICK_ARCHITECTURE|PICK_TRIES,
+                                PICK_ARCHITECTURE|PICK_TRIES|PICK_UAPI16_MANIFEST_AUTO,
                                 &result);
                 if (r < 0) {
                         /* Accept ENOENT here so that the --template= logic can work */
@@ -2998,7 +2998,7 @@ static int pick_paths(void) {
                                 &arg_image,
                                 &filter,
                                 /* n_filters= */ 1,
-                                PICK_ARCHITECTURE|PICK_TRIES,
+                                PICK_ARCHITECTURE|PICK_TRIES|PICK_UAPI16_MANIFEST_AUTO,
                                 &result);
                 if (r < 0)
                         return r;
@@ -3016,7 +3016,7 @@ static int pick_paths(void) {
                                 &arg_mstack,
                                 &filter,
                                 /* n_filters= */ 1,
-                                PICK_ARCHITECTURE|PICK_TRIES,
+                                PICK_ARCHITECTURE|PICK_TRIES|PICK_UAPI16_MANIFEST_AUTO,
                                 &result);
                 if (r < 0)
                         return r;
@@ -3034,7 +3034,7 @@ static int pick_paths(void) {
                                 &arg_template,
                                 &filter,
                                 /* n_filters= */ 1,
-                                PICK_ARCHITECTURE,
+                                PICK_ARCHITECTURE|PICK_UAPI16_MANIFEST_AUTO,
                                 &result);
                 if (r < 0)
                         return r;

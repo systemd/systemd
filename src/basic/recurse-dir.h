@@ -30,7 +30,12 @@ typedef struct DirectoryEntries {
         struct dirent buffer[];
 } DirectoryEntries;
 
-int readdir_all(int dir_fd, RecurseDirFlags flags, DirectoryEntries **ret);
+/* If more than n_entries_max entries (not counting "." and "..", but before any other filtering) are found,
+ * stops reading and returns -E2BIG. Pass SIZE_MAX for no limit. */
+int readdir_all_full(int dir_fd, RecurseDirFlags flags, size_t n_entries_max, DirectoryEntries **ret);
+static inline int readdir_all(int dir_fd, RecurseDirFlags flags, DirectoryEntries **ret) {
+        return readdir_all_full(dir_fd, flags, SIZE_MAX, ret);
+}
 int readdir_all_at(int fd, const char *path, RecurseDirFlags flags, DirectoryEntries **ret);
 
 typedef enum RecurseDirEvent {

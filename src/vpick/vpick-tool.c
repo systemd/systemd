@@ -1,12 +1,11 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
-#include <dirent.h>
-
 #include "sd-json.h"
 
 #include "alloc-util.h"
 #include "architecture.h"
 #include "build.h"
+#include "dlopen-note.h"
 #include "format-table.h"
 #include "log.h"
 #include "main-func.h"
@@ -36,7 +35,7 @@ static char *arg_filter_basename = NULL;
 static char *arg_filter_version = NULL;
 static Architecture arg_filter_architecture = _ARCHITECTURE_INVALID;
 static char *arg_filter_suffix = NULL;
-static uint32_t arg_filter_type_mask = 0;
+static uint32_t arg_filter_type_mask = UINT32_MAX; /* → 0, i.e. no filtering, if not specified */
 static Print arg_print = _PRINT_INVALID;
 static PickFlags arg_flags = PICK_ARCHITECTURE|PICK_TRIES;
 
@@ -126,19 +125,17 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
 
                         break;
 
-                OPTION('t', "type", "TYPE", "Look for specified inode type"):
-                        if (isempty(opts.arg))
-                                arg_filter_type_mask = 0;
-                        else {
-                                mode_t m;
-
-                                m = inode_type_from_string(opts.arg);
-                                if (m == MODE_INVALID)
-                                        return log_error_errno(m, "Unknown inode type: %s", opts.arg);
-
-                                arg_filter_type_mask |= UINT32_C(1) << IFTODT(m);
+                OPTION('t', "type", "TYPES", "Look for specified inode types"):
+                        if (isempty(opts.arg)) {
+                                arg_filter_type_mask = UINT32_MAX;
+                                break;
                         }
 
+                        /* Note that the first list parsed starts from all types (rather than from zero,
+                         * which means no filtering), so that a list of only removals works */
+                        r = dt_type_mask_from_string(opts.arg, &arg_filter_type_mask);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to parse inode type list: %s", opts.arg);
                         break;
 
                 OPTION_LONG("match-xattr", "BOOL", "Skip entries whose user.uapi.match_* xattrs don't match the system (default: yes)"):
@@ -148,6 +145,18 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
 
                         SET_FLAG(arg_flags, PICK_IGNORE_XATTR_MATCH, !r);
                         break;
+
+                OPTION_LONG("manifest", "BOOL|auto", "Enumerate the UAPI.16 manifest of the directory instead of its contents (default: no)"): {
+                        int b;
+
+                        r = parse_tristate_argument_with_auto("--manifest=", opts.arg, &b);
+                        if (r < 0)
+                                return r;
+
+                        SET_FLAG(arg_flags, PICK_UAPI16_MANIFEST, b > 0);
+                        SET_FLAG(arg_flags, PICK_UAPI16_MANIFEST_AUTO, b < 0);
+                        break;
+                }
 
                 OPTION_GROUP("Output"): {}
 
@@ -196,12 +205,20 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
         if (arg_print < 0)
                 arg_print = PRINT_PATH;
 
+        /* Check the combination of all --type= switches, not each one individually */
+        if (arg_filter_type_mask == 0)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "No inode type selected.");
+        if (arg_filter_type_mask == UINT32_MAX)
+                arg_filter_type_mask = 0;
+
         *ret_args = option_parser_get_args(&opts);
         return 1;
 }
 
 static int run(int argc, char *argv[]) {
         int r;
+
+        LIBCRYPTO_NOTE(suggested);
 
         log_setup();
 

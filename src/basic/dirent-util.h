@@ -6,6 +6,13 @@
 #include "forward.h"
 #include "path-util.h"          /* IWYU pragma: keep */
 
+/* All inode types, as mask of 1U << DT_REG, 1U << DT_DIR, …, as used e.g. for vpick's PickFilter.type_mask */
+#define DT_TYPE_MASK_ALL                                                \
+        ((UINT32_C(1) << DT_REG) | (UINT32_C(1) << DT_DIR) |            \
+         (UINT32_C(1) << DT_LNK) | (UINT32_C(1) << DT_CHR) |            \
+         (UINT32_C(1) << DT_BLK) | (UINT32_C(1) << DT_FIFO) |           \
+         (UINT32_C(1) << DT_SOCK))
+
 bool dirent_is_file(const struct dirent *de) _pure_;
 bool dirent_is_file_with_suffix(const struct dirent *de, const char *suffix) _pure_;
 int dirent_ensure_type(int dir_fd, struct dirent *de);

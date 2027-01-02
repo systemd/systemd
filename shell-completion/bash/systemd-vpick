@@ -30,7 +30,7 @@ _systemd-vpick() {
 
     local -A OPTS=(
         [STANDALONE]='--help -h --version'
-        [ARG]='-B --basename -V -A -S --suffix -t --type -p --print --resolve --match-xattr'
+        [ARG]='-B --basename -V -A -S --suffix -t --type -p --print --resolve --match-xattr --manifest'
     )
 
     _init_completion || return
@@ -48,6 +48,9 @@ _systemd-vpick() {
                 ;;
             --resolve|--match-xattr)
                 comps='yes no'
+                ;;
+            --manifest)
+                comps='yes no auto'
                 ;;
         esac
         COMPREPLY=( $(compgen -W '$comps' -- "$cur") )

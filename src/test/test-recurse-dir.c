@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "alloc-util.h"
 #include "capability-util.h"
 #include "errno-list.h"
 #include "fd-util.h"
@@ -20,6 +21,7 @@
 #include "rlimit-util.h"
 #include "rm-rf.h"
 #include "stat-util.h"
+#include "stdio-util.h"
 #include "string-util.h"
 #include "strv.h"
 #include "tests.h"
@@ -1062,6 +1064,44 @@ static void test_recurse_dir_same_mount(void) {
         }
 }
 
+static void test_readdir_all_full_max(void) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+
+        log_info("/* %s */", __func__);
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, O_DIRECTORY, &t));
+
+        /* An empty directory is fine even with a limit of zero, as "." and ".." are not counted */
+        ASSERT_OK(readdir_all_full(tfd, RECURSE_DIR_REOPEN, /* n_entries_max= */ 0, /* ret= */ NULL));
+
+        /* Create enough entries to need more than one getdents64() call */
+        for (unsigned i = 0; i < 1000; i++) {
+                char name[DECIMAL_STR_MAX(unsigned)];
+
+                xsprintf(name, "%u", i);
+                ASSERT_OK_ERRNO(mkdirat(tfd, name, 0777));
+        }
+        ASSERT_OK_ERRNO(symlinkat("0", tfd, ".hidden"));
+
+        _cleanup_free_ DirectoryEntries *de = NULL;
+        ASSERT_OK(readdir_all_full(tfd, RECURSE_DIR_REOPEN, /* n_entries_max= */ 1001, &de));
+        ASSERT_EQ(de->n_entries, 1001U);
+        de = mfree(de);
+
+        ASSERT_OK(readdir_all_full(tfd, RECURSE_DIR_REOPEN, SIZE_MAX, &de));
+        ASSERT_EQ(de->n_entries, 1001U);
+        de = mfree(de);
+
+        ASSERT_ERROR(readdir_all_full(tfd, RECURSE_DIR_REOPEN, /* n_entries_max= */ 1000, &de), E2BIG);
+        ASSERT_NULL(de);
+        ASSERT_ERROR(readdir_all_full(tfd, RECURSE_DIR_REOPEN, /* n_entries_max= */ 3, &de), E2BIG);
+        ASSERT_ERROR(readdir_all_full(tfd, RECURSE_DIR_REOPEN, /* n_entries_max= */ 0, &de), E2BIG);
+
+        /* The limit applies before filtering */
+        ASSERT_ERROR(readdir_all_full(tfd, RECURSE_DIR_REOPEN|RECURSE_DIR_IGNORE_DOT, /* n_entries_max= */ 1000, &de), E2BIG);
+}
+
 int main(int argc, char *argv[]) {
         _cleanup_strv_free_ char **list_recurse_dir = NULL;
         const char *p;
@@ -1080,6 +1120,7 @@ int main(int argc, char *argv[]) {
         test_recurse_dir_open_error();
         test_recurse_dir_same_mount();
         test_recurse_dir_deep();
+        test_readdir_all_full_max();
 
         if (argc > 1)
                 p = argv[1];
