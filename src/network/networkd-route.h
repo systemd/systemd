@@ -77,7 +77,7 @@ extern const struct hash_ops route_hash_ops_unref;
 DECLARE_TRIVIAL_REF_UNREF_FUNC(Route, route);
 DEFINE_SECTION_CLEANUP_FUNCTIONS(Route, route_unref);
 
-void route_detach(Route *route);
+void route_forget(Manager *manager, Route *route, const char *msg);
 
 int route_new(Route **ret);
 int route_new_static(Network *network, const char *filename, unsigned section_line, Route **ret);

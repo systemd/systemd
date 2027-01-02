@@ -63,6 +63,7 @@ int ndisc_start(Link *link);
 int ndisc_stop(Link *link);
 int ndisc_update_mac(Link *link);
 void ndisc_flush(Link *link);
+void ndisc_forget_redirect(Link *link, const Route *route);
 
 int link_request_ndisc(Link *link);
 int link_drop_ndisc_config(Link *link, Network *network);

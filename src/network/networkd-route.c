@@ -16,6 +16,7 @@
 #include "networkd-ipv4ll.h"
 #include "networkd-link.h"
 #include "networkd-manager.h"
+#include "networkd-ndisc.h"
 #include "networkd-network.h"
 #include "networkd-nexthop.h"
 #include "networkd-queue.h"
@@ -57,7 +58,7 @@ static Route* route_detach_impl(Route *route) {
         return NULL;
 }
 
-void route_detach(Route *route) {
+static void route_detach(Route *route) {
         route_unref(route_detach_impl(route));
 }
 
@@ -484,7 +485,7 @@ void log_route_debug(const Route *route, const char *str, Manager *manager) {
                        str, strna(network_config_source_to_string(route->source)), strna(state), strna(route_str));
 }
 
-static void route_forget(Manager *manager, Route *route, const char *msg) {
+void route_forget(Manager *manager, Route *route, const char *msg) {
         assert(manager);
         assert(route);
         assert(msg);
@@ -495,6 +496,12 @@ static void route_forget(Manager *manager, Route *route, const char *msg) {
 
         if (!route->manager && route_get(manager, route, &route) < 0)
                 return;
+
+        Link *link;
+        if (route->source == NETWORK_CONFIG_SOURCE_NDISC &&
+            route->protocol == RTPROT_REDIRECT &&
+            route_get_link(manager, route, &link) >= 0)
+                ndisc_forget_redirect(link, route);
 
         route_enter_removed(route);
         log_route_debug(route, msg, manager);

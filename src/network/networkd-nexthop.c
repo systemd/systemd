@@ -520,13 +520,7 @@ static void nexthop_forget_dependents(NextHop *nexthop, Manager *manager) {
                 if (!route)
                         break;
 
-                Request *req;
-                if (route_get_request(manager, route, &req) >= 0)
-                        route_enter_removed(req->userdata);
-
-                route_enter_removed(route);
-                log_route_debug(route, "Forgetting silently removed", manager);
-                route_detach(route);
+                route_forget(manager, route, "Forgetting silently removed");
         }
 
         nexthop->routes = set_free(nexthop->routes);
