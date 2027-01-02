@@ -110,7 +110,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: systemd/mkosi@0f3a363175a58ea4c41de59fbfda30458922e080
+      - uses: systemd/mkosi@ddec637e9560d07b56b4a878a1e34cfb5b3b3d40
         with:
           # Bootstrapping a Nura tools tree on the Ubuntu host needs apk
           apk: true

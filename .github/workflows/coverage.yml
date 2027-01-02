@@ -35,7 +35,7 @@ jobs:
         with:
           persist-credentials: false
           allow-unsafe-pr-checkout: true
-      - uses: systemd/mkosi@0f3a363175a58ea4c41de59fbfda30458922e080
+      - uses: systemd/mkosi@ddec637e9560d07b56b4a878a1e34cfb5b3b3d40
 
       # Freeing up disk space with rm -rf can take multiple minutes. Since we don't need the extra free space
       # immediately, we remove the files in the background. However, we first move them to a different location
