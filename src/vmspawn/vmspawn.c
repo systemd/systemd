@@ -3459,11 +3459,17 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                 _fallthrough_;
 
         case CONSOLE_INTERACTIVE: {
-                _cleanup_free_ char *pty_path = NULL;
-
-                master = openpt_allocate(O_RDWR|O_NONBLOCK, &pty_path);
+                master = openpt_allocate(O_RDWR|O_NONBLOCK, /* ret_peer_path= */ NULL);
                 if (master < 0)
                         return log_error_errno(master, "Failed to setup pty: %m");
+
+                console_backend_fd = pty_open_peer(master, O_RDWR|O_NOCTTY);
+                if (console_backend_fd < 0)
+                        return log_error_errno(console_backend_fd, "Failed to open PTY slave: %m");
+
+                r = cmdline_add_fdset(&cmdline, &pass_fds, &n_pass_fds, QEMU_FDSET_CONSOLE, console_backend_fd, "/dev/console");
+                if (r < 0)
+                        return r;
 
                 r = strv_extend_many(&cmdline, "-nographic", "-nodefaults");
                 if (r < 0)
@@ -3472,7 +3478,7 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                 /* Enable mux for native console so the QEMU monitor is accessible via Ctrl-a c */
                 r = qemu_config_section(config_file, "chardev", "console",
                                         "backend", "serial",
-                                        "path", pty_path,
+                                        "path", FORMAT_QEMU_FDSET_PATH(QEMU_FDSET_CONSOLE),
                                         "mux", on_off(arg_console_mode == CONSOLE_NATIVE));
                 if (r < 0)
                         return r;
@@ -4280,17 +4286,14 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
 
         _cleanup_close_ int child_pty = -EBADF;
         if (console_backend_fd >= 0) {
-                /* Broker mode: QEMU's stdio should be the broker-provided backend (slave), not derived from
-                 * the monitor connection (which is 'master' here). Reopen it to get an independent open file
-                 * description, so FORK_REARRANGE_STDIO can move it onto stdin/stdout/stderr without disturbing
-                 * the fd we hand QEMU's console chardev via the fd set. */
+                /* Reopen the backend (slave) side of the console, to get an independent open file
+                 * description for QEMU's stdio, so FORK_REARRANGE_STDIO can move it onto
+                 * stdin/stdout/stderr without disturbing the fd we hand QEMU's console chardev via the fd
+                 * set. Note that in broker mode 'master' is the monitor connection, and the backend cannot
+                 * be derived from it. */
                 child_pty = fd_reopen(console_backend_fd, O_RDWR|O_NOCTTY);
                 if (child_pty < 0)
                         return log_error_errno(child_pty, "Failed to reopen PTY backend: %m");
-        } else if (master >= 0) {
-                child_pty = pty_open_peer(master, O_RDWR|O_NOCTTY);
-                if (child_pty < 0)
-                        return log_error_errno(child_pty, "Failed to open PTY slave: %m");
         }
 
         /* SIGTERM, not SIGKILL — let QEMU flush state on error-path early exits. */
@@ -4330,8 +4333,8 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
          * swtpm exits when QEMU exits. */
         tpm_fd = safe_close(tpm_fd);
 
-        /* In broker mode QEMU has inherited the console backend (slave) fd via the fd set; release our copy
-         * so we don't keep the pseudo TTY's backend side pinned open for the VM's entire lifetime. */
+        /* QEMU has inherited the console backend (slave) fd via the fd set; release our copy so we don't keep
+         * the pseudo TTY's backend side pinned open for the VM's entire lifetime. */
         console_backend_fd = safe_close(console_backend_fd);
 
         r = prepare_device_info(&config);
