@@ -151,57 +151,58 @@ static int list_units(sd_bus *bus, char **patterns, char ***ret) {
 }
 
 static int parse_unit(const char *s, RuntimeScope scope, bool fatal, char **ret) {
-        int priority = fatal ? LOG_ERR : LOG_DEBUG;
         const char *suffix = fatal ? "" : ", ignoring";
         int r;
 
         assert(s);
         assert(ret);
 
+        BLOCK_LOG_CLAMP(fatal ? LOG_ERR : LOG_DEBUG);
+
         if (!path_is_absolute(s)) {
                 if (!unit_name_is_valid(s, UNIT_NAME_ANY))
-                        return log_full_errno(priority, SYNTHETIC_ERRNO(EINVAL),
-                                              "'%s' is not a valid unit name%s", s, suffix);
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                               "'%s' is not a valid unit name%s", s, suffix);
 
                 if (strdup_to(ret, s) < 0)
-                        return log_oom_full(priority);
+                        return log_oom();
 
                 return 0;
         }
 
         if (!path_is_safe(s))
-                return log_full_errno(priority, SYNTHETIC_ERRNO(EINVAL),
-                                      "Invalid unit file path '%s'%s", s, suffix);
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                       "Invalid unit file path '%s'%s", s, suffix);
 
         _cleanup_free_ char *d = NULL, *f = NULL;
         r = path_extract_directory(s, &d);
         if (r < 0)
-                return log_full_errno(priority, r, "Failed to extract directory from '%s'%s: %m", s, suffix);
+                return log_error_errno(r, "Failed to extract directory from '%s'%s: %m", s, suffix);
 
         if (scope == RUNTIME_SCOPE_SYSTEM) {
                 if (!PATH_IN_SET(d, SYSTEM_DATA_UNIT_DIR, SYSTEM_CONFIG_UNIT_DIR))
-                        return log_full_errno(priority, SYNTHETIC_ERRNO(EINVAL),
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                         "'%s' is outside of the systemd system unit directories%s", s, suffix);
         } else
                 if (!PATH_IN_SET(d, USER_DATA_UNIT_DIR, USER_CONFIG_UNIT_DIR))
-                        return log_full_errno(priority, SYNTHETIC_ERRNO(EINVAL),
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                         "'%s' is outside of the systemd user unit directories%s", s, suffix);
 
         r = path_extract_filename(s, &f);
         if (r < 0)
-                return log_full_errno(priority, r, "Failed to extract filename from '%s'%s: %m", s, suffix);
+                return log_error_errno(r, "Failed to extract filename from '%s'%s: %m", s, suffix);
 
         struct stat st;
         r = RET_NERRNO(lstat(s, &st));
         if (r >= 0 && (!S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)))
-                return log_full_errno(priority, SYNTHETIC_ERRNO(EINVAL),
-                                      "'%s' is not a regular file%s", s, suffix);
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                       "'%s' is not a regular file%s", s, suffix);
         else if (r < 0 && r != -ENOENT)
-                return log_full_errno(priority, r, "Failed to stat '%s'%s: %m", s, suffix);
+                return log_error_errno(r, "Failed to stat '%s'%s: %m", s, suffix);
 
         if (!unit_name_is_valid(f, UNIT_NAME_ANY))
-                return log_full_errno(priority, SYNTHETIC_ERRNO(EINVAL),
-                                      "'%s' is not a valid unit name%s", f, suffix);
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                       "'%s' is not a valid unit name%s", f, suffix);
 
         *ret = TAKE_PTR(f);
         return 0;
