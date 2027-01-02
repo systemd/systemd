@@ -59,6 +59,7 @@
 #include "machine-credential.h"
 #include "machine-register.h"
 #include "main-func.h"
+#include "memfd-util.h"
 #include "mkdir.h"
 #include "mount-util.h"
 #include "namespace-util.h"
@@ -2196,27 +2197,18 @@ static int discover_boot_entry(const char *root, char **ret_linux, char ***ret_i
         return 0;
 }
 
-static int merge_initrds(char **ret) {
-        _cleanup_(rm_rf_physical_and_freep) char *merged_initrd = NULL;
-        _cleanup_close_ int ofd = -EBADF;
+static int merge_initrds(void) {
         int r;
 
-        assert(ret);
+        _cleanup_close_ int fd = memfd_new("vmspawn-initrd");
+        if (fd < 0)
+                return log_error_errno(fd, "Failed to allocate memfd for merged initrd: %m");
 
-        r = tempfn_random_child(NULL, "vmspawn-initrd-", &merged_initrd);
+        r = initrd_concatenate(arg_initrds, fd);
         if (r < 0)
-                return log_error_errno(r, "Failed to create temporary file: %m");
+                return log_error_errno(r, "Failed to merge initrds: %m");
 
-        ofd = xopenat_full(AT_FDCWD, merged_initrd, O_WRONLY|O_CREAT|O_EXCL, /* xopen_flags= */ 0, 0600);
-        if (ofd < 0)
-                return log_error_errno(ofd, "Failed to create regular file %s: %m", merged_initrd);
-
-        r = initrd_concatenate(arg_initrds, ofd);
-        if (r < 0)
-                return log_error_errno(r, "Failed to merge initrds into %s: %m", merged_initrd);
-
-        *ret = TAKE_PTR(merged_initrd);
-        return 0;
+        return TAKE_FD(fd);
 }
 
 static int grow_image(const char *path, uint64_t size) {
@@ -4218,18 +4210,21 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                         return log_oom();
         }
 
-        char *initrd = NULL;
-        _cleanup_(rm_rf_physical_and_freep) char *merged_initrd = NULL;
+        _cleanup_free_ char *initrd = NULL;
         size_t n_initrds = strv_length(arg_initrds);
 
-        if (n_initrds == 1)
-                initrd = arg_initrds[0];
-        else if (n_initrds > 1) {
-                r = merge_initrds(&merged_initrd);
+        if (n_initrds == 1) {
+                r = pass_path(owned_fds, &pass_fds, &n_pass_fds, arg_initrds[0], &initrd);
                 if (r < 0)
                         return r;
+        } else if (n_initrds > 1) {
+                int initrd_fd = merge_initrds();
+                if (initrd_fd < 0)
+                        return initrd_fd;
 
-                initrd = merged_initrd;
+                r = pass_file(owned_fds, &pass_fds, &n_pass_fds, initrd_fd, "merged initrd", &initrd);
+                if (r < 0)
+                        return r;
         }
 
         if (initrd) {
