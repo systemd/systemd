@@ -8,6 +8,7 @@
 #include "fd-util.h"
 #include "fileio.h"
 #include "fs-util.h"
+#include "label-util.h"
 #include "log.h"
 #include "path-util.h"
 #include "random-util.h"
@@ -43,7 +44,16 @@ static int fopen_temporary_internal(int dir_fd, const char *path, FILE **ret_fil
         return 0;
 }
 
-int fopen_temporary_at(int dir_fd, const char *path, FILE **ret_file, char **ret_path) {
+int fopen_temporary_at_full_label(
+                int dir_fd,
+                const char *path,
+                const char *label_path, /* path to look up the label for, if NULL same as 'path' */
+                FopenTemporaryFlags flags,
+                LabelContext *label_context,
+                FILE **ret_file,
+                char **ret_path) {
+
+        _cleanup_fclose_ FILE *f = NULL;
         _cleanup_free_ char *t = NULL;
         int r;
 
@@ -54,10 +64,29 @@ int fopen_temporary_at(int dir_fd, const char *path, FILE **ret_file, char **ret
         if (r < 0)
                 return r;
 
-        r = fopen_temporary_internal(dir_fd, t, ret_file);
-        if (r < 0)
-                return r;
+        if (FLAGS_SET(flags, FOPEN_TEMPORARY_LABEL)) {
+                r = label_ops_pre(dir_fd, label_path ?: path, S_IFREG, label_context);
+                if (r < 0)
+                        return r;
+        }
 
+        r = fopen_temporary_internal(dir_fd, t, &f);
+        if (r < 0) {
+                if (FLAGS_SET(flags, FOPEN_TEMPORARY_LABEL))
+                        (void) label_ops_post(dir_fd, t, /* created= */ false, label_context);
+                return r;
+        }
+
+        if (FLAGS_SET(flags, FOPEN_TEMPORARY_LABEL)) {
+                r = label_ops_post(fileno(f), /* path= */ NULL, /* created= */ true, label_context);
+                if (r < 0) {
+                        (void) unlinkat(dir_fd, t, /* flags= */ 0);
+                        return r;
+                }
+        }
+
+        if (ret_file)
+                *ret_file = TAKE_PTR(f);
         if (ret_path)
                 *ret_path = TAKE_PTR(t);
 

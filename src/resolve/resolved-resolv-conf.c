@@ -321,7 +321,13 @@ int manager_write_resolv_conf(Manager *m) {
         if (r < 0)
                 return log_warning_errno(r, "Failed to compile list of search domains, ignoring: %m");
 
-        r = fopen_temporary_label(PRIVATE_UPLINK_RESOLV_CONF, PRIVATE_UPLINK_RESOLV_CONF, &f_uplink, &temp_path_uplink);
+        r = fopen_temporary_at_full(
+                        AT_FDCWD,
+                        PRIVATE_UPLINK_RESOLV_CONF,
+                        /* label_path= */ NULL,
+                        FOPEN_TEMPORARY_LABEL,
+                        &f_uplink,
+                        &temp_path_uplink);
         if (r < 0)
                 return log_warning_errno(r, "Failed to open new %s for writing, ignoring: %m", PRIVATE_UPLINK_RESOLV_CONF);
 
@@ -332,7 +338,13 @@ int manager_write_resolv_conf(Manager *m) {
                 return log_warning_errno(r, "Failed to write new %s, ignoring: %m", PRIVATE_UPLINK_RESOLV_CONF);
 
         if (m->dns_stub_listener_mode != DNS_STUB_LISTENER_NO) {
-                r = fopen_temporary_label(PRIVATE_STUB_RESOLV_CONF, PRIVATE_STUB_RESOLV_CONF, &f_stub, &temp_path_stub);
+                r = fopen_temporary_at_full(
+                                AT_FDCWD,
+                                PRIVATE_STUB_RESOLV_CONF,
+                                /* label_path= */ NULL,
+                                FOPEN_TEMPORARY_LABEL,
+                                &f_stub,
+                                &temp_path_stub);
                 if (r < 0)
                         return log_warning_errno(r, "Failed to open new %s for writing, ignoring: %m", PRIVATE_STUB_RESOLV_CONF);
 
