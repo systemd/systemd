@@ -68,6 +68,8 @@ static int dhcp6_remove(Link *link, bool only_marked) {
         SET_FOREACH(route, link->manager->routes) {
                 if (route->source != NETWORK_CONFIG_SOURCE_DHCP6)
                         continue;
+                if (!route_is_bound_to_link(route, link))
+                        continue;
                 if (only_marked && !route_is_marked(route))
                         continue;
 
