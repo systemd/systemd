@@ -777,9 +777,10 @@ static int json_stream_io_callback(sd_event_source *source, int fd, uint32_t rev
 
         json_stream_handle_revents(s, revents);
 
+        /* The callback might free the stream, hence don't access it anymore afterwards. */
         r = s->dispatch_cb(s->userdata);
         if (r < 0)
-                json_stream_log_errno(s, r, "Dispatch callback failed, ignoring: %m");
+                log_debug_errno(r, "json-stream: Dispatch callback failed, ignoring: %m");
 
         return 1;
 }
@@ -793,9 +794,10 @@ static int json_stream_time_callback(sd_event_source *source, uint64_t usec, voi
          * callback. */
         (void) sd_event_source_set_enabled(s->time_event_source, SD_EVENT_OFF);
 
+        /* The callback might free the stream, hence don't access it anymore afterwards. */
         r = s->dispatch_cb(s->userdata);
         if (r < 0)
-                json_stream_log_errno(s, r, "Dispatch callback failed, ignoring: %m");
+                log_debug_errno(r, "json-stream: Dispatch callback failed, ignoring: %m");
 
         return 1;
 }
