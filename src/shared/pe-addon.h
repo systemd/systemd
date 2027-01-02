@@ -14,3 +14,15 @@ int pe_addon_make(
                 const char *cmdline,
                 const struct iovec *initrd,
                 int output_fd);
+
+/* Whether the specified string is suitable as NAME of an addon file NAME.addon.efi */
+bool pe_addon_name_valid(const char *name);
+
+/* Same as pe_addon_make(), but packs the specified credentials (if any) into a cpio archive, in the layout
+ * systemd-firstboot's --addon= uses, i.e. .extra/system_credentials/<id>.cred, which is then placed in the
+ * .initrd section. Refuses credentials that exceed the limit enforced at boot. */
+int pe_addon_make_credentials(
+                const char *stub_path,
+                const char *cmdline,
+                const MachineCredentialContext *creds,
+                int output_fd);

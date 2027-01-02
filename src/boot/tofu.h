@@ -37,7 +37,7 @@ typedef struct TofuContext {
         struct iovec dbx;           /* The firmware's forbidden signature database, if any */
         struct iovec mokx;          /* shim's MokListX, if any */
 
-        struct iovec accepted;      /* NUL separated char16_t paths of the addons trusted on first use on this boot */
+        struct iovec accepted;      /* NUL separated char16_t paths (or names, if passed by the boot loader) of the addons trusted on first use on this boot */
 } TofuContext;
 
 void tofu_context_done(TofuContext *c);
