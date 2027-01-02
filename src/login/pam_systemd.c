@@ -65,6 +65,12 @@ static int parse_caps(
         assert(pamh);
         assert(value);
 
+        if (isempty(value)) {
+                if (caps)
+                        *caps = 0;
+                return 0;
+        }
+
         if (value[0] == '~') {
                 subtract = true;
                 value++;

@@ -279,7 +279,7 @@
         (i.e. usually contains the full set of capabilities). The default ambient set is set to
         <constant>CAP_WAKE_ALARM</constant> for regular users if the PAM session is associated with a local
         seat or if it is invoked for the systemd user service <filename>user@.service</filename>. Otherwise,
-        defaults to the empty set.</para>
+        the ambient set is left as is (i.e. usually contains the empty set of capabilities).</para>
 
         <xi:include href="version-info.xml" xpointer="v254"/></listitem>
       </varlistentry>
