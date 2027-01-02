@@ -123,6 +123,26 @@ CHANGES WITH 264 in spe:
           definitions via the new org.freedesktop.sysupdate1.NoTransfers
           D-Bus error.
 
+        Changes in systemd-vmspawn:
+
+        * systemd-vmspawn now runs QEMU, swtpm and virtiofsd in user
+          namespaces, each under a transient UID range of its own acquired from
+          systemd-nsresourced. systemd-vmspawn itself continues to run under
+          the identity of the user invoking it, opens all resources on behalf
+          of these processes, and passes them on as file descriptors. The new
+          --userns= switch controls this. By default, user namespaces are used
+          if they are available. Note that files referenced in
+          $SYSTEMD_VMSPAWN_QEMU_EXTRA hence must be accessible to the transient
+          UID. If systemd-vmspawn is run as root, files with UIDs/GIDs above
+          65535 in directories shared via --bind= appear as owned by the
+          "nobody" user in the VM.
+
+        Changes in systemd-mountfsd:
+
+        * The io.systemd.MountFileSystem.MountDirectory() Varlink method now
+          accepts user namespaces with only a single UID/GID assigned, if the
+          "root" mapping mode is used.
+
         Changes in libsystemd:
 
         * sd-varlink-idl.h gained SD_VARLINK_OBSOLETE, which may be used like
