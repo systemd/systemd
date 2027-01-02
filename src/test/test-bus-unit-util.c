@@ -1495,6 +1495,65 @@ TEST(values_exec) {
                      "BindPaths", "a(ssbt)", "[['/a','/b',false,16384]]");
 }
 
+TEST(values_ip_address_filter) {
+        test_setting(UNIT_SERVICE, "IPAddressAllow=any",
+                     "IPAddressAllow", "a(iayu)", "[[2,[0,0,0,0],0],[10,[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],0]]");
+        test_setting(UNIT_SERVICE, "IPAddressAllow=localhost",
+                     "IPAddressAllow", "a(iayu)", "[[2,[127,0,0,0],8],[10,[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],128]]");
+        test_setting(UNIT_SERVICE, "IPAddressAllow=link-local",
+                     "IPAddressAllow", "a(iayu)", "[[2,[169,254,0,0],16],[10,[254,128,0,0,0,0,0,0,0,0,0,0,0,0,0,0],64]]");
+        test_setting(UNIT_SERVICE, "IPAddressAllow=multicast",
+                     "IPAddressAllow", "a(iayu)", "[[2,[224,0,0,0],4],[10,[255,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],8]]");
+        test_setting(UNIT_SERVICE, "IPAddressAllow=10.0.0.0/8 ::1",
+                     "IPAddressAllow", "a(iayu)", "[[2,[10,0,0,0],8],[10,[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],128]]");
+        test_setting(UNIT_SERVICE, "IPAddressAllow=",
+                     "IPAddressAllow", "a(iayu)", "[]");
+}
+
+TEST(values_credentials) {
+        test_setting(UNIT_SERVICE, "SetCredential=foo:bar",
+                     "SetCredential", "a(say)", "[['foo',[98,97,114]]]");
+        test_setting(UNIT_SERVICE, "SetCredential=",
+                     "SetCredential", "a(say)", "[]");
+        test_setting(UNIT_SERVICE, "SetCredentialEncrypted=foo:YmFy",
+                     "SetCredentialEncrypted", "a(say)", "[['foo',[98,97,114]]]");
+
+        test_setting(UNIT_SERVICE, "LoadCredential=foo:/bar",
+                     "LoadCredential", "a(ss)", "[['foo','/bar']]");
+        test_setting(UNIT_SERVICE, "LoadCredential=foo",
+                     "LoadCredential", "a(ss)", "[['foo','foo']]");
+        test_setting(UNIT_SERVICE, "LoadCredential=",
+                     "LoadCredential", "a(ss)", "[]");
+
+        test_setting(UNIT_SERVICE, "ImportCredential=foo.*",
+                     "ImportCredential", "as", "['foo.*']");
+        test_setting(UNIT_SERVICE, "ImportCredential=foo.*:bar.",
+                     "ImportCredentialEx", "a(ss)", "[['foo.*','bar.']]");
+        test_setting(UNIT_SERVICE, "ImportCredential=",
+                     "ImportCredential", "as", "[]");
+}
+
+TEST(values_xattr) {
+        FOREACH_STRING(field, "XAttrEntryPoint", "XAttrListen", "XAttrAccept") {
+                _cleanup_free_ char *set = NULL, *reset = NULL;
+
+                ASSERT_NOT_NULL(set = strjoin(field, "=user.foo=bar"));
+                test_setting(UNIT_SOCKET, set, field, "a(ss)", "[['user.foo','bar']]");
+
+                ASSERT_NOT_NULL(reset = strjoin(field, "="));
+                test_setting(UNIT_SOCKET, reset, field, "a(ss)", "[]");
+        }
+}
+
+TEST(values_refresh_on_reload) {
+        test_setting(UNIT_SERVICE, "RefreshOnReload=extensions credentials",
+                     "RefreshOnReload", "a(bs)", "[[false,'extensions'],[false,'credentials']]");
+        test_setting(UNIT_SERVICE, "RefreshOnReload=~extensions",
+                     "RefreshOnReload", "a(bs)", "[[true,'extensions']]");
+        test_setting(UNIT_SERVICE, "RefreshOnReload=",
+                     "RefreshOnReload", "a(bs)", "[]");
+}
+
 TEST(bus_dump_transient_settings) {
         for (UnitType t = 0; t < _UNIT_TYPE_MAX; t++) {
                 log_info("==================== %s ====================", t < 0 ? "unit" : unit_type_to_string(t));
