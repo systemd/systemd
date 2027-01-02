@@ -270,7 +270,9 @@ if openssl_supports_kdf SSKDF; then
     openssl rsa -in /tmp/unknown2.priv.pem -pubout -out /tmp/unknown2.pem
 
     # Foreign TPM pub key, created from random transient primary under the null hierarchy.
-    # Note: This hits TPM2_RC_SIZE not TPM2_RC_INTEGRITY but both are handled the same.
+    # Note: This does not hit TPM2_RC_INTEGRITY, as the TPM already fails to decrypt the seed. Usually that
+    # is TPM2_RC_SIZE, but depending on the random seed it can be e.g. TPM2_RC_ECC_POINT. All of these are
+    # handled the same.
     tpm2_createprimary -C n -c /tmp/unknown-srk.ctx
     tpm2_readpublic -c /tmp/unknown-srk.ctx -o /tmp/unknown-srk.pub
     tpm2_flushcontext -t
