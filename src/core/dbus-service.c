@@ -324,8 +324,7 @@ int bus_service_method_dump_file_descriptor_store(sd_bus_message *message, void 
         return sd_bus_message_send(reply);
 }
 
-#if __SIZEOF_SIZE_T__ == 8
-static int property_get_size_as_uint32(
+static int property_get_size_saturated_as_uint32(
                 sd_bus *bus,
                 const char *path,
                 const char *interface,
@@ -341,11 +340,11 @@ static int property_get_size_as_uint32(
 
         return sd_bus_message_append_basic(reply, 'u', &sz);
 }
-#elif __SIZEOF_SIZE_T__ == 4
-#define property_get_size_as_uint32 ((sd_bus_property_get_t) NULL)
-#else
-#error "Unexpected size of size_t"
-#endif
+
+#define property_get_size_as_uint32                                     \
+        _Generic((size_t) 0,                                            \
+                 uint32_t: (sd_bus_property_get_t) NULL,                \
+                 default: property_get_size_saturated_as_uint32)
 
 const sd_bus_vtable bus_service_vtable[] = {
         SD_BUS_VTABLE_START(0),

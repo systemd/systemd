@@ -79,8 +79,7 @@ int bus_property_get_id128(
         return sd_bus_message_append_array(reply, 'y', id->bytes, sizeof(sd_id128_t));
 }
 
-#if __SIZEOF_SIZE_T__ != 8
-int bus_property_get_size(
+int bus_property_get_size_as_uint64(
                 sd_bus *bus,
                 const char *path,
                 const char *interface,
@@ -93,10 +92,8 @@ int bus_property_get_size(
 
         return sd_bus_message_append_basic(reply, 't', &sz);
 }
-#endif
 
-#if __SIZEOF_LONG__ != 8
-int bus_property_get_long(
+int bus_property_get_long_as_int64(
                 sd_bus *bus,
                 const char *path,
                 const char *interface,
@@ -110,7 +107,7 @@ int bus_property_get_long(
         return sd_bus_message_append_basic(reply, 'x', &l);
 }
 
-int bus_property_get_ulong(
+int bus_property_get_ulong_as_uint64(
                 sd_bus *bus,
                 const char *path,
                 const char *interface,
@@ -123,7 +120,6 @@ int bus_property_get_ulong(
 
         return sd_bus_message_append_basic(reply, 't', &ul);
 }
-#endif
 
 int bus_property_get_rlimit(
                 sd_bus *bus,
