@@ -75,6 +75,72 @@ TEST(find_legacy_keymap) {
         ASSERT_STREQ(ans, "pl2");
 }
 
+TEST(find_legacy_keymap_variants) {
+        _cleanup_(unlink_tempfilep) char map[] = "/tmp/test-localed-util.XXXXXX";
+        _cleanup_free_ char *saved_map = NULL;
+
+        /* The variants are compared for the layouts that were matched, in the order in which they were
+         * matched. Use a private map, so that the result does not depend on the order of the entries in
+         * the real one or on the installed keymaps. The first entry for each layout never matches the
+         * variant and the entries without variants are listed last, so that no entry is selected just
+         * because it comes first. */
+        ASSERT_OK(write_tmpfile(map,
+                                "dual-other  aa,bb pc105 x,y opt\n"
+                                "dual-second aa,bb pc105 ,v  opt\n"
+                                "dual-first  aa,bb pc105 v,  opt\n"
+                                "dual-plain  aa,bb pc105 -   opt\n"
+                                "single-x    cc    pc105 x   opt\n"
+                                "single-v    cc    pc105 v   opt\n"
+                                "single      cc    pc105 -   opt\n"));
+        ASSERT_OK(strdup_to(&saved_map, getenv("SYSTEMD_KBD_MODEL_MAP")));
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_KBD_MODEL_MAP", map, /* overwrite= */ true));
+
+        static const struct {
+                const char *layout;
+                const char *variant;
+                const char *keymap;
+        } cases[] = {
+                /* all layouts match */
+                { "aa,bb",    NULL,    "dual-plain"  },
+                { "aa,bb",    ",",     "dual-plain"  },
+                { "aa,bb",    ",v",    "dual-second" },
+                { "aa,bb",    "v,",    "dual-first"  },
+                /* all layouts match in reverse order */
+                { "bb,aa",    NULL,    "dual-plain"  },
+                { "bb,aa",    "v,",    "dual-second" },
+                { "bb,aa",    ",v",    "dual-first"  },
+                /* the entry matches the first layouts */
+                { "aa,bb,dd", ",v,w",  "dual-second" },
+                { "aa,bb,dd", ",,w",   "dual-plain"  },
+                { "cc,dd",    "v,",    "single-v"    },
+                { "cc,dd",    "v",     "single-v"    },
+                { "cc,dd",    ",v",    "single"      },
+                { "cc,dd",    ",",     "single"      },
+                /* only the first layout matches, the entry must have no variant for its other layout */
+                { "aa,dd",    "v,w",   "dual-first"  },
+                { "aa,dd",    ",w",    "dual-plain"  },
+                { "aa,dd",    NULL,    "dual-plain"  },
+                { "aa",       NULL,    "dual-plain"  },
+                { "aa",       "v",     "dual-first"  },
+        };
+
+        FOREACH_ELEMENT(test, cases) {
+                _cleanup_free_ char *ans = NULL;
+
+                log_info("/* %s:%s → %s */", test->layout, strempty(test->variant), test->keymap);
+                ASSERT_OK_POSITIVE(find_legacy_keymap(
+                                &(X11Context) {
+                                        .layout = (char*) test->layout,
+                                        .variant = (char*) test->variant,
+                                },
+                                &ans));
+                ASSERT_STREQ(ans, test->keymap);
+        }
+
+        /* Leave the map unchanged for other tests. */
+        ASSERT_OK(set_unset_env("SYSTEMD_KBD_MODEL_MAP", saved_map, /* overwrite= */ true));
+}
+
 TEST(vconsole_convert_to_x11) {
         _cleanup_(x11_context_clear) X11Context xc = {};
         _cleanup_(vc_context_clear) VCContext vc = {};
@@ -265,18 +331,19 @@ TEST(x11_convert_to_vconsole) {
         ASSERT_STREQ(vc.keymap, "cz");
         vc_context_clear(&vc);
 
-        /* Ideally this would always give cz-qwerty. But no entry in kbd-model-map matches "cz,us", and
-         * find_legacy_keymap() compares the full variant string "qwerty," with the variants of the
-         * entries that match just the first layout. Hence cz and cz-qwerty get the same score, and cz
-         * wins because it is listed first. We only get cz-qwerty if the converted keymap is installed,
-         * because then the first layout and the first variant are looked up directly. */
+        /* No entry in kbd-model-map matches "cz,us", so the entries that match just the first layout are
+         * used, and only the variant of that layout is compared with them. */
         log_info("/* test Czech as the first layout, with variant (cz,us:qwerty,) */");
         ASSERT_OK(free_and_strdup(&xc.variant, "qwerty,"));
         ASSERT_OK(x11_convert_to_vconsole(&xc, &vc));
-        if (streq_ptr(vc.keymap, "cz"))
-                log_info("Got cz instead of cz-qwerty: keymaps are not installed");
-        else
-                ASSERT_STREQ(vc.keymap, "cz-qwerty");
+        ASSERT_STREQ(vc.keymap, "cz-qwerty");
+        vc_context_clear(&vc);
+
+        /* The variant of the second layout must not be applied to the first one. */
+        log_info("/* test Czech as the first layout, with variant for the second one (cz,us:,qwerty) */");
+        ASSERT_OK(free_and_strdup(&xc.variant, ",qwerty"));
+        ASSERT_OK(x11_convert_to_vconsole(&xc, &vc));
+        ASSERT_STREQ(vc.keymap, "cz");
         vc_context_clear(&vc);
         ASSERT_OK(free_and_strdup(&xc.variant, NULL));
 
