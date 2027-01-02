@@ -93,6 +93,22 @@ files, as long as:
   this specification. If they are reasonably universally useful, it would be
   best to list them here.
 
+Projects may register additional self-modifiable blobs on the host managing the home through
+`/usr/lib/systemd/homed.conf.d/50-gnome-settings-daemon.conf`, for example:
+
+```ini
+[Home]
+SelfModifiableBlobs=gnome-example-blob gnome-another-blob
+```
+
+Names are separated by whitespace. Repeated `SelfModifiableBlobs=` assignments add more names.
+
+Administrators can override or mask package drop-ins in `/etc/systemd/homed.conf.d/`.
+An empty assignment clears earlier additions without removing the built-in defaults. Explicit
+`selfModifiableBlobs` lists in user records take precedence, including empty lists.
+Restart `systemd-homed.service` after changing the configuration. Blob data remains publicly readable
+and untrusted, and existing authentication and polkit checks still apply.
+
 ## Examples
 
 The simplest way to define a user record is via the drop-in directories (as documented

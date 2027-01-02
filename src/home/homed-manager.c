@@ -234,6 +234,10 @@ int manager_new(Manager **ret) {
                 .rebalance_interval_usec = 2 * USEC_PER_MINUTE, /* initially, rebalance every 2min */
         };
 
+        m->self_modifiable_blobs = strv_copy((char**) user_record_default_self_modifiable_blobs());
+        if (!m->self_modifiable_blobs)
+                return -ENOMEM;
+
         r = manager_parse_config_file(m);
         if (r < 0)
                 return r;
@@ -319,6 +323,7 @@ Manager* manager_free(Manager *m) {
         free(m->userdb_service);
 
         free(m->default_file_system_type);
+        strv_free(m->self_modifiable_blobs);
 
         return mfree(m);
 }

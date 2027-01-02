@@ -642,6 +642,86 @@ testcase_blob() {
     homectl remove blob-user
 }
 
+testcase_blob_dropins() (
+    # 'systemd-run --uid=' needs nss-systemd to resolve homed users by name.
+    if ! check_nss_module systemd; then
+        return 0
+    fi
+
+    local vendor=/usr/lib/systemd/homed.conf.d/50-test-46-homed.conf
+    local mask=/etc/systemd/homed.conf.d/50-test-46-homed.conf
+    local rule=/etc/polkit-1/rules.d/00-test-46-homed-blobs.rules
+    local workdir
+
+    workdir=$(mktemp -d)
+    # shellcheck disable=SC2329
+    cleanup_blob_dropins() {
+        homectl deactivate blob-dropin-user || :
+        homectl remove blob-dropin-user || :
+        rm -f "$vendor" "$mask" "$rule"
+        rm -rf "$workdir"
+        systemctl restart systemd-homed.service
+        systemctl try-reload-or-restart polkit.service
+    }
+    trap cleanup_blob_dropins EXIT
+
+    chmod 0755 "$workdir"
+    mkdir -p "${vendor%/*}" "${mask%/*}" "${rule%/*}"
+    printf '[Home]\nSelfModifiableBlobs=test-46-blob\n' >"$vendor"
+    # Allow owner updates without a console session, but require admin authorization for other updates.
+    cat >"$rule" <<'EOF'
+polkit.addRule(function(action, subject) {
+    if (subject.user == "blob-dropin-user") {
+        if (action.id == "org.freedesktop.home1.update-home-by-owner")
+            return polkit.Result.YES;
+        if (action.id == "org.freedesktop.home1.update-home")
+            return polkit.Result.AUTH_ADMIN;
+    }
+});
+EOF
+    systemctl try-reload-or-restart polkit.service
+    systemctl restart systemd-homed.service
+
+    NEWPASSWORD=foobar homectl create blob-dropin-user \
+        --storage=directory --shell=/bin/bash --enforce-password-policy=no --rebalance-weight=off
+    PASSWORD=foobar homectl activate blob-dropin-user
+
+    # Exercise both initial creation and replacement (which also replaces the in-memory user record).
+    for contents in blob-data updated-blob-data; do
+        echo "$contents" >"$workdir/expected"
+        systemd-run --wait --pipe --collect --uid=blob-dropin-user --setenv=PASSWORD=foobar \
+            homectl --no-ask-password update blob-dropin-user --blob="test-46-blob=$workdir/expected"
+        cmp "$workdir/expected" /var/cache/systemd/home/blob-dropin-user/test-46-blob
+        cmp "$workdir/expected" /home/blob-dropin-user/.identity-blob/test-46-blob
+    done
+    # Host defaults must not become a persisted per-user override.
+    jq -e 'has("selfModifiableBlobs") | not' /home/blob-dropin-user/.identity
+
+    ln -s /dev/null "$mask"
+    systemctl restart systemd-homed.service
+    wait_for_exist blob-dropin-user
+    wait_for_state blob-dropin-user active
+
+    echo changed-blob-data >"$workdir/expected"
+    if systemd-run --wait --pipe --collect --uid=blob-dropin-user --setenv=PASSWORD=foobar \
+        homectl --no-ask-password update blob-dropin-user --blob="test-46-blob=$workdir/expected" \
+        >"$workdir/error" 2>&1; then
+        echo "Updating a masked blob unexpectedly succeeded"
+        return 1
+    fi
+    cat "$workdir/error"
+    grep -E 'Access denied|Interactive authentication required' "$workdir/error" >/dev/null
+    echo updated-blob-data >"$workdir/expected"
+    cmp "$workdir/expected" /var/cache/systemd/home/blob-dropin-user/test-46-blob
+    cmp "$workdir/expected" /home/blob-dropin-user/.identity-blob/test-46-blob
+
+    # Masking removes owner permission, not administrator permission.
+    echo changed-blob-data >"$workdir/expected"
+    PASSWORD=foobar homectl --no-ask-password update blob-dropin-user --blob="test-46-blob=$workdir/expected"
+    cmp "$workdir/expected" /var/cache/systemd/home/blob-dropin-user/test-46-blob
+    cmp "$workdir/expected" /home/blob-dropin-user/.identity-blob/test-46-blob
+)
+
 testcase_userdbctl() {
     # userdbctl tests
     export PAGER=
