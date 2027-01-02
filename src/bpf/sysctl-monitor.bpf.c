@@ -135,4 +135,4 @@ send_event:
         return 1;
 }
 
-char _license[] SEC("license") = "GPL";
+char _license[] SEC("license") = "LGPL-2.1-or-later";

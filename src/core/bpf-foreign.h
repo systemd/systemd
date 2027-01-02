@@ -9,3 +9,5 @@
  * external to systemd.
  */
 int bpf_foreign_install(Unit *u);
+
+void emit_bpf_foreign_warning(Unit *u);
