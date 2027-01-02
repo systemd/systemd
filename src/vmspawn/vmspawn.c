@@ -3736,7 +3736,12 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                 return r;
 
         if (arg_linux) {
-                r = strv_extend_many(&cmdline, "-kernel", arg_linux);
+                _cleanup_free_ char *linux_path = NULL;
+                r = pass_path(owned_fds, &pass_fds, &n_pass_fds, arg_linux, &linux_path);
+                if (r < 0)
+                        return r;
+
+                r = strv_extend_many(&cmdline, "-kernel", linux_path);
                 if (r < 0)
                         return log_oom();
 
