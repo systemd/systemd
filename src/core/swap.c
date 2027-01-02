@@ -726,11 +726,12 @@ static void swap_enter_dead(Swap *s, SwapResult f) {
 
         swap_set_state(s, s->result != SWAP_SUCCESS ? SWAP_FAILED : SWAP_DEAD);
 
+        /* Remove IPC objects before releasing the dynamic UID/GID, see service_enter_dead() */
+        unit_unref_uid_gid(UNIT(s), /* destroy_now= */ true);
+
         s->exec_runtime = exec_runtime_destroy(s->exec_runtime);
 
         unit_destroy_runtime_data(UNIT(s), &s->exec_context, /* destroy_runtime_dir= */ true);
-
-        unit_unref_uid_gid(UNIT(s), /* destroy_now= */ true);
 }
 
 static void swap_enter_active(Swap *s, SwapResult f) {

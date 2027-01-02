@@ -5215,12 +5215,13 @@ static void manager_vacuum_gid_refs(Manager *m) {
 static void manager_vacuum(Manager *m) {
         assert(m);
 
-        /* Release any dynamic users no longer referenced */
-        dynamic_user_vacuum(m, /* close_user= */ true);
-
-        /* Release any references to UIDs/GIDs no longer referenced, and destroy any IPC owned by them */
+        /* Release any references to UIDs/GIDs no longer referenced, and destroy any IPC owned by them. Do this
+         * before releasing the dynamic users, so that the UIDs/GIDs cannot be reused before we are done. */
         manager_vacuum_uid_refs(m);
         manager_vacuum_gid_refs(m);
+
+        /* Release any dynamic users no longer referenced */
+        dynamic_user_vacuum(m, /* close_user= */ true);
 
         /* Release any runtimes no longer referenced */
         exec_shared_runtime_vacuum(m);

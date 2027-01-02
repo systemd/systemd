@@ -783,7 +783,9 @@
         gain access to these files or directories. If <varname>DynamicUser=</varname> is enabled,
         <varname>RemoveIPC=</varname> is implied (and cannot be turned off). This ensures that the lifetime
         of IPC objects and temporary files created by the executed processes is bound to the runtime of the
-        service, and hence the lifetime of the dynamic user/group. Since <filename>/tmp/</filename> and
+        service, and hence the lifetime of the dynamic user/group. Similarly, the kernel keyrings of a dynamic
+        user (i.e. the user keyring, the user session keyring and the persistent keyring) are cleared before its
+        UID is assigned anew. Since <filename>/tmp/</filename> and
         <filename>/var/tmp/</filename> are usually the only world-writable directories on a system, unless
         <varname>PrivateTmp=</varname> is manually set to <literal>true</literal>, <literal>disconnected</literal>
         would be implied. This ensures that a unit making use of dynamic user/group allocation cannot

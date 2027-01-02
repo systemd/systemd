@@ -54,7 +54,8 @@
     namespace (see below), which is torn down together with the user namespace, hence user namespaces may
     freely create cgroups below it. Similarly, System V and POSIX IPC objects (shared memory, message queues,
     semaphores) owned by a transient UID/GID range are removed when the user namespace is released, and again
-    before the range is handed out anew. Note that System V shared memory segments keep the user namespace of
+    before the range is handed out anew. The kernel keyrings of these UIDs are cleared at the same
+    time. Note that System V shared memory segments keep the user namespace of
     their creator alive, hence those are only removed when the range is handed out anew. This does not apply
     to ranges allocated from a range delegated to another user namespace, which go back to that user
     namespace when released.</para>

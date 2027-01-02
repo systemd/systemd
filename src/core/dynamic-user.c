@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "clean-ipc.h"
+#include "clean-keyring.h"
 #include "dynamic-user.h"
 #include "errno-list.h"
 #include "extract-word.h"
@@ -18,6 +19,7 @@
 #include "io-util.h"
 #include "iovec-util.h"
 #include "lock-util.h"
+#include "log.h"
 #include "manager.h"
 #include "random-util.h"
 #include "serialize.h"
@@ -251,6 +253,17 @@ static int pick_uid(char **suggested_paths, const char *name, uid_t *ret_uid) {
                 if (getpwuid_malloc(candidate, /* ret= */ NULL) >= 0 ||
                     getgrgid_malloc((gid_t) candidate, /* ret= */ NULL) >= 0 ||
                     search_ipc(candidate, (gid_t) candidate) != 0) {
+                        (void) unlink(lock_path);
+                        continue;
+                }
+
+                /* Make sure the new user does not get access to keys of a previous user of this UID. Unlike for
+                 * IPC objects we cannot just check whether there are any: the kernel keeps the user keyrings
+                 * around (even if empty) once they have been used. Hence clear them, and only if that fails
+                 * try another UID. */
+                r = clean_keyring_by_uid(candidate, CLEAN_KEYRING_PERSISTENT);
+                if (r < 0) {
+                        log_debug_errno(r, "Failed to clear kernel keyrings of UID " UID_FMT ", trying another one: %m", candidate);
                         (void) unlink(lock_path);
                         continue;
                 }
