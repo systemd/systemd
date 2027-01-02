@@ -142,7 +142,14 @@ signal mask and dispositions, `umask`, controlling terminal, cgroup, namespaces,
 whenever the kernel adds another inherited process property. The program, and every library it loads, must
 be prepared for all of them to be set maliciously.
 
-We support systems that use SUID binaries, but discourage using them:
+**File capabilities ("fcaps") are just as bad as SUID binaries.** They are often suggested as the safer
+alternative, since they grant individual capabilities only, instead of full root privileges. But the problem is
+not primarily how many privileges are acquired, but that they are acquired within an execution context the
+caller controls, and in this regard there's no difference. Moreover, many capabilities are sufficient to
+acquire full root privileges anyway. Hence, do not convert SUID binaries to file capabilities; get rid of both.
+The recommendations regarding SUID binaries below apply to binaries with file capabilities too.
+
+We support systems that use SUID binaries or file capabilities, but discourage using them:
 
 * systemd itself does not install any. Privileged functionality is provided by services via IPC, with polkit
   for authorization. Please follow the same model in your own programs. As replacement for `sudo` and `su` we
@@ -155,11 +162,35 @@ We support systems that use SUID binaries, but discourage using them:
   automatically everywhere. We recommend enforcing it by mounting file systems that do not contain `/usr/` with
   the `nosuid` mount option. (Note that this also affects OS trees stored on them: SUID binaries in containers
   running from a directory below `/var/lib/machines/` will not work if `/var/` is mounted that way.)
-* If you do not need SUID binaries, turn them off for the whole system with `NoNewPrivileges=yes` in
-  [systemd-system.conf(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd-system.conf.html),
-  or for individual services with the setting of the same name in
+* To get rid of the concept altogether, we recommend setting `NoNewPrivileges=yes` in
+  [systemd-system.conf(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd-system.conf.html)
+  **in the initrd already**. The kernel then ignores SUID/SGID bits and file capabilities for PID 1 and all
+  its children. This cannot be undone, and remains in effect when PID 1 transitions to the host. Thus, both
+  are already disabled before the first program from the root file system is executed, and no configuration
+  on the host can turn them on again. Before you enable this, consider what else it affects:
+  * General purpose distributions commonly still rely on SUID binaries, and will not function properly in this
+    mode. This includes distributions running in containers, since these inherit the setting from the host.
+  * polkit's authentication agents (including the one `run0` uses) traditionally invoke a SUID helper binary to
+    authenticate users. Make sure polkit's socket-activated replacement `polkit-agent-helper.socket` is
+    available and enabled, otherwise interactive authentication will fail.
+  * MAC label transitions when executing programs are restricted:
+    * With SELinux, domain transitions are only possible if the policy explicitly permits them with
+      `nnp_transition`, or if the new domain is bounded by the old one. Otherwise, explicitly requested
+      transitions (`SELinuxContext=`) fail. Automatic ones are skipped, and the program is executed in the
+      domain of its caller instead, if the policy permits that (`execute_no_trans`), and fails to execute if
+      not. Hence, if the policy is not prepared for this, services either run in the service manager's own
+      domain, i.e. without their intended confinement, or do not start at all. Look for AVC denials in the
+      logs.
+    * With AppArmor, processes that are already confined cannot switch to a different profile, not even to a
+      more restrictive one: execution fails. They can only stack additional profiles on top of those they were
+      confined by when the restriction took effect. Transitions from unconfined processes remain possible.
+    * With SMACK, executing a binary whose `SMACK64EXEC` label differs from the label of the caller fails, and
+      the policy cannot permit it. Labels configured with `SmackProcessLabel=` can still be applied, since the
+      service manager sets them before executing the program.
+* If you cannot turn them off for the whole system, do so for individual services with `NoNewPrivileges=` in
   [systemd.exec(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html).
-  `RestrictSUIDSGID=` prevents services from creating such files.
+  `RestrictSUIDSGID=` prevents services from creating SUID/SGID files. It does not cover file capabilities. To
+  prevent services from adding those to files, remove `CAP_SETFCAP` from their `CapabilityBoundingSet=`.
 * Our shared libraries might be loaded into SUID programs, for example via NSS or PAM modules. If a caller
   can acquire privileges through them this is a vulnerability (for environment variables see
   [below](#environment-variables)). Our command line tools on the other hand are not designed to be made
