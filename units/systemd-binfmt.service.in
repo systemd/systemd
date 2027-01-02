@@ -24,6 +24,10 @@ ConditionDirectoryNotEmpty=|/usr/lib/binfmt.d
 ConditionDirectoryNotEmpty=|/usr/local/lib/binfmt.d
 ConditionDirectoryNotEmpty=|/etc/binfmt.d
 ConditionDirectoryNotEmpty=|/run/binfmt.d
+ConditionDirectoryNotEmpty=|/usr/lib/systemd/binfmt-bpf.d
+ConditionDirectoryNotEmpty=|/usr/local/lib/systemd/binfmt-bpf.d
+ConditionDirectoryNotEmpty=|/var/lib/systemd/binfmt-bpf.d
+ConditionDirectoryNotEmpty=|/run/systemd/binfmt-bpf.d
 
 [Service]
 Type=oneshot
