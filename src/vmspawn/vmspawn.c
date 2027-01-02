@@ -2937,8 +2937,8 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                 .vsock   = { .fd = -EBADF },
         };
         /* Declared before the CLEANUP_ARRAY() below, so that cleanup order (reverse of declaration) lets
-         * fork_notify_terminate_many() reap the helpers before this directory goes away: their sockets,
-         * state, and the QEMU config file all live below it, and pulling it out from under them gives
+         * fork_notify_terminate_many() reap the helpers before this directory goes away: their sockets
+         * and state all live below it, and pulling it out from under them gives
          * spurious errors and can leave the directory behind. */
         _cleanup_(rm_rf_physical_and_freep) char *runtime_dir = NULL;
         sd_event_source **children = NULL;
@@ -3144,15 +3144,15 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         if (asprintf(&mem, "%" PRIu64 "M", ram / U64_MB) < 0)
                 return log_oom();
 
-        /* Create our runtime directory. We need this for the QMP varlink control socket, the QEMU
-         * config file, TPM state, virtiofsd sockets, runtime mounts, and SSH key material. */
+        /* Create our runtime directory. We need this for the QMP varlink control socket, TPM state,
+         * virtiofsd sockets, runtime mounts, and SSH key material. */
         r = runtime_directory_make(arg_runtime_scope, "systemd/vmspawn", arg_machine, &runtime_dir);
         if (r < 0)
                 return log_error_errno(r, "Failed to create runtime directory: %m");
 
         /* If a previous vmspawn instance was killed without cleanup (e.g. SIGKILL), the directory may
          * already exist with stale contents. This is harmless: varlink's sockaddr_un_unlink() removes stale
-         * sockets before bind(), and other files (QEMU config, SSH keys) are created fresh. This matches
+         * sockets before bind(), and other files (SSH keys) are created fresh. This matches
          * nspawn's approach of not proactively cleaning stale runtime directories. */
 
         log_debug("Using runtime directory: %s", runtime_dir);
@@ -3161,10 +3161,13 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
          * here; things that require cmdline-only switches (e.g. -kernel, -smbios, -nographic, --add-fd)
          * are added to the cmdline strv below. */
         _cleanup_fclose_ FILE *config_file = NULL;
-        _cleanup_(unlink_and_freep) char *config_path = NULL;
-        r = fopen_temporary_child(runtime_dir, &config_file, &config_path);
+        _cleanup_close_ int config_fd = memfd_new("vmspawn-qemu-config");
+        if (config_fd < 0)
+                return log_error_errno(config_fd, "Failed to allocate memfd for QEMU config file: %m");
+
+        r = fdopen_independent(config_fd, "we", &config_file);
         if (r < 0)
-                return log_error_errno(r, "Failed to create QEMU config file: %m");
+                return log_error_errno(r, "Failed to open QEMU config file: %m");
 
         r = qemu_config_section(config_file, "machine", /* id= */ NULL,
                                 "type", QEMU_MACHINE_TYPE);
@@ -4341,6 +4344,11 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         if (r < 0)
                 return log_error_errno(r, "Failed to write QEMU config file: %m");
         config_file = safe_fclose(config_file);
+
+        _cleanup_free_ char *config_path = NULL;
+        r = pass_file(owned_fds, &pass_fds, &n_pass_fds, TAKE_FD(config_fd), "QEMU config file", &config_path);
+        if (r < 0)
+                return r;
 
         r = strv_extend_many(&cmdline, "-readconfig", config_path);
         if (r < 0)
