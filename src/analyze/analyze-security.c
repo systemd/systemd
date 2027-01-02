@@ -21,6 +21,7 @@
 #include "fileio.h"
 #include "format-table.h"
 #include "in-addr-prefix-util.h"
+#include "log.h"
 #include "manager.h"
 #include "mkdir.h"
 #include "nulstr-util.h"
@@ -2739,12 +2740,20 @@ static int offline_security_check(Unit *u,
         return assess(info, overview_table, flags, threshold, policy, pager_flags, json_format_flags);
 }
 
+static void record_syntax_warning(const char *unit, int level, void *userdata) {
+        bool *warned = ASSERT_PTR(userdata);
+
+        if (unit && LOG_PRI(level) <= LOG_WARNING)
+                *warned = true;
+}
+
 static int offline_security_checks(
                 char **filenames,
                 sd_json_variant *policy,
                 RuntimeScope scope,
                 bool check_man,
                 bool run_generators,
+                bool fail_on_warning,
                 unsigned threshold,
                 const char *root,
                 const char *profile,
@@ -2786,6 +2795,12 @@ static int offline_security_checks(
                 if (r < 0)
                         return log_oom();
         }
+
+        bool warned = false;
+        _unused_ _cleanup_(clear_log_syntax_callback) dummy_t dummy;
+
+        if (fail_on_warning)
+                set_log_syntax_callback(record_syntax_warning, &warned);
 
         log_debug("Loading remaining units from the command line...");
 
@@ -2840,6 +2855,10 @@ static int offline_security_checks(
         for (size_t i = 0; i < count; i++)
                 RET_GATHER(r, offline_security_check(units[i], scope, threshold, policy, pager_flags, json_format_flags));
 
+        /* Still emit the report, even when an ignored directive should fail the check. */
+        if (warned)
+                RET_GATHER(r, -ENOTRECOVERABLE);
+
         return r;
 }
 
@@ -2850,6 +2869,7 @@ static int analyze_security(sd_bus *bus,
                      bool check_man,
                      bool run_generators,
                      bool offline,
+                     bool fail_on_warning,
                      unsigned threshold,
                      const char *root,
                      const char *profile,
@@ -2863,7 +2883,7 @@ static int analyze_security(sd_bus *bus,
         assert(!!bus != offline);
 
         if (offline)
-                return offline_security_checks(units, policy, scope, check_man, run_generators, threshold, root, profile, pager_flags, json_format_flags);
+                return offline_security_checks(units, policy, scope, check_man, run_generators, fail_on_warning, threshold, root, profile, pager_flags, json_format_flags);
 
         if (strv_length(units) != 1) {
                 overview_table = table_new("unit", "exposure", "predicate", "happy");
@@ -3010,6 +3030,7 @@ int verb_security(int argc, char *argv[], uintptr_t _data, void *userdata) {
                         arg_man,
                         arg_generators,
                         arg_offline,
+                        arg_fail_on_warning,
                         arg_threshold,
                         arg_root,
                         arg_profile,
