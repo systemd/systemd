@@ -1528,6 +1528,43 @@ static int pass_path(FDSet *owned_fds, int **pass_fds, size_t *n_pass_fds, const
         return pass_file(owned_fds, pass_fds, n_pass_fds, fd, path, ret_path);
 }
 
+static int pass_data(FDSet *owned_fds, int **pass_fds, size_t *n_pass_fds, const struct iovec *data, const char *name, char **ret_path) {
+        assert(data);
+        assert(name);
+
+        int fd = data_fd_from_iovec("vmspawn-data", data);
+        if (fd < 0)
+                return log_error_errno(fd, "Failed to allocate memfd for '%s': %m", name);
+
+        return pass_file(owned_fds, pass_fds, n_pass_fds, fd, name, ret_path);
+}
+
+static int cmdline_add_smbios11_string(
+                char ***cmdline,
+                FDSet *owned_fds,
+                int **pass_fds,
+                size_t *n_pass_fds,
+                const char *content,
+                const char *name) {
+        int r;
+
+        assert(cmdline);
+        assert(content);
+
+        _cleanup_free_ char *p = NULL;
+        r = pass_data(owned_fds, pass_fds, n_pass_fds, &IOVEC_MAKE_STRING(content), name, &p);
+        if (r < 0)
+                return r;
+
+        if (strv_extend(cmdline, "-smbios") < 0)
+                return log_oom();
+
+        if (strv_extend_joined(cmdline, "type=11,path=", p) < 0)
+                return log_oom();
+
+        return 0;
+}
+
 static int cmdline_add_kernel_cmdline(char ***cmdline, int smbios_dir_fd, const char *smbios_dir) {
         int r;
 
@@ -1678,12 +1715,10 @@ static int cmdline_add_credentials(char ***cmdline, int smbios_dir_fd, const cha
         return 0;
 }
 
-static int cmdline_add_smbios11(char ***cmdline, int smbios_dir_fd, const char *smbios_dir) {
+static int cmdline_add_smbios11(char ***cmdline, FDSet *owned_fds, int **pass_fds, size_t *n_pass_fds) {
         int r;
 
         assert(cmdline);
-        assert(smbios_dir_fd >= 0);
-        assert(smbios_dir);
 
         if (strv_isempty(arg_smbios11))
                 return 0;
@@ -1694,30 +1729,9 @@ static int cmdline_add_smbios11(char ***cmdline, int smbios_dir_fd, const char *
         }
 
         STRV_FOREACH(i, arg_smbios11) {
-                _cleanup_(unlink_and_freep) char *p = NULL;
-
-                r = tempfn_random_child(smbios_dir, "smbios11", &p);
+                r = cmdline_add_smbios11_string(cmdline, owned_fds, pass_fds, n_pass_fds, *i, "smbios11");
                 if (r < 0)
                         return r;
-
-                _cleanup_free_ char *fn = NULL;
-                r = path_extract_filename(p, &fn);
-                if (r < 0)
-                        return r;
-
-                r = write_string_file_at(
-                                smbios_dir_fd, fn, *i,
-                                WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_AVOID_NEWLINE|WRITE_STRING_FILE_MODE_0600);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to write smbios data to smbios file %s: %m", p);
-
-                if (strv_extend(cmdline, "-smbios") < 0)
-                        return log_oom();
-
-                if (strv_extend_joined(cmdline, "type=11,path=", p) < 0)
-                        return log_oom();
-
-                p = mfree(p);
         }
 
         return 0;
@@ -3991,7 +4005,7 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         if (r < 0)
                 return r;
 
-        r = cmdline_add_smbios11(&cmdline, smbios_dir_fd, smbios_dir);
+        r = cmdline_add_smbios11(&cmdline, owned_fds, &pass_fds, &n_pass_fds);
         if (r < 0)
                 return r;
 
