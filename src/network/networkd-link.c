@@ -1202,6 +1202,8 @@ static Link *link_drop(Link *link) {
 
         link_drop_from_master(link);
 
+        link_drop_dhcp_pd_subnet_prefixes(link);
+
         if (link->state_file)
                 (void) unlink(link->state_file);
 

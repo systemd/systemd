@@ -9,6 +9,7 @@ int dhcp_pd_find_uplink(Link *link, Link **ret);
 int dhcp_pd_remove(Link *link, bool only_marked);
 int dhcp_request_prefix_delegation(Link *link);
 int link_drop_dhcp_pd_config(Link *link, Network *network);
+void link_drop_dhcp_pd_subnet_prefixes(Link *link);
 int dhcp4_pd_prefix_acquired(Link *uplink);
 int dhcp6_pd_prefix_acquired(Link *uplink);
 void dhcp4_pd_prefix_lost(Link *uplink);
