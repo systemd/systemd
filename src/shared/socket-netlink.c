@@ -188,7 +188,7 @@ static int make_socket_fd_long_path(int log_level, const char *path, int type, X
         if (fd < 0)
                 return log_error_errno(fd, "Failed to create AF_UNIX socket: %m");
 
-        r = socket_bind_unix_path_label(fd, path, 0755, 0644);
+        r = socket_bind_unix_path(fd, path, 0755, 0644, BIND_UNIX_PATH_LABEL);
         if (r < 0)
                 return log_error_errno(r, "Failed to bind AF_UNIX socket to '%s': %m", path);
 

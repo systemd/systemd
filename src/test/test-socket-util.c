@@ -24,6 +24,7 @@
 #include "in-addr-util.h"
 #include "io-util.h"
 #include "iovec-util.h"
+#include "label-util.h"
 #include "log.h"
 #include "path-util.h"
 #include "pidfd-util.h"
@@ -894,6 +895,71 @@ TEST(bind_unix_path) {
         ASSERT_NOT_NULL(k = path_join(t, "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"));
         ASSERT_OK(fd5 = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
         ASSERT_ERROR(bind_unix_path(fd5, AT_FDCWD, k), ENAMETOOLONG);
+}
+
+static char *label_pre_path = NULL;
+static unsigned n_label_post = 0;
+static int label_post_result = 0;
+
+static int record_label_pre(int dir_fd, const char *path, mode_t mode, LabelContext *label_context) {
+        ASSERT_EQ(mode, (mode_t) S_IFSOCK);
+        ASSERT_OK(free_and_strdup(&label_pre_path, path));
+        return 0;
+}
+
+static int record_label_post(int dir_fd, const char *path, bool created, LabelContext *label_context) {
+        if (!created)
+                return 0;
+
+        ASSERT_STREQ(path, label_pre_path);
+        ASSERT_OK_ERRNO(faccessat(dir_fd, path, F_OK, AT_SYMLINK_NOFOLLOW));
+        n_label_post++;
+        return label_post_result;
+}
+
+TEST(bind_unix_path_label) {
+        static const LabelOps record_label_ops = {
+                .pre = record_label_pre,
+                .post = record_label_post,
+        };
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *j = NULL;
+        _cleanup_close_ int dir_fd = -EBADF, fd1 = -EBADF, fd2 = -EBADF, fd3 = -EBADF, fd4 = -EBADF;
+
+        /* As above, use a directory whose path doesn't fit into sun_path */
+        ASSERT_OK(dir_fd = mkdtemp_open("/tmp/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbXXXXXX", O_PATH, &t));
+        ASSERT_GT(strlen(t), SUN_PATH_LEN);
+        ASSERT_NOT_NULL(j = path_join(t, "sock"));
+
+        ASSERT_OK(label_ops_set(&record_label_ops));
+
+        /* The label must be looked up for the path we passed in, not for the /proc/self/fd/ one in sun_path */
+        ASSERT_OK(fd1 = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
+        ASSERT_OK(bind_unix_path_full(fd1, AT_FDCWD, j, BIND_UNIX_PATH_LABEL));
+        ASSERT_STREQ(label_pre_path, j);
+        ASSERT_EQ(n_label_post, 1u);
+
+        ASSERT_OK(fd2 = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
+        ASSERT_OK(bind_unix_path_full(fd2, dir_fd, "sock2", BIND_UNIX_PATH_LABEL));
+        ASSERT_STREQ(label_pre_path, "sock2");
+        ASSERT_EQ(n_label_post, 2u);
+
+        /* If labelling fails the socket inode is removed again */
+        label_post_result = -EPERM;
+        ASSERT_OK(fd3 = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
+        ASSERT_ERROR(bind_unix_path_full(fd3, dir_fd, "sock3", BIND_UNIX_PATH_LABEL), EPERM);
+        ASSERT_ERROR_ERRNO(faccessat(dir_fd, "sock3", F_OK, AT_SYMLINK_NOFOLLOW), ENOENT);
+        ASSERT_EQ(n_label_post, 3u);
+        label_post_result = 0;
+
+        /* Without the flag nothing is labelled */
+        label_pre_path = mfree(label_pre_path);
+        ASSERT_OK(fd4 = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
+        ASSERT_OK(bind_unix_path(fd4, dir_fd, "sock4"));
+        ASSERT_NULL(label_pre_path);
+        ASSERT_EQ(n_label_post, 3u);
+
+        label_ops_reset(&record_label_ops);
 }
 
 TEST(getpeerpidref) {
