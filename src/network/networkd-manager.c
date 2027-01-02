@@ -1191,7 +1191,16 @@ static int manager_enumerate_nl80211_mlme(Manager *m) {
 int manager_enumerate(Manager *m) {
         int r;
 
+        assert(m);
+
         log_debug("Enumerating...");
+
+        /* Discard notifications already queued on the rtnetlink socket (from before startup on an
+         * inherited socket or during setup and config loading) so they are not replayed after the
+         * enumeration dumps establish the current state. */
+        r = netlink_drain(m->rtnl);
+        if (r < 0)
+                log_warning_errno(r, "Failed to drain rtnl socket before enumeration, ignoring: %m");
 
         r = manager_enumerate_links(m);
         if (r < 0)
