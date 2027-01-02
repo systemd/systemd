@@ -107,6 +107,25 @@ check_device_property() {
     assert_eq "$count" "$expected_count"
 }
 
+install_generator() {
+    # Records $SYSTEMD_SOFT_REBOOTS_COUNT for every invocation. This is placed in /run/, so that it remains in
+    # place across soft reboots, regardless of the root file system we switch to.
+    mkdir -p /run/systemd/system-generators
+    cat >/run/systemd/system-generators/TEST-82-SOFTREBOOT-generator <<'EOF'
+#!/usr/bin/env bash
+echo "${SYSTEMD_SOFT_REBOOTS_COUNT:-unset}" >>/run/TEST-82-SOFTREBOOT.generator
+EOF
+    chmod +x /run/systemd/system-generators/TEST-82-SOFTREBOOT-generator
+}
+
+check_generator() {
+    local expected_count=${1:?}
+
+    # Only look at the first invocation after the soft reboot, as later ones (e.g. due to daemon-reload) are
+    # supplied with the right data in any case.
+    assert_eq "$(head -n1 /run/TEST-82-SOFTREBOOT.generator)" "$expected_count"
+}
+
 export SYSTEMD_LOG_LEVEL=debug
 
 if [ -f /run/TEST-82-SOFTREBOOT.touch3 ]; then
@@ -114,8 +133,16 @@ if [ -f /run/TEST-82-SOFTREBOOT.touch3 ]; then
     systemd-notify --status="Fourth Boot"
 
     test "$(busctl -j get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager SoftRebootsCount | jq -r '.data')" -eq 3
+    check_generator 3
+
+    # Generators should also be told about the counter on daemon-reexec, and it should not be bumped.
+    rm /run/TEST-82-SOFTREBOOT.generator
+    systemctl daemon-reexec
+    check_generator 3
+    assert_eq "$(systemctl show -P SoftRebootsCount)" "3"
 
     rm /run/TEST-82-SOFTREBOOT.touch3
+    rm /run/TEST-82-SOFTREBOOT.generator /run/systemd/system-generators/TEST-82-SOFTREBOOT-generator
     mount
     rmdir /original-root /run/nextroot
 
@@ -148,6 +175,7 @@ elif [ -f /run/TEST-82-SOFTREBOOT.touch2 ]; then
     systemd-notify --status="Third Boot"
 
     test "$(busctl -j get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager SoftRebootsCount | jq -r '.data')" -eq 2
+    check_generator 2
 
     rm /run/TEST-82-SOFTREBOOT.touch2
 
@@ -180,6 +208,7 @@ elif [ -f /run/TEST-82-SOFTREBOOT.touch2 ]; then
     trigger_uevent
 
     # Now issue the soft reboot. We should be right back soon.
+    rm /run/TEST-82-SOFTREBOOT.generator
     touch /run/TEST-82-SOFTREBOOT.touch3
     systemctl --no-block soft-reboot
 
@@ -191,6 +220,7 @@ elif [ -f /run/TEST-82-SOFTREBOOT.touch ]; then
     systemd-notify --status="Second Boot"
 
     test "$(busctl -j get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager SoftRebootsCount | jq -r '.data')" -eq 1
+    check_generator 1
 
     # Clean up what we created earlier
     rm /run/TEST-82-SOFTREBOOT.touch
@@ -256,6 +286,7 @@ elif [ -f /run/TEST-82-SOFTREBOOT.touch ]; then
 
     # Now issue the soft reboot. We should be right back soon. Given /run/nextroot exists, we should
     # automatically do a softreboot instead of normal reboot.
+    rm /run/TEST-82-SOFTREBOOT.generator
     touch /run/TEST-82-SOFTREBOOT.touch2
     systemctl --no-block reboot
 
@@ -358,6 +389,7 @@ EOF
     trigger_uevent
 
     # Now issue the soft reboot. We should be right back soon.
+    install_generator
     touch /run/TEST-82-SOFTREBOOT.touch
     systemctl --no-block --check-inhibitors=yes soft-reboot
 
