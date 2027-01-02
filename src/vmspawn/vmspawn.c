@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <poll.h>
-#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1953,33 +1952,24 @@ static int start_virtiofsd(
                         return log_oom();
         }
 
-        r = pidref_safe_fork_full(
+        r = namespace_fork_full(
+                        "(virtiofsd-ns)",
                         "(virtiofsd)",
                         (const int[3]) { -EBADF, STDOUT_FILENO, STDERR_FILENO },
-                        (int[]) { sock, userns_fd, mapped_fd },
-                        source_uid == FOREIGN_UID_MIN ? 3 : 1,
-                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_CLOSE_ALL_FDS|FORK_REOPEN_LOG|FORK_REARRANGE_STDIO,
+                        (int[]) { sock, mapped_fd }, mapped_fd >= 0 ? 2 : 1,
+                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_CLOSE_ALL_FDS|FORK_REOPEN_LOG|FORK_REARRANGE_STDIO|FORK_LOG|
+                        (mapped_fd >= 0 ? FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE : 0),
+                        /* pidns_fd= */ -EBADF,
+                        /* mntns_fd= */ -EBADF,
+                        /* netns_fd= */ -EBADF,
+                        userns_fd,
+                        /* root_fd= */ -EBADF,
+                        /* namespace_flags= */ 0,
                         ret_pidref);
         if (r < 0)
                 return r;
         if (r == 0) {
                 /* Child */
-
-                r = namespace_enter(
-                                /* pidns_fd= */ -EBADF,
-                                /* mntns_fd= */ -EBADF,
-                                /* netns_fd= */ -EBADF,
-                                userns_fd,
-                                /* root_fd= */ -EBADF);
-                if (r < 0) {
-                        log_error_errno(r, "Failed to enter user namespace for virtiofsd: %m");
-                        _exit(EXIT_FAILURE);
-                }
-
-                if (userns_fd >= 0 && unshare(CLONE_NEWNS) < 0) {
-                        log_error_errno(errno, "Failed to unshare mount namespace %m");
-                        _exit(EXIT_FAILURE);
-                }
 
                 if (mapped_fd >= 0 && move_mount(mapped_fd, "", AT_FDCWD, COMMON_PREPARE_ROOTFS_MOUNT_PATH, MOVE_MOUNT_F_EMPTY_PATH) < 0) {
                         log_error_errno(errno, "Failed to move mount file descriptor to '%s': %m", COMMON_PREPARE_ROOTFS_MOUNT_PATH);
