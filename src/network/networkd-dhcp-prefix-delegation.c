@@ -8,6 +8,7 @@
 #include "sd-netlink.h"
 #include "sd-radv.h"
 
+#include "alloc-util.h"
 #include "dhcp6-lease-internal.h"
 #include "errno-util.h"
 #include "hashmap.h"
@@ -125,6 +126,8 @@ static int dhcp_pd_get_assigned_subnet_prefix(Link *link, const struct in6_addr 
                                 continue;
                         assert(address->family == AF_INET6);
 
+                        if (address->prefixlen != 64 || !address_exists(address))
+                                continue;
                         if (in6_addr_prefix_covers(pd_prefix, pd_prefix_len, &address->in_addr.in6) <= 0)
                                 continue;
 
@@ -144,6 +147,8 @@ static int dhcp_pd_get_assigned_subnet_prefix(Link *link, const struct in6_addr 
                                 continue;
                         assert(route->family == AF_INET6);
 
+                        if (route->dst_prefixlen != 64 || !route_exists(route))
+                                continue;
                         if (route->nexthop.ifindex != link->ifindex)
                                 continue;
 
@@ -623,6 +628,87 @@ static int dhcp_pd_calculate_subnet_prefix(
         return 0;
 }
 
+static int dhcp_pd_collect_assigned_subnet_prefixes(
+                Manager *manager,
+                Link *exclude_link,
+                const struct in6_addr *pd_prefix,
+                uint8_t pd_prefix_len,
+                Set **ret) {
+
+        _cleanup_set_free_ Set *prefixes = NULL;
+        Link *other;
+        Route *route;
+        int r;
+
+        assert(manager);
+        assert(pd_prefix);
+        assert(ret);
+
+        /* After a restart, links_by_dhcp_pd_subnet_prefix starts empty while deserialized DHCP-PD
+         * addresses and routes are already present on other links that may not have been processed
+         * yet (e.g. due to link iteration order or waiting for RADV/udev). Collect them so
+         * SubnetId=auto does not assign an already-occupied /64 to another link. */
+        HASHMAP_FOREACH(other, manager->links_by_index) {
+                Address *address;
+
+                if (other == exclude_link || other->state == LINK_STATE_LINGER)
+                        continue;
+
+                SET_FOREACH(address, other->addresses) {
+                        if (address->source != NETWORK_CONFIG_SOURCE_DHCP_PD)
+                                continue;
+                        if (address->family != AF_INET6 || address->prefixlen != 64)
+                                continue;
+                        if (!address_exists(address))
+                                continue;
+                        if (in6_addr_prefix_covers(pd_prefix, pd_prefix_len, &address->in_addr.in6) <= 0)
+                                continue;
+
+                        struct in6_addr prefix = address->in_addr.in6;
+                        in6_addr_mask(&prefix, 64);
+
+                        _cleanup_free_ struct in6_addr *copy = newdup(struct in6_addr, &prefix, 1);
+                        if (!copy)
+                                return -ENOMEM;
+
+                        r = set_ensure_consume(&prefixes, &in6_addr_hash_ops_free, TAKE_PTR(copy));
+                        if (r < 0)
+                                return r;
+                }
+        }
+
+        SET_FOREACH(route, manager->routes) {
+                if (route->source != NETWORK_CONFIG_SOURCE_DHCP_PD)
+                        continue;
+                if (route->family != AF_INET6 || route->dst_prefixlen != 64)
+                        continue;
+                if (!route_exists(route))
+                        continue;
+                if (route->nexthop.ifindex <= 0 ||
+                    (exclude_link && route->nexthop.ifindex == exclude_link->ifindex))
+                        continue;
+                if (link_get_by_index(manager, route->nexthop.ifindex, &other) < 0 ||
+                    other->state == LINK_STATE_LINGER)
+                        continue;
+                if (in6_addr_prefix_covers(pd_prefix, pd_prefix_len, &route->dst.in6) <= 0)
+                        continue;
+
+                struct in6_addr prefix = route->dst.in6;
+                in6_addr_mask(&prefix, 64);
+
+                _cleanup_free_ struct in6_addr *copy = newdup(struct in6_addr, &prefix, 1);
+                if (!copy)
+                        return -ENOMEM;
+
+                r = set_ensure_consume(&prefixes, &in6_addr_hash_ops_free, TAKE_PTR(copy));
+                if (r < 0)
+                        return r;
+        }
+
+        *ret = TAKE_PTR(prefixes);
+        return 0;
+}
+
 static int dhcp_pd_get_preferred_subnet_prefix(
                 Link *link,
                 const struct in6_addr *pd_prefix,
@@ -652,8 +738,20 @@ static int dhcp_pd_get_preferred_subnet_prefix(
                 return 0;
         }
 
-        if (dhcp_pd_get_assigned_subnet_prefix(link, pd_prefix, pd_prefix_len, ret) >= 0)
-                return 0;
+        if (dhcp_pd_get_assigned_subnet_prefix(link, pd_prefix, pd_prefix_len, &prefix) >= 0) {
+                r = link_add_dhcp_pd_subnet_prefix(link, &prefix);
+                if (r >= 0) {
+                        *ret = prefix;
+                        return 0;
+                }
+                if (r != -EEXIST)
+                        return log_link_warning_errno(link, r, "Failed to save existing DHCP delegated subnet prefix: %m");
+        }
+
+        _cleanup_set_free_ Set *assigned_prefixes = NULL;
+        r = dhcp_pd_collect_assigned_subnet_prefixes(link->manager, link, pd_prefix, pd_prefix_len, &assigned_prefixes);
+        if (r < 0)
+                return log_link_warning_errno(link, r, "Failed to collect assigned DHCP delegated subnet prefixes: %m");
 
         for (uint64_t n = 0; ; n++) {
                 /* If we do not have an allocation preference just iterate
@@ -667,6 +765,9 @@ static int dhcp_pd_get_preferred_subnet_prefix(
                 /* Do not use explicitly requested subnet IDs. Note that the corresponding link may not
                  * appear yet. So, we need to check the ID is not used in any .network files. */
                 if (set_contains(link->manager->dhcp_pd_subnet_ids, &n))
+                        continue;
+
+                if (set_contains(assigned_prefixes, &prefix))
                         continue;
 
                 /* Check that the prefix is not assigned to another link. */
