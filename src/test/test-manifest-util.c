@@ -310,6 +310,32 @@ TEST(manifest_fields_from_string) {
         ASSERT_EQ(manifest_field_from_uapi16_feature("fat-serial"), MANIFEST_FIELD_FAT_SERIAL);
 }
 
+TEST(manifest_inode_types_from_string) {
+        uint32_t t = MANIFEST_INODE_TYPES_ALL;
+
+        /* A plain list assigns */
+        ASSERT_OK(manifest_inode_types_from_string("reg,dir", &t));
+        ASSERT_EQ(t, (UINT32_C(1) << DT_REG) | (UINT32_C(1) << DT_DIR));
+        ASSERT_OK(manifest_inode_types_from_string("lnk", &t));
+        ASSERT_EQ(t, UINT32_C(1) << DT_LNK);
+
+        /* "+" and "-" adjust */
+        ASSERT_OK(manifest_inode_types_from_string("+sock,+fifo", &t));
+        ASSERT_EQ(t, (UINT32_C(1) << DT_LNK) | (UINT32_C(1) << DT_SOCK) | (UINT32_C(1) << DT_FIFO));
+        ASSERT_OK(manifest_inode_types_from_string("-lnk", &t));
+        ASSERT_EQ(t, (UINT32_C(1) << DT_SOCK) | (UINT32_C(1) << DT_FIFO));
+        ASSERT_OK(manifest_inode_types_from_string("all,-chr,-blk", &t));
+        ASSERT_EQ(t, MANIFEST_INODE_TYPES_ALL & ~((UINT32_C(1) << DT_CHR) | (UINT32_C(1) << DT_BLK)));
+        ASSERT_OK(manifest_inode_types_from_string("none", &t));
+        ASSERT_EQ(t, 0U);
+        ASSERT_OK(manifest_inode_types_from_string("all", &t));
+        ASSERT_EQ(t, MANIFEST_INODE_TYPES_ALL);
+
+        ASSERT_ERROR(manifest_inode_types_from_string("foo", &t), EINVAL);
+        ASSERT_ERROR(manifest_inode_types_from_string("reg,", &t), EINVAL);
+        ASSERT_EQ(t, MANIFEST_INODE_TYPES_ALL); /* unchanged on failure */
+}
+
 TEST(manifest_list) {
         _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
         _cleanup_close_ int tfd = -EBADF;
@@ -771,6 +797,273 @@ TEST(manifest_uapi16) {
         ASSERT_EQ(c.n_metadata_omitted, 0U);
 }
 
+TEST(manifest_inode_types) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        _cleanup_free_ char *buf = NULL, *buf_all = NULL;
+        size_t size, size_all;
+
+        ASSERT_OK(tfd = make_tree(&t));
+
+        /* Directories are still descended into if they are not listed themselves */
+        _cleanup_(manifest_context_done) ManifestContext c;
+        context_init(&c, MANIFEST_FORMAT_LIST);
+        c.inode_types = MANIFEST_INODE_TYPES_ALL & ~((UINT32_C(1) << DT_DIR) | (UINT32_C(1) << DT_FIFO));
+        ASSERT_OK(generate(&c, tfd, &buf, &size));
+        ASSERT_STREQ(buf,
+                     "empty.txt\n"
+                     "hardlink_a\n"
+                     "hardlink_b\n"
+                     "regular.txt\n"
+                     "subdir/nested.txt\n"
+                     "symlink\n");
+        ASSERT_EQ(c.n_filtered, 2U);
+        buf = mfree(buf);
+
+        manifest_context_done(&c);
+        context_init(&c, MANIFEST_FORMAT_LIST);
+        c.inode_types = UINT32_C(1) << DT_DIR;
+        ASSERT_OK(generate(&c, tfd, &buf, &size));
+        ASSERT_STREQ(buf, "subdir/\n");
+        buf = mfree(buf);
+
+        /* mtree reports the top-level inode as ".", which must not be filtered either */
+        manifest_context_done(&c);
+        context_init(&c, MANIFEST_FORMAT_MTREE);
+        c.inode_types = UINT32_C(1) << DT_REG;
+        ASSERT_OK(generate(&c, tfd, &buf, &size));
+        ASSERT_TRUE(startswith(buf, "./ type=dir "));
+        ASSERT_NULL(strstr(buf, "./subdir/ type=dir"));
+        ASSERT_NOT_NULL(strstr(buf, "./subdir/nested.txt type=file "));
+        buf = mfree(buf);
+
+        /* The top-level inode is always listed */
+        manifest_context_done(&c);
+        context_init(&c, MANIFEST_FORMAT_UAPI16);
+        c.inode_types = UINT32_C(1) << DT_DIR | UINT32_C(1) << DT_LNK;
+        ASSERT_OK(generate(&c, tfd, &buf, &size));
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *root = find_object(buf, /* name= */ NULL);
+        ASSERT_NOT_NULL(root);
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *subdir = find_object(buf, "subdir");
+        ASSERT_NOT_NULL(subdir);
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *symlink = find_object(buf, "symlink");
+        ASSERT_NOT_NULL(symlink);
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *regular = find_object(buf, "regular.txt");
+        ASSERT_NULL(regular);
+
+        /* Inodes of types not selected are not verified */
+        manifest_context_done(&c);
+        context_init(&c, MANIFEST_FORMAT_UAPI16);
+        ASSERT_OK(generate(&c, tfd, &buf_all, &size_all));
+        ASSERT_OK_ERRNO(unlinkat(tfd, "fifo", 0));
+        ASSERT_OK(write_string_file_at(tfd, "subdir/nested.txt", "changed", WRITE_STRING_FILE_TRUNCATE|WRITE_STRING_FILE_AVOID_NEWLINE));
+
+        manifest_context_done(&c);
+        context_init(&c, MANIFEST_FORMAT_UAPI16);
+        ASSERT_ERROR(verify_buffer(&c, tfd, buf_all, size_all), EBADMSG);
+        ASSERT_EQ(c.n_errors, 2U);
+
+        manifest_context_done(&c);
+        context_init(&c, MANIFEST_FORMAT_UAPI16);
+        c.inode_types = MANIFEST_INODE_TYPES_ALL & ~(UINT32_C(1) << DT_FIFO);
+        ASSERT_ERROR(verify_buffer(&c, tfd, buf_all, size_all), EBADMSG);
+        ASSERT_EQ(c.n_errors, 1U);
+        ASSERT_EQ(c.n_filtered, 1U);
+
+        manifest_context_done(&c);
+        context_init(&c, MANIFEST_FORMAT_UAPI16);
+        c.inode_types = MANIFEST_INODE_TYPES_ALL & ~((UINT32_C(1) << DT_FIFO) | (UINT32_C(1) << DT_REG));
+        ASSERT_OK(verify_buffer(&c, tfd, buf_all, size_all));
+
+        /* Same for the list format: directories are filtered by the trailing slash, everything else by what
+         * is found in the tree */
+        manifest_context_done(&c);
+        context_init(&c, MANIFEST_FORMAT_LIST);
+        c.inode_types = UINT32_C(1) << DT_REG;
+        static const char list[] = "subdir/\nregular.txt\nsymlink\nmissing/\n";
+        ASSERT_OK(verify_buffer(&c, tfd, list, strlen(list)));
+        ASSERT_EQ(c.n_filtered, 3U);
+
+        manifest_context_done(&c);
+        context_init(&c, MANIFEST_FORMAT_LIST);
+        c.inode_types = UINT32_C(1) << DT_DIR;
+        ASSERT_ERROR(verify_buffer(&c, tfd, list, strlen(list)), EBADMSG);
+        ASSERT_EQ(c.n_errors, 1U);
+}
+
+static const char* root_complete(const char *manifest) {
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *root = find_object(manifest, /* name= */ NULL);
+        ASSERT_NOT_NULL(root);
+
+        sd_json_variant *v = sd_json_variant_by_key(root, "complete");
+        if (!v)
+                return NULL;
+
+        Uapi16Complete c = uapi16_complete_from_string(sd_json_variant_string(v));
+        ASSERT_OK(c);
+        return uapi16_complete_to_string(c); /* static string, survives the variant */
+}
+
+static void generate_complete(int tfd, uint32_t inode_types, Uapi16Complete complete, char **ret, size_t *ret_size) {
+        _cleanup_(manifest_context_done) ManifestContext c;
+        context_init(&c, MANIFEST_FORMAT_UAPI16);
+        c.inode_types = inode_types;
+        c.complete = complete;
+        ASSERT_OK(generate(&c, tfd, ret, ret_size));
+}
+
+static int verify_complete(int tfd, uint32_t inode_types, Uapi16Complete complete, const char *buf, size_t size, uint64_t *ret_n_errors) {
+        _cleanup_(manifest_context_done) ManifestContext c;
+        int r;
+
+        context_init(&c, MANIFEST_FORMAT_UAPI16);
+        c.inode_types = inode_types;
+        c.complete = complete;
+        r = verify_buffer(&c, tfd, buf, size);
+        if (ret_n_errors)
+                *ret_n_errors = c.n_errors;
+        return r;
+}
+
+TEST(manifest_uapi16_complete) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        _cleanup_free_ char *buf = NULL, *buf_no = NULL, *buf_nodir = NULL, *buf_reg = NULL;
+        size_t size, size_no, size_nodir, size_reg;
+        uint64_t n;
+
+        ASSERT_OK(tfd = make_tree(&t));
+
+        /* Manifests are complete by default, and do not say so explicitly */
+        generate_complete(tfd, MANIFEST_INODE_TYPES_ALL, _UAPI16_COMPLETE_INVALID, &buf, &size);
+        ASSERT_NULL(root_complete(buf));
+
+        generate_complete(tfd, MANIFEST_INODE_TYPES_ALL, UAPI16_COMPLETE_NO, &buf_no, &size_no);
+        ASSERT_STREQ(root_complete(buf_no), "no");
+
+        /* Without directories the manifest defaults to "no-dir", and lists no directories other than the
+         * root */
+        generate_complete(tfd, MANIFEST_INODE_TYPES_ALL_BUT_DIR, _UAPI16_COMPLETE_INVALID, &buf_nodir, &size_nodir);
+        ASSERT_STREQ(root_complete(buf_nodir), "no-dir");
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *subdir = find_object(buf_nodir, "subdir");
+        ASSERT_NULL(subdir);
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *nested = find_object(buf_nodir, "subdir/nested.txt");
+        ASSERT_NOT_NULL(nested);
+
+        /* … which is also what "no-dir" implies on its own */
+        _cleanup_free_ char *buf_nodir2 = NULL;
+        size_t size_nodir2;
+        generate_complete(tfd, MANIFEST_INODE_TYPES_ALL, UAPI16_COMPLETE_NO_DIR, &buf_nodir2, &size_nodir2);
+        ASSERT_STREQ(buf_nodir2, buf_nodir);
+
+        /* If other types are missing too it defaults to "no" */
+        generate_complete(tfd, UINT32_C(1) << DT_REG, _UAPI16_COMPLETE_INVALID, &buf_reg, &size_reg);
+        ASSERT_STREQ(root_complete(buf_reg), "no");
+
+        /* Declaring more completeness than the inode types allow is refused */
+        _cleanup_(manifest_context_done) ManifestContext c;
+        _cleanup_free_ char *dummy = NULL;
+        size_t dummy_size;
+        context_init(&c, MANIFEST_FORMAT_UAPI16);
+        c.inode_types = MANIFEST_INODE_TYPES_ALL_BUT_DIR;
+        c.complete = UAPI16_COMPLETE_YES;
+        ASSERT_ERROR(generate(&c, tfd, &dummy, &dummy_size), EINVAL);
+        manifest_context_done(&c);
+        context_init(&c, MANIFEST_FORMAT_UAPI16);
+        c.inode_types = UINT32_C(1) << DT_REG | UINT32_C(1) << DT_DIR;
+        c.complete = UAPI16_COMPLETE_NO_DIR;
+        ASSERT_ERROR(generate(&c, tfd, &dummy, &dummy_size), EINVAL);
+
+        /* All of them verify against the tree, also with a manifest embedded in it, which is not
+         * considered unlisted */
+        ASSERT_OK(write_string_file_at(tfd, UAPI16_MANIFEST_FILENAME, "", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(verify_complete(tfd, MANIFEST_INODE_TYPES_ALL, _UAPI16_COMPLETE_INVALID, buf, size, /* ret_n_errors= */ NULL));
+        ASSERT_OK(verify_complete(tfd, MANIFEST_INODE_TYPES_ALL, _UAPI16_COMPLETE_INVALID, buf_no, size_no, /* ret_n_errors= */ NULL));
+        ASSERT_OK(verify_complete(tfd, MANIFEST_INODE_TYPES_ALL, _UAPI16_COMPLETE_INVALID, buf_nodir, size_nodir, /* ret_n_errors= */ NULL));
+        ASSERT_OK(verify_complete(tfd, MANIFEST_INODE_TYPES_ALL, _UAPI16_COMPLETE_INVALID, buf_reg, size_reg, /* ret_n_errors= */ NULL));
+
+        /* Inodes the manifest does not list are detected for complete manifests, but only reported for
+         * the topmost unlisted directory, not for what is below it */
+        ASSERT_OK(write_string_file_at(tfd, "subdir/extra.txt", "extra", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "newdir", 0755));
+        ASSERT_OK(write_string_file_at(tfd, "newdir/x", "x", WRITE_STRING_FILE_CREATE));
+        ASSERT_ERROR(verify_complete(tfd, MANIFEST_INODE_TYPES_ALL, _UAPI16_COMPLETE_INVALID, buf, size, &n), EBADMSG);
+        ASSERT_EQ(n, 2U);
+
+        /* … unless we are told to treat it as not complete, or not to check these inode types … */
+        ASSERT_OK(verify_complete(tfd, MANIFEST_INODE_TYPES_ALL, UAPI16_COMPLETE_NO, buf, size, /* ret_n_errors= */ NULL));
+        ASSERT_ERROR(verify_complete(tfd, MANIFEST_INODE_TYPES_ALL_BUT_DIR, _UAPI16_COMPLETE_INVALID, buf, size, &n), EBADMSG);
+        ASSERT_EQ(n, 2U); /* newdir is not reported, but newdir/x is */
+        ASSERT_ERROR(verify_complete(tfd, UINT32_C(1) << DT_DIR, _UAPI16_COMPLETE_INVALID, buf, size, &n), EBADMSG);
+        ASSERT_EQ(n, 1U); /* only newdir */
+
+        /* … or it declares itself not complete, which in turn can be overridden */
+        ASSERT_OK(verify_complete(tfd, MANIFEST_INODE_TYPES_ALL, _UAPI16_COMPLETE_INVALID, buf_no, size_no, /* ret_n_errors= */ NULL));
+        ASSERT_ERROR(verify_complete(tfd, MANIFEST_INODE_TYPES_ALL, UAPI16_COMPLETE_YES, buf_no, size_no, &n), EBADMSG);
+        ASSERT_EQ(n, 2U);
+
+        /* "no-dir" manifests report all unlisted non-directories, also below directories it lists nothing
+         * below, but no directories */
+        ASSERT_ERROR(verify_complete(tfd, MANIFEST_INODE_TYPES_ALL, _UAPI16_COMPLETE_INVALID, buf_nodir, size_nodir, &n), EBADMSG);
+        ASSERT_EQ(n, 2U); /* subdir/extra.txt, newdir/x */
+        /* Treated as complete, the directories are reported too: subdir, newdir (but not newdir/x) and
+         * subdir/extra.txt */
+        ASSERT_ERROR(verify_complete(tfd, MANIFEST_INODE_TYPES_ALL, UAPI16_COMPLETE_YES, buf_nodir, size_nodir, &n), EBADMSG);
+        ASSERT_EQ(n, 3U);
+
+        /* Treating a "no" manifest that only lists regular files as "no-dir" finds the unlisted symlink and
+         * fifo, as well as the extra files */
+        ASSERT_ERROR(verify_complete(tfd, MANIFEST_INODE_TYPES_ALL, UAPI16_COMPLETE_NO_DIR, buf_reg, size_reg, &n), EBADMSG);
+        ASSERT_EQ(n, 4U);
+        ASSERT_ERROR(verify_complete(tfd, UINT32_C(1) << DT_REG, UAPI16_COMPLETE_NO_DIR, buf_reg, size_reg, &n), EBADMSG);
+        ASSERT_EQ(n, 2U);
+
+        ASSERT_OK(rm_rf_child(tfd, "newdir", REMOVE_PHYSICAL));
+        ASSERT_OK_ERRNO(unlinkat(tfd, "subdir/extra.txt", 0));
+
+        /* A manifest that is not complete, lacking directory objects */
+        static const char sparse[] =
+                "\x1e{\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\",\"complete\":\"no\"}\n"
+                "\x1e{\"name\":\"subdir/nested.txt\"}\n"
+                "\x1e{\"mediaType\":\"" UAPI16_TRAILER_MEDIA_TYPE "\"}\n";
+        ASSERT_OK(verify_complete(tfd, MANIFEST_INODE_TYPES_ALL, _UAPI16_COMPLETE_INVALID, sparse, strlen(sparse), /* ret_n_errors= */ NULL));
+
+        /* If treated as complete, everything but subdir/nested.txt (and the embedded manifest) is
+         * unlisted, including the directory itself: regular.txt, empty.txt, subdir, symlink, fifo,
+         * hardlink_a, hardlink_b */
+        ASSERT_ERROR(verify_complete(tfd, MANIFEST_INODE_TYPES_ALL, UAPI16_COMPLETE_YES, sparse, strlen(sparse), &n), EBADMSG);
+        ASSERT_EQ(n, 7U);
+        /* … and as "no-dir" all of these but the directory */
+        ASSERT_ERROR(verify_complete(tfd, MANIFEST_INODE_TYPES_ALL, UAPI16_COMPLETE_NO_DIR, sparse, strlen(sparse), &n), EBADMSG);
+        ASSERT_EQ(n, 6U);
+
+        /* The entries of a directory referencing a sub-manifest are listed only there, hence are not
+         * unlisted, even if the manifest is complete. We do not follow sub-manifests, but count them. */
+        static const char with_sub[] =
+                "\x1e{\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\"}\n"
+                "\x1e{\"name\":\"empty.txt\"}\n"
+                "\x1e{\"name\":\"fifo\",\"type\":\"fifo\"}\n"
+                "\x1e{\"name\":\"hardlink_a\"}\n"
+                "\x1e{\"name\":\"hardlink_b\"}\n"
+                "\x1e{\"name\":\"regular.txt\"}\n"
+                "\x1e{\"name\":\"subdir\",\"type\":\"dir\",\"contents\":[{\"file\":\"subdir.Uapi16Manifest\"}]}\n"
+                "\x1e{\"name\":\"symlink\",\"type\":\"lnk\",\"contents\":[{\"literal\":\"cmVndWxhci50eHQ=\"}]}\n"
+                "\x1e{\"mediaType\":\"" UAPI16_TRAILER_MEDIA_TYPE "\"}\n";
+        manifest_context_done(&c);
+        context_init(&c, MANIFEST_FORMAT_UAPI16);
+        ASSERT_OK(verify_buffer(&c, tfd, with_sub, strlen(with_sub)));
+        ASSERT_EQ(c.n_errors, 0U);
+        ASSERT_EQ(c.n_sub_manifests, 1U);
+
+        /* … while unlisted entries next to it are still found */
+        ASSERT_OK(write_string_file_at(tfd, "extra.txt", "extra", WRITE_STRING_FILE_CREATE));
+        manifest_context_done(&c);
+        context_init(&c, MANIFEST_FORMAT_UAPI16);
+        ASSERT_ERROR(verify_buffer(&c, tfd, with_sub, strlen(with_sub)), EBADMSG);
+        ASSERT_EQ(c.n_errors, 1U);
+        ASSERT_OK_ERRNO(unlinkat(tfd, "extra.txt", 0));
+}
+
 TEST(manifest_omitted) {
         _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
         _cleanup_close_ int tfd = -EBADF;
@@ -1139,6 +1432,27 @@ TEST(uapi16_dispatch_features) {
         uapi16_object_done(&o);
         ASSERT_OK(dispatch_one("{\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\"}", 0, &o));
         ASSERT_EQ(o.order, _UAPI16_ORDER_INVALID);
+        ASSERT_EQ(o.complete, _UAPI16_COMPLETE_INVALID);
+        uapi16_object_done(&o);
+        ASSERT_ERROR(dispatch_one("{\"name\":\"a\",\"complete\":\"no\"}", 1, &o), EBADMSG);
+        ASSERT_ERROR(dispatch_one("{\"name\":\"a\",\"complete\":\"yes\"}", 1, &o), EBADMSG);
+        ASSERT_ERROR(dispatch_one("{\"name\":\"a\",\"complete\":\"frobnicate\"}", 1, &o), EBADMSG);
+        ASSERT_OK(dispatch_one("{\"name\":\"a\",\"complete\":null}", 1, &o));
+        uapi16_object_done(&o);
+        ASSERT_OK(dispatch_one("{\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\",\"complete\":\"yes\"}", 0, &o));
+        ASSERT_EQ(o.complete, UAPI16_COMPLETE_YES);
+        uapi16_object_done(&o);
+        ASSERT_OK(dispatch_one("{\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\",\"complete\":\"no-dir\"}", 0, &o));
+        ASSERT_EQ(o.complete, UAPI16_COMPLETE_NO_DIR);
+        uapi16_object_done(&o);
+        ASSERT_OK(dispatch_one("{\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\",\"complete\":\"no\"}", 0, &o));
+        ASSERT_EQ(o.complete, UAPI16_COMPLETE_NO);
+        uapi16_object_done(&o);
+        /* Unknown values are treated like "no" */
+        ASSERT_OK(dispatch_one("{\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\",\"complete\":\"frobnicate\"}", 0, &o));
+        ASSERT_EQ(o.complete, UAPI16_COMPLETE_NO);
+        uapi16_object_done(&o);
+        ASSERT_ERROR(dispatch_one("{\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\",\"complete\":false}", 0, &o), EINVAL);
         uapi16_object_done(&o);
 
         /* Other objects inherit the features of the root object */
@@ -1247,7 +1561,59 @@ TEST(uapi16_dispatch_features) {
         ASSERT_STREQ(s, "[]");
 }
 
-static int ignore_object(Uapi16Object *o, size_t index, void *userdata) {
+static void test_strip_features_one(const char *in, ManifestField keep, const char *expected) {
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL, *w = NULL;
+
+        ASSERT_OK(sd_json_parse(in, /* flags= */ 0, &v, /* reterr_line= */ NULL, /* reterr_column= */ NULL));
+        ASSERT_OK(sd_json_parse(expected, /* flags= */ 0, &w, /* reterr_line= */ NULL, /* reterr_column= */ NULL));
+        ASSERT_OK(uapi16_object_json_strip_features(&v, keep));
+        ASSERT_TRUE(sd_json_variant_equal(v, w));
+}
+
+TEST(uapi16_object_json_strip_features) {
+        test_strip_features_one(
+                        "{\"name\":\"a\",\"size\":3,\"uid\":0,\"userName\":\"root\",\"inodeToken\":1,\"readOnly\":true,\"gptLabel\":\"x\",\"validity\":\"good\"}",
+                        MANIFEST_FIELD_SIZE|MANIFEST_FIELD_UID,
+                        "{\"name\":\"a\",\"size\":3,\"uid\":0,\"validity\":\"good\"}");
+        test_strip_features_one(
+                        "{\"name\":\"a\",\"size\":3}",
+                        _MANIFEST_FIELD_ALL,
+                        "{\"name\":\"a\",\"size\":3}");
+
+        /* Only the targets of symlinks are covered by the "symlink" feature */
+        test_strip_features_one(
+                        "{\"name\":\"a\",\"type\":\"lnk\",\"contents\":[{\"literal\":\"eA==\"}]}",
+                        /* keep= */ 0,
+                        "{\"name\":\"a\",\"type\":\"lnk\"}");
+        test_strip_features_one(
+                        "{\"name\":\"a\",\"contents\":[{\"file\":\"b\"}]}",
+                        /* keep= */ 0,
+                        "{\"name\":\"a\",\"contents\":[{\"file\":\"b\"}]}");
+
+        /* Only the "user" namespace is covered by the "user-xattr" feature */
+        test_strip_features_one(
+                        "{\"name\":\"a\",\"extendedAttributes\":{\"user\":{\"x\":{\"text\":\"y\"}}}}",
+                        /* keep= */ 0,
+                        "{\"name\":\"a\"}");
+        test_strip_features_one(
+                        "{\"name\":\"a\",\"extendedAttributes\":{\"user\":{\"x\":{\"text\":\"y\"}},\"foo\":{}}}",
+                        /* keep= */ 0,
+                        "{\"name\":\"a\",\"extendedAttributes\":{\"foo\":{}}}");
+        test_strip_features_one(
+                        "{\"name\":\"a\",\"extendedAttributes\":{\"user\":{\"x\":{\"text\":\"y\"}}}}",
+                        MANIFEST_FIELD_USER_XATTR,
+                        "{\"name\":\"a\",\"extendedAttributes\":{\"user\":{\"x\":{\"text\":\"y\"}}}}");
+
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+        ASSERT_OK(sd_json_variant_new_string(&v, "foo"));
+        ASSERT_ERROR(uapi16_object_json_strip_features(&v, /* keep= */ 0), EINVAL);
+}
+
+static int take_object(Uapi16Object *o, size_t index, void *userdata) {
+        /* Handlers may take possession of the objects, which must not affect how the remaining objects are
+         * parsed, even though the root object declares properties that govern them */
+        Uapi16Object taken = TAKE_GENERIC(*o, Uapi16Object, UAPI16_OBJECT_NULL);
+        uapi16_object_done(&taken);
         return 0;
 }
 
@@ -1270,7 +1636,7 @@ static int read_records(const char *root_fields, char * const *names) {
         ASSERT_NOT_NULL(strextend(&buf, "\x1e{\"mediaType\":\"" UAPI16_TRAILER_MEDIA_TYPE "\"}\n"));
 
         ASSERT_NOT_NULL(f = fmemopen_unlocked(buf, strlen(buf), "r"));
-        return uapi16_manifest_read(f, /* certificates= */ NULL, /* n_certificates= */ 0, ignore_object, /* userdata= */ NULL);
+        return uapi16_manifest_read(f, /* certificates= */ NULL, /* n_certificates= */ 0, take_object, /* userdata= */ NULL);
 }
 
 TEST(uapi16_manifest_read_placement) {
@@ -1297,6 +1663,38 @@ TEST(uapi16_manifest_read_placement) {
         ASSERT_OK(read_records(",\"order\":\"frobnicate\"", STRV_MAKE("b", "a")));
         ASSERT_OK(read_records(",\"order\":null", STRV_MAKE("b", "a")));
         ASSERT_ERROR(read_records(",\"order\":4711", STRV_MAKE("b", "a")), EINVAL);
+
+        /* Manifests that are not complete may lack the file objects of directories … */
+        ASSERT_OK(read_records(",\"complete\":\"no\"", STRV_MAKE("a/x")));
+        ASSERT_OK(read_records(",\"complete\":\"no\"", STRV_MAKE("a/b/c/d", "a/b/e", "a/f", "g")));
+        ASSERT_OK(read_records(",\"complete\":\"no\"", STRV_MAKE("a/", "a/b/c", "a/x")));
+        ASSERT_OK(read_records(",\"complete\":\"no\",\"order\":\"codepoint\"", STRV_MAKE("a/b/c", "a/b/d", "a/x", "b/y")));
+        ASSERT_OK(read_records(",\"complete\":\"no\",\"order\":\"codepoint\"", STRV_MAKE("a/", "a/b/c", "a/x")));
+        ASSERT_OK(read_records(",\"complete\":\"frobnicate\"", STRV_MAKE("a/x"))); /* Unknown → "no" */
+        ASSERT_OK(read_records(",\"complete\":\"no-dir\"", STRV_MAKE("a/b/c/d", "a/b/e", "a/f", "g")));
+        ASSERT_OK(read_records(",\"complete\":\"no-dir\",\"order\":\"codepoint\"", STRV_MAKE("a/b/c", "a/b/d", "a/x", "b/y")));
+        /* … but "no-dir" ones must lack all of them … */
+        ASSERT_ERROR(read_records(",\"complete\":\"no-dir\"", STRV_MAKE("a/", "a/x")), EBADMSG);
+        ASSERT_ERROR(read_records(",\"complete\":\"no-dir\"", STRV_MAKE("a/")), EBADMSG);
+        /* … and complete ones (also if declared explicitly) may not lack any */
+        ASSERT_ERROR(read_records(",\"complete\":\"yes\"", STRV_MAKE("a/x")), EBADMSG);
+        ASSERT_ERROR(read_records(",\"complete\":null", STRV_MAKE("a/x")), EBADMSG);
+        ASSERT_ERROR(read_records(",\"complete\":\"yes\"", STRV_MAKE("a/", "a/b/c")), EBADMSG);
+        ASSERT_OK(read_records(",\"complete\":\"yes\"", STRV_MAKE("a/", "a/x")));
+        /* All other placement rules still apply */
+        ASSERT_ERROR(read_records(",\"complete\":\"no\"", STRV_MAKE("a", "a/x")), EBADMSG); /* Not a directory */
+        ASSERT_ERROR(read_records(",\"complete\":\"no-dir\"", STRV_MAKE("a", "a/x")), EBADMSG);
+        /* Reopening a directory is only detected if the ordering is declared, since without it we'd have to
+         * remember all names of manifests that are not complete */
+        ASSERT_OK(read_records(",\"complete\":\"no\"", STRV_MAKE("a/", "a/x", "b", "a/y")));
+        ASSERT_ERROR(read_records(",\"complete\":\"no\",\"order\":\"codepoint\"", STRV_MAKE("a/", "a/x", "b", "a/y")), EBADMSG);
+        ASSERT_ERROR(read_records(",\"complete\":\"no\",\"order\":\"codepoint\"", STRV_MAKE("a/x", "b", "a/y")), EBADMSG);
+        ASSERT_ERROR(read_records(",\"complete\":\"no-dir\",\"order\":\"codepoint\"", STRV_MAKE("a/x", "b", "a/y")), EBADMSG);
+        ASSERT_ERROR(read_records(",\"complete\":\"no\",\"order\":\"codepoint\"", STRV_MAKE("a/x", "a/x")), EBADMSG);
+        ASSERT_ERROR(read_records(",\"complete\":4711", STRV_EMPTY), EINVAL);
+
+        /* The declared features govern all objects, too */
+        ASSERT_OK(read_records(",\"features\":[\"size\"],\"order\":\"codepoint\"", STRV_MAKE("a/", "a/x", "b")));
 }
 
 static bool try_set_special_xattr(int dir_fd, const char *name) {
@@ -1374,6 +1772,50 @@ TEST(manifest_uapi16_timestamp_accuracy) {
         context_init(&c, MANIFEST_FORMAT_UAPI16);
         c.timestamp_accuracy_nsec = 0;
         ASSERT_OK(verify_buffer(&c, tfd, buf, size));
+}
+
+TEST(uapi16_object_done_many) {
+        Uapi16Object objects[2] = { UAPI16_OBJECT_NULL, UAPI16_OBJECT_NULL };
+
+        uapi16_object_done_many(/* objects= */ NULL, /* n= */ 0);
+
+        ASSERT_OK(dispatch_one("{\"name\":\"a\",\"contents\":[{\"file\":\"b\"}]}", 1, objects + 0));
+        ASSERT_OK(dispatch_one("{\"name\":\"c\"}", 1, objects + 1));
+        uapi16_object_done_many(objects, ELEMENTSOF(objects));
+
+        FOREACH_ELEMENT(o, objects) {
+                ASSERT_NULL(o->name);
+                ASSERT_NULL(o->contents);
+                ASSERT_EQ(o->n_contents, 0U);
+        }
+}
+
+TEST(uapi16_object_sort_many) {
+        Uapi16Object o[6] = {
+                UAPI16_OBJECT_NULL, UAPI16_OBJECT_NULL, UAPI16_OBJECT_NULL,
+                UAPI16_OBJECT_NULL, UAPI16_OBJECT_NULL, UAPI16_OBJECT_NULL,
+        };
+        CLEANUP_ELEMENTS(o, uapi16_object_done_many);
+
+        /* Nothing to sort */
+        uapi16_object_sort_many(/* objects= */ NULL, /* n= */ 0);
+
+        /* o[3] has no name, like the leading object of a manifest */
+        ASSERT_NOT_NULL(o[0].name = strdup("other.txt"));
+        ASSERT_NOT_NULL(o[1].name = strdup("old/x"));
+        ASSERT_NOT_NULL(o[2].name = strdup("a.txt"));
+        ASSERT_NOT_NULL(o[4].name = strdup("b"));
+        ASSERT_NOT_NULL(o[5].name = strdup("a/x"));
+        uapi16_object_sort_many(o, ELEMENTSOF(o));
+
+        /* The object without a name goes first, and names are compared component by component, i.e. the
+         * files in "a/" are sorted before "a.txt", as manifest_make() would list them */
+        ASSERT_NULL(o[0].name);
+        ASSERT_STREQ(o[1].name, "a/x");
+        ASSERT_STREQ(o[2].name, "a.txt");
+        ASSERT_STREQ(o[3].name, "b");
+        ASSERT_STREQ(o[4].name, "old/x");
+        ASSERT_STREQ(o[5].name, "other.txt");
 }
 
 TEST(manifest_uapi16_xattr) {
@@ -1821,7 +2263,7 @@ static int count_objects(Uapi16Object *o, size_t index, void *userdata) {
         return 0;
 }
 
-static int read_buffer(const char *buf, size_t size, X509 *const *certificates, size_t n_certificates, size_t *ret_n_objects) {
+static Uapi16ReadStatus read_buffer(const char *buf, size_t size, X509 *const *certificates, size_t n_certificates, size_t *ret_n_objects) {
         _cleanup_fclose_ FILE *f = NULL;
 
         ASSERT_NOT_NULL(f = fmemopen_unlocked((void*) buf, size, "r"));
@@ -1891,10 +2333,11 @@ static void test_signed_one(
         /* The generic reader accepts the signature if any of the specified certificates matches, and
          * reports all file objects (including the leading one) to the handler */
         size_t n_objects;
-        ASSERT_OK(read_buffer(buf, size, (X509*[]) { other_certificate, certificate }, 2, &n_objects));
+        ASSERT_OK_EQ(read_buffer(buf, size, (X509*[]) { other_certificate, certificate }, 2, &n_objects), UAPI16_READ_SIGNED);
         ASSERT_GT(n_objects, 1U);
         size_t n_objects_unverified;
-        ASSERT_OK(read_buffer(buf, size, /* certificates= */ NULL, /* n_certificates= */ 0, &n_objects_unverified));
+        /* Also when not verifying, the reader reports that the manifest is signed */
+        ASSERT_OK_EQ(read_buffer(buf, size, /* certificates= */ NULL, /* n_certificates= */ 0, &n_objects_unverified), UAPI16_READ_UNVERIFIED_SIGNATURE);
         ASSERT_EQ(n_objects_unverified, n_objects);
         ASSERT_ERROR(read_buffer(buf, size, &other_certificate, 1, &n_objects), EBADMSG);
 
@@ -1909,12 +2352,13 @@ static void test_signed_one(
         c.certificates = &certificate;
         c.n_certificates = 1;
         ASSERT_ERROR(verify_buffer(&c, tfd, unsigned_buf, unsigned_size), EBADMSG);
+        ASSERT_OK_EQ(read_buffer(unsigned_buf, unsigned_size, /* certificates= */ NULL, /* n_certificates= */ 0, &n_objects), UAPI16_READ_UNSIGNED);
 
         /* Changing the payload breaks the signature. Use the generic reader here, which doesn't compare
          * the manifest with the tree, so that only the signature check can catch the modification. */
         _cleanup_free_ char *tampered = NULL;
         ASSERT_NOT_NULL(tampered = strreplace(buf, "\"size\":11", "\"size\":12"));
-        ASSERT_OK(read_buffer(tampered, strlen(tampered), /* certificates= */ NULL, /* n_certificates= */ 0, &n_objects));
+        ASSERT_OK_EQ(read_buffer(tampered, strlen(tampered), /* certificates= */ NULL, /* n_certificates= */ 0, &n_objects), UAPI16_READ_UNVERIFIED_SIGNATURE);
         ASSERT_ERROR(read_buffer(tampered, strlen(tampered), &certificate, 1, &n_objects), EBADMSG);
 
         /* Objects between the signature object and the trailer are not covered by the signature, and
@@ -1945,11 +2389,12 @@ static void test_signed_one(
         c.certificates = &certificate;
         c.n_certificates = 1;
         ASSERT_OK(verify_buffer(&c, tfd, openpgp_after, strlen(openpgp_after)));
-        ASSERT_OK(read_buffer(openpgp_before, strlen(openpgp_before), &certificate, 1, &n_objects));
+        ASSERT_OK_EQ(read_buffer(openpgp_before, strlen(openpgp_before), &certificate, 1, &n_objects), UAPI16_READ_SIGNED);
 
         /* … and if there's only an OpenPGP signature this is as if there was no signature at all */
         ASSERT_ERROR(read_buffer(openpgp_only, strlen(openpgp_only), &certificate, 1, &n_objects), EBADMSG);
-        ASSERT_OK(read_buffer(openpgp_only, strlen(openpgp_only), /* certificates= */ NULL, /* n_certificates= */ 0, &n_objects));
+        /* (It's still reported as signed though) */
+        ASSERT_OK_EQ(read_buffer(openpgp_only, strlen(openpgp_only), /* certificates= */ NULL, /* n_certificates= */ 0, &n_objects), UAPI16_READ_UNVERIFIED_SIGNATURE);
 
         /* A PKCS#7 signature made with the same key, but over a different payload, is skipped, and the
          * next one is used. If there's no other one, verification fails. */
@@ -1980,7 +2425,7 @@ static void test_signed_one(
         c.certificates = &certificate;
         c.n_certificates = 1;
         ASSERT_OK(verify_buffer(&c, tfd, stale_before, strlen(stale_before)));
-        ASSERT_OK(read_buffer(stale_before, strlen(stale_before), &certificate, 1, &n_objects));
+        ASSERT_OK_EQ(read_buffer(stale_before, strlen(stale_before), &certificate, 1, &n_objects), UAPI16_READ_SIGNED);
         manifest_context_done(&c);
         context_init(&c, MANIFEST_FORMAT_UAPI16);
         c.certificates = &certificate;
