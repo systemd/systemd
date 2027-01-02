@@ -71,6 +71,7 @@ char *arg_image = NULL;
 usec_t arg_when = 0;
 bool arg_stdin = false;
 const char *arg_reboot_argument = NULL;
+bool arg_apply_offline_update = false;
 char *arg_kernel_cmdline = NULL;
 char *arg_reuse_kernel_cmdline = NULL;
 enum action arg_action = ACTION_SYSTEMCTL;
@@ -714,6 +715,11 @@ static int systemctl_parse_argv(int argc, char *argv[], int log_level_shift, cha
 
                 OPTION_LONG("reboot-argument", "ARG", "Specify argument string to pass to reboot()"):
                         arg_reboot_argument = opts.arg;
+                        break;
+
+                OPTION_LONG("apply-offline-update", NULL,
+                            "Apply a registered offline system update before shutting down or rebooting"):
+                        arg_apply_offline_update = true;
                         break;
 
                 OPTION_LONG("kernel-cmdline", "CMDLINE",

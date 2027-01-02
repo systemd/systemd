@@ -21,7 +21,8 @@ int load_env_file_pairs_fd(int fd, const char *fname, char ***ret);
 int merge_env_file(char ***env, FILE *f, const char *fname);
 
 typedef enum WriteEnvFileFlags {
-        WRITE_ENV_FILE_LABEL = 1 << 0,
+        WRITE_ENV_FILE_LABEL      = 1 << 0,
+        WRITE_ENV_FILE_NO_REPLACE = 1 << 1, /* Fail with -EEXIST if the file exists already */
 } WriteEnvFileFlags;
 
 int write_env_file_label(int dir_fd, const char *fname, char **headers, char **l, WriteEnvFileFlags flags, LabelContext *label_context);
