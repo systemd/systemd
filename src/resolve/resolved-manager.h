@@ -146,7 +146,6 @@ typedef struct Manager {
         Hashmap *polkit_registry;
 
         sd_varlink_server *varlink_server;
-        sd_varlink_server *varlink_monitor_server;
 
         Set *varlink_query_results_subscription;
         Set *varlink_dns_configuration_subscription;
