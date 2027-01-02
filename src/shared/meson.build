@@ -63,6 +63,7 @@ shared_sources = files(
         'data-fd-util.c',
         'debuginfod-util.c',
         'dev-setup.c',
+        'devmapper-util.c',
         'discover-image.c',
         'dissect-image.c',
         'dm-util.c',
