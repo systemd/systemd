@@ -1,12 +1,19 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
+
+#include "bpf-socket-bind.h"
+#include "cgroup.h"
 #include "device.h"
 #include "fd-util.h"
 #include "fdset.h"
+#include "fs-util.h"
 #include "manager.h"
 #include "rm-rf.h"
 #include "serialize.h"
 #include "service.h"
+#include "stdio-util.h"
+#include "strv.h"
 #include "tests.h"
 #include "unit-serialize.h"
 
@@ -116,6 +123,43 @@ TEST(device_path) {
 
         ASSERT_OK(device_vtable.deserialize_item(u, "path", "/dev/other", fds));
         ASSERT_STREQ(DEVICE(u)->path, "/dev/literal\\x20");
+}
+
+TEST(deserialize_socket_bind_bpf_link) {
+        _cleanup_(manager_freep) Manager *m = NULL;
+        _cleanup_(unit_freep) Unit *u = NULL;
+        _cleanup_fdset_free_ FDSet *fds = NULL;
+        CGroupRuntime *crt;
+        int r;
+
+        r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
+
+        ASSERT_OK(r);
+        ASSERT_OK(unit_new_for_name(m, sizeof(Service), "test.service", &u));
+        ASSERT_NOT_NULL(crt = unit_setup_cgroup_runtime(u));
+        ASSERT_NOT_NULL(fds = fdset_new());
+
+        FOREACH_STRING(key, BPF_SOCKET_BIND_IPV4_LINK_KEY, BPF_SOCKET_BIND_IPV6_LINK_KEY) {
+                char val[DECIMAL_STR_MAX(int) + 1];
+                int fd;
+
+                fd = ASSERT_OK(xopenat(AT_FDCWD, "/dev/null", O_RDONLY));
+                ASSERT_OK(fdset_put(fds, fd));
+                xsprintf(val, "%i", fd);
+
+                ASSERT_OK_POSITIVE(cgroup_runtime_deserialize_one(u, key, val, fds));
+                ASSERT_FALSE(fdset_contains(fds, fd));
+
+#if BPF_FRAMEWORK
+                ASSERT_NOT_NULL(crt->initial_socket_bind_link_fds);
+                ASSERT_TRUE(fdset_contains(crt->initial_socket_bind_link_fds, fd));
+#else
+                ASSERT_NULL(crt->initial_socket_bind_link_fds);
+                ASSERT_ERROR_ERRNO(fcntl(fd, F_GETFD), EBADF);
+#endif
+        }
 }
 
 static int intro(void) {
