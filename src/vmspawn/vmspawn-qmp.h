@@ -117,16 +117,15 @@ typedef struct DriveInfos {
 
 void drive_infos_done(DriveInfos *infos);
 
-/* Network info for QMP-based network setup. Covers privileged TAP (by name),
- * nsresourced TAP (by FD via getfd), and user-mode networking. The no-network
+/* Network info for QMP-based network setup. Covers TAP (by FD via getfd, regardless if
+ * created by us or nsresourced), and user-mode networking. The no-network
  * case (-nic none) stays on the QEMU command line. */
 typedef struct NetworkInfo {
         const char *type;                  /* "tap" or "user" — points to a string literal */
-        char *ifname;                      /* owned: TAP interface name (tap by name only, NULL if unset) */
         struct ether_addr mac;             /* VM-side MAC address (tap only, valid iff mac_set) */
         bool mac_set;
         char *pcie_port;                   /* owned: pcie-root-port id for device_add bus (NULL on non-PCIe) */
-        int fd;                            /* TAP fd to pass via getfd (tap by fd only, -EBADF if unused) */
+        int fd;                            /* TAP fd to pass via getfd (tap only, -EBADF if unused) */
 } NetworkInfo;
 
 void network_info_done(NetworkInfo *info);

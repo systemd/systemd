@@ -3316,8 +3316,8 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                                 .fd   = TAKE_FD(tap_fd),
                         };
                 } else {
-                        /* With CAP_NET_ADMIN we create the TAP interface by name.
-                         * Configure via QMP after QEMU starts. */
+                        /* With CAP_NET_ADMIN we create the TAP interface ourselves, under a predictable
+                         * name, and pass the fd to QEMU, like above. */
                         tap_name = strjoin("vt-", arg_machine);
                         if (!tap_name)
                                 return log_oom();
@@ -3331,12 +3331,15 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                         } else
                                 mac_vm = arg_network_provided_mac;
 
+                        tap_fd = net_open_tap(tap_name);
+                        if (tap_fd < 0)
+                                return log_error_errno(tap_fd, "Failed to create network tap device '%s': %m", tap_name);
+
                         config.network = (NetworkInfo) {
                                 .type    = "tap",
-                                .ifname  = TAKE_PTR(tap_name),
                                 .mac     = mac_vm,
                                 .mac_set = true,
-                                .fd      = -EBADF,
+                                .fd      = TAKE_FD(tap_fd),
                         };
                 }
         } else if (arg_network_stack == NETWORK_STACK_USER) {
