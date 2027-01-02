@@ -65,6 +65,7 @@ at_exit() {
     [[ -n "${VMSPAWN_PID:-}" ]] && kill "$VMSPAWN_PID" 2>/dev/null && wait "$VMSPAWN_PID" 2>/dev/null
     [[ -n "${VMSPAWN2_PID:-}" ]] && kill "$VMSPAWN2_PID" 2>/dev/null && wait "$VMSPAWN2_PID" 2>/dev/null
     [[ -n "${LONG_PID:-}" ]] && kill "$LONG_PID" 2>/dev/null && wait "$LONG_PID" 2>/dev/null
+    [[ -n "${SCOPE_PID:-}" ]] && kill "$SCOPE_PID" 2>/dev/null && wait "$SCOPE_PID" 2>/dev/null
     rm -rf "$WORKDIR"
 }
 trap at_exit EXIT
@@ -325,6 +326,35 @@ echo "machinectl connected to the control socket in the long runtime directory"
 machinectl terminate "$LONG_MACHINE"
 timeout 10 bash -c "while machinectl status '$LONG_MACHINE' &>/dev/null; do sleep .5; done"
 timeout 10 bash -c "while kill -0 '$LONG_PID' 2>/dev/null; do sleep .5; done"
+
+# --- Scope unit ---
+# If vmspawn doesn't register the VM, it allocates the scope unit itself, and must clean it up. Stopping the
+# scope makes PID 1 ask vmspawn to shut down while QEMU is still running.
+SCOPE_MACHINE="test-vmspawn-scope-$$"
+SYSTEMD_LOG_LEVEL=debug systemd-vmspawn \
+    --machine="$SCOPE_MACHINE" \
+    --register=no \
+    --ram=256M \
+    --directory="$WORKDIR/root" \
+    --linux="$KERNEL" \
+    --tpm=no \
+    --console=headless \
+    &>"$WORKDIR/vmspawn-scope.log" &
+SCOPE_PID=$!
+
+timeout 30 bash -c "until systemctl is-active '$SCOPE_MACHINE.scope'; do kill -0 '$SCOPE_PID'; sleep .5; done"
+timeout 60 systemctl stop "$SCOPE_MACHINE.scope"
+timeout 30 bash -c "while kill -0 '$SCOPE_PID' 2>/dev/null; do sleep .5; done"
+wait "$SCOPE_PID"
+SCOPE_PID=
+timeout 10 bash -c "until [[ \$(systemctl show -P LoadState '$SCOPE_MACHINE.scope') == not-found ]]; do sleep .5; done"
+# vmspawn holds a reference to the scope. Dropping it only works if vmspawn uses the right unit name.
+if grep "Failed to drop reference to scope" "$WORKDIR/vmspawn-scope.log"; then
+    echo "Full vmspawn log:"
+    cat "$WORKDIR/vmspawn-scope.log"
+    exit 1
+fi
+echo "vmspawn cleaned up its scope unit"
 
 # --- QEMU startup failure ---
 # With a console PTY, vmspawn must still show QEMU's own error when QEMU refuses to start.

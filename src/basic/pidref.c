@@ -459,7 +459,7 @@ bool pidref_is_self(PidRef *pidref) {
 int pidref_wait_for_terminate_full(PidRef *pidref, usec_t timeout, siginfo_t *ret_si) {
         int r;
 
-        assert(timeout > 0);
+        /* If the timeout is zero this checks if the process has terminated already, without blocking. */
 
         if (!pidref_is_set(pidref))
                 return -ESRCH;
@@ -483,15 +483,8 @@ int pidref_wait_for_terminate_full(PidRef *pidref, usec_t timeout, siginfo_t *re
 
         for (;;) {
                 if (poll_first) {
-                        usec_t left;
-
-                        if (ts == USEC_INFINITY)
-                                left = USEC_INFINITY;
-                        else {
-                                left = usec_sub_unsigned(ts, now(CLOCK_MONOTONIC));
-                                if (left == 0)
-                                        return -ETIMEDOUT;
-                        }
+                        /* Poll even if no time is left, so that we always notice if the process is dead already. */
+                        usec_t left = ts == USEC_INFINITY ? USEC_INFINITY : usec_sub_unsigned(ts, now(CLOCK_MONOTONIC));
 
                         r = fd_wait_for_event(pidref->fd, POLLIN, left);
                         if (r == 0)

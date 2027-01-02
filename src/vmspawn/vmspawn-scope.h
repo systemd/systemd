@@ -24,5 +24,3 @@ int allocate_scope(
                 const char *slice,
                 char **properties,
                 bool allow_pidfd);
-
-int terminate_scope(sd_bus *bus, const char *scope);
