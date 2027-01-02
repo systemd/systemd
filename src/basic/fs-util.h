@@ -78,7 +78,13 @@ int mknodat_full_label(int atfd, const char *path, mode_t mode, dev_t dev, Mknod
 static inline int mknodat_full(int atfd, const char *path, mode_t mode, dev_t dev, MknodFlags flags) {
         return mknodat_full_label(atfd, path, mode, dev, flags, /* label_context= */ NULL);
 }
-int mknodat_atomic(int atfd, const char *path, mode_t mode, dev_t dev);
+int mknodat_atomic_full_label(int atfd, const char *path, mode_t mode, dev_t dev, MknodFlags flags, LabelContext *label_context);
+static inline int mknodat_atomic_full(int atfd, const char *path, mode_t mode, dev_t dev, MknodFlags flags) {
+        return mknodat_atomic_full_label(atfd, path, mode, dev, flags, /* label_context= */ NULL);
+}
+static inline int mknodat_atomic(int atfd, const char *path, mode_t mode, dev_t dev) {
+        return mknodat_atomic_full(atfd, path, mode, dev, /* flags= */ 0);
+}
 
 int mkfifoat_atomic(int dir_fd, const char *path, mode_t mode);
 
