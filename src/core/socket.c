@@ -1208,7 +1208,7 @@ static int fifo_address_create(
 
         assert(path);
 
-        (void) mkdir_parents_label(path, directory_mode);
+        (void) mkdir_parents_full(path, directory_mode, MKDIR_LABEL);
 
         /* Enforce the right access mode for the fifo */
         old_mask = umask(~socket_mode);
@@ -1333,7 +1333,7 @@ static int socket_symlink(Socket *s) {
                 return 0;
 
         STRV_FOREACH(linkpath, s->symlinks) {
-                (void) mkdir_parents_label(*linkpath, s->directory_mode);
+                (void) mkdir_parents_full(*linkpath, s->directory_mode, MKDIR_LABEL);
 
                 r = symlink_idempotent(target, *linkpath, /* make_relative= */ false);
                 if (r == -EEXIST && s->remove_on_stop) {

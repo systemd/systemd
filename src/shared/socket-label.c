@@ -69,7 +69,10 @@ int socket_bind_unix_path(int fd, const char *path, mode_t directory_mode, mode_
         assert(fd >= 0);
         assert(path);
 
-        (void) mkdir_parents_label(path, directory_mode);
+        (void) mkdir_parents_full(
+                        path,
+                        directory_mode,
+                        FLAGS_SET(flags, BIND_UNIX_PATH_LABEL) ? MKDIR_LABEL : 0);
 
         WITH_UMASK(~socket_mode) {
                 r = bind_unix_path_full(fd, AT_FDCWD, path, flags);

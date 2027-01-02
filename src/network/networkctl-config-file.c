@@ -681,7 +681,7 @@ int verb_mask(int argc, char *argv[], uintptr_t _data, void *userdata) {
                 if (!symlink_path)
                         return log_oom();
 
-                (void) mkdir_parents_label(symlink_path, 0755);
+                (void) mkdir_parents_full(symlink_path, 0755, MKDIR_LABEL);
 
                 if (symlink("/dev/null", symlink_path) < 0)
                         return log_error_errno(errno,

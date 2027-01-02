@@ -112,7 +112,7 @@ int make_inaccessible_nodes(
                         return log_oom();
 
                 if (S_ISDIR(inode_type))
-                        r = mkdirat_label(inaccessible_fd, fn, 0000, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, /* label_context= */ NULL);
+                        r = mkdirat_full(inaccessible_fd, fn, 0000, MKDIR_LABEL);
                 else
                         r = mknodat_full(inaccessible_fd, fn, inode_type | 0000, makedev(0, 0), MKNOD_LABEL);
                 if (r == -EEXIST) {

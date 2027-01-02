@@ -10,6 +10,7 @@
 #include "format-util.h"
 #include "fs-util.h"
 #include "hashmap.h"
+#include "label-util.h"
 #include "log.h"
 #include "mkdir.h"
 #include "path-util.h"
@@ -18,14 +19,59 @@
 #include "time-util.h"
 #include "user-util.h"
 
-int mkdirat_safe_internal(
+static int mkdirat_one(
+                int dir_fd,
+                const char *path,
+                mode_t mode,
+                int label_dir_fd,
+                const char *label_path,
+                MkdirFlags flags,
+                LabelContext *label_context) {
+
+        int r, q;
+
+        assert(path);
+
+        /* Creates a single directory. The label is looked up as if label_path below label_dir_fd was created,
+         * or path below dir_fd if label_path is NULL. Only looks at MKDIR_LABEL in flags. */
+
+        if (!FLAGS_SET(flags, MKDIR_LABEL))
+                return RET_NERRNO(mkdirat(dir_fd, path, mode));
+
+        if (!label_path) {
+                label_dir_fd = dir_fd;
+                label_path = path;
+        }
+
+        r = label_ops_pre(label_dir_fd, label_path, S_IFDIR, label_context);
+        if (r < 0)
+                return r;
+
+        r = RET_NERRNO(mkdirat(dir_fd, path, mode));
+        q = label_ops_post(dir_fd, path, /* created= */ r >= 0, label_context);
+        if (r < 0)
+                return r;
+        if (q < 0) {
+                (void) unlinkat(dir_fd, path, AT_REMOVEDIR);
+                return q;
+        }
+
+        return 0;
+}
+
+int mkdirat_full_label(int dir_fd, const char *path, mode_t mode, MkdirFlags flags, LabelContext *label_context) {
+        assert((flags & ~MKDIR_LABEL) == 0); /* The other flags make no sense here */
+
+        return mkdirat_one(dir_fd, path, mode, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, flags, label_context);
+}
+
+static int mkdirat_safe_internal(
                 int dir_fd,
                 const char *path,
                 mode_t mode,
                 uid_t uid,
                 gid_t gid,
                 MkdirFlags flags,
-                mkdirat_func_t _mkdirat,
                 LabelContext *label_context) {
 
         struct stat st;
@@ -33,9 +79,8 @@ int mkdirat_safe_internal(
 
         assert(path);
         assert(mode != MODE_INVALID);
-        assert(_mkdirat);
 
-        r = _mkdirat(dir_fd, path, mode, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, label_context);
+        r = mkdirat_one(dir_fd, path, mode, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, flags, label_context);
         if (r >= 0)
                 return chmod_and_chown_at(dir_fd, path, mode, uid, gid);
         if (r != -EEXIST)
@@ -52,8 +97,7 @@ int mkdirat_safe_internal(
                         return r;
                 if (r == 0)
                         return mkdirat_safe_internal(dir_fd, p, mode, uid, gid,
-                                                     flags & ~MKDIR_FOLLOW_SYMLINK,
-                                                     _mkdirat, label_context);
+                                                     flags & ~MKDIR_FOLLOW_SYMLINK, label_context);
 
                 if (fstatat(dir_fd, p, &st, AT_SYMLINK_NOFOLLOW) < 0)
                         return -errno;
@@ -81,20 +125,15 @@ int mkdirat_safe_internal(
         return 0;
 }
 
-int mkdirat_errno_wrapper(int dirfd, const char *pathname, mode_t mode, int label_dir_fd, const char *label_path, LabelContext *label_context) {
-        return RET_NERRNO(mkdirat(dirfd, pathname, mode));
-}
-
 int mkdirat_safe(int dir_fd, const char *path, mode_t mode, uid_t uid, gid_t gid, MkdirFlags flags) {
-        return mkdirat_safe_internal(dir_fd, path, mode, uid, gid, flags, mkdirat_errno_wrapper, /* label_context= */ NULL);
+        return mkdirat_safe_internal(dir_fd, path, mode, uid, gid, flags, /* label_context= */ NULL);
 }
 
-int mkdirat_parents_internal(int dir_fd, const char *path, mode_t mode, uid_t uid, gid_t gid, MkdirFlags flags, mkdirat_func_t _mkdirat, LabelContext *label_context) {
+static int mkdirat_parents_internal(int dir_fd, const char *path, mode_t mode, uid_t uid, gid_t gid, MkdirFlags flags, LabelContext *label_context) {
         const char *e = NULL;
         int r;
 
         assert(path);
-        assert(_mkdirat);
 
         if (isempty(path))
                 return 0;
@@ -149,7 +188,7 @@ int mkdirat_parents_internal(int dir_fd, const char *path, mode_t mode, uid_t ui
 
                 child = xopenat(parent, s, O_PATH|O_DIRECTORY|O_NOFOLLOW);
                 if (child == -ENOENT) {
-                        r = _mkdirat(parent, s, mode, dir_fd, path, label_context);
+                        r = mkdirat_one(parent, s, mode, dir_fd, path, flags, label_context);
                         if (r < 0 && r != -EEXIST)
                                 return r;
 
@@ -165,7 +204,7 @@ int mkdirat_parents_internal(int dir_fd, const char *path, mode_t mode, uid_t ui
                          * looked up under, then follow it like the kernel. A lookup by path fails after 40
                          * symlinks, so this stays O(d). */
                         r = mkdirat_safe_internal(dir_fd, path, mode, uid, gid, flags | MKDIR_IGNORE_EXISTING,
-                                                  _mkdirat, label_context);
+                                                  label_context);
                         if (r < 0 && r != -EEXIST)
                                 return r;
 
@@ -182,12 +221,11 @@ int mkdirat_parents_internal(int dir_fd, const char *path, mode_t mode, uid_t ui
         }
 }
 
-int mkdir_parents_internal(const char *prefix, const char *path, mode_t mode, uid_t uid, gid_t gid, MkdirFlags flags, mkdirat_func_t _mkdirat, LabelContext *label_context) {
+static int mkdir_parents_internal(const char *prefix, const char *path, mode_t mode, uid_t uid, gid_t gid, MkdirFlags flags, LabelContext *label_context) {
         _cleanup_close_ int fd = AT_FDCWD;
         const char *p;
 
         assert(path);
-        assert(_mkdirat);
 
         if (prefix) {
                 p = path_startswith_full(path, prefix, PATH_STARTSWITH_REFUSE_DOT_DOT);
@@ -200,34 +238,32 @@ int mkdir_parents_internal(const char *prefix, const char *path, mode_t mode, ui
         } else
                 p = path;
 
-        return mkdirat_parents_internal(fd, p, mode, uid, gid, flags, _mkdirat, label_context);
+        return mkdirat_parents_internal(fd, p, mode, uid, gid, flags, label_context);
 }
 
-int mkdirat_parents(int dir_fd, const char *path, mode_t mode) {
-        return mkdirat_parents_internal(dir_fd, path, mode, UID_INVALID, UID_INVALID, /* flags= */ 0, mkdirat_errno_wrapper, /* label_context= */ NULL);
+int mkdirat_parents_full_label(int dir_fd, const char *path, mode_t mode, MkdirFlags flags, LabelContext *label_context) {
+        return mkdirat_parents_internal(dir_fd, path, mode, UID_INVALID, GID_INVALID, flags, label_context);
 }
 
 int mkdir_parents_safe(const char *prefix, const char *path, mode_t mode, uid_t uid, gid_t gid, MkdirFlags flags) {
-        return mkdir_parents_internal(prefix, path, mode, uid, gid, flags, mkdirat_errno_wrapper, /* label_context= */ NULL);
+        return mkdir_parents_internal(prefix, path, mode, uid, gid, flags, /* label_context= */ NULL);
 }
 
-int mkdir_p_internal(const char *prefix, const char *path, mode_t mode, uid_t uid, gid_t gid, MkdirFlags flags, mkdirat_func_t _mkdirat, LabelContext *label_context) {
+static int mkdir_p_internal(const char *prefix, const char *path, mode_t mode, uid_t uid, gid_t gid, MkdirFlags flags, LabelContext *label_context) {
         int r;
 
         /* Like mkdir -p */
 
-        assert(_mkdirat);
-
-        r = mkdir_parents_internal(prefix, path, mode, uid, gid, flags | MKDIR_FOLLOW_SYMLINK, _mkdirat, label_context);
+        r = mkdir_parents_internal(prefix, path, mode, uid, gid, flags | MKDIR_FOLLOW_SYMLINK, label_context);
         if (r < 0)
                 return r;
 
-        if (!uid_is_valid(uid) && !gid_is_valid(gid) && flags == 0) {
-                r = _mkdirat(AT_FDCWD, path, mode, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, label_context);
+        if (!uid_is_valid(uid) && !gid_is_valid(gid) && (flags & ~MKDIR_LABEL) == 0) {
+                r = mkdirat_full_label(AT_FDCWD, path, mode, flags, label_context);
                 if (r < 0 && (r != -EEXIST || is_dir(path, /* follow= */ true) <= 0))
                         return r;
         } else {
-                r = mkdir_safe_internal(path, mode, uid, gid, flags, _mkdirat, label_context);
+                r = mkdirat_safe_internal(AT_FDCWD, path, mode, uid, gid, flags, label_context);
                 if (r < 0 && r != -EEXIST)
                         return r;
         }
@@ -235,12 +271,12 @@ int mkdir_p_internal(const char *prefix, const char *path, mode_t mode, uid_t ui
         return 0;
 }
 
-int mkdir_p(const char *path, mode_t mode) {
-        return mkdir_p_internal(/* prefix= */ NULL, path, mode, UID_INVALID, UID_INVALID, /* flags= */ 0, mkdirat_errno_wrapper, /* label_context= */ NULL);
+int mkdir_p_full_label(const char *path, mode_t mode, MkdirFlags flags, LabelContext *label_context) {
+        return mkdir_p_internal(/* prefix= */ NULL, path, mode, UID_INVALID, GID_INVALID, flags, label_context);
 }
 
 int mkdir_p_safe(const char *prefix, const char *path, mode_t mode, uid_t uid, gid_t gid, MkdirFlags flags) {
-        return mkdir_p_internal(prefix, path, mode, uid, gid, flags, mkdirat_errno_wrapper, /* label_context= */ NULL);
+        return mkdir_p_internal(prefix, path, mode, uid, gid, flags, /* label_context= */ NULL);
 }
 
 static int mkdir_p_root_subvolumes(const char *p, Hashmap *subvolumes, XOpenFlags **ret, size_t *ret_n) {

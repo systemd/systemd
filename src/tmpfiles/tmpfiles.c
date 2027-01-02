@@ -2568,7 +2568,7 @@ static int create_directory_or_subvolume(
                 log_action("Would create", "Creating", "%s directory \"%s\"", path);
                 if (!arg_dry_run)
                         WITH_UMASK(0000)
-                                r = mkdirat_label(pfd, bn, mode, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, arg_label_context);
+                                r = mkdirat_full_label(pfd, bn, mode, MKDIR_LABEL, arg_label_context);
         }
 
         if (arg_dry_run)
@@ -3420,7 +3420,7 @@ static int mkdir_parents_rm_if_wrong_type(mode_t child_mode, const char *path) {
                 if (r == -ENOENT) {
                         if (!arg_dry_run) {
                                 WITH_UMASK(0000)
-                                        r = mkdirat_label(parent_fd, t, 0755, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, arg_label_context);
+                                        r = mkdirat_full_label(parent_fd, t, 0755, MKDIR_LABEL, arg_label_context);
                                 if (r < 0) {
                                         _cleanup_free_ char *parent_name = NULL;
 
@@ -3477,7 +3477,7 @@ static int mkdir_parents_item(Item *i, mode_t child_mode) {
         } else
                 WITH_UMASK(0000)
                         if (!arg_dry_run)
-                                (void) mkdirat_parents_label(AT_FDCWD, i->path, 0755, arg_label_context);
+                                (void) mkdirat_parents_full_label(AT_FDCWD, i->path, 0755, MKDIR_LABEL, arg_label_context);
 
         return 0;
 }

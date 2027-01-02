@@ -819,7 +819,7 @@ static int create_symlink(
                 new_path = resolved;
         }
 
-        (void) mkdir_parents_label(new_path, 0755);
+        (void) mkdir_parents_full(new_path, 0755, MKDIR_LABEL);
 
         if (symlink(old_path, new_path) >= 0) {
                 r = install_changes_add(changes, n_changes, INSTALL_CHANGE_SYMLINK, new_path, old_path);
@@ -1399,7 +1399,7 @@ static int install_info_mask_dependencies(
                         continue;
 
                 if (!dry_run) {
-                        (void) mkdir_parents_label(path, 0755);
+                        (void) mkdir_parents_full(path, 0755, MKDIR_LABEL);
 
                         r = symlink_atomic("/dev/null", path);
                         if (r < 0) {

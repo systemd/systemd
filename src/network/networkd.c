@@ -66,7 +66,7 @@ int run_networkd(int argc, char *argv[]) {
                 /* Create runtime directory. This is not necessary when networkd is
                  * started with "RuntimeDirectory=systemd/netif", or after
                  * systemd-tmpfiles-setup.service. */
-                r = mkdir_safe_label("/run/systemd/netif", 0755, uid, gid, MKDIR_WARN_MODE);
+                r = mkdir_safe("/run/systemd/netif", 0755, uid, gid, MKDIR_WARN_MODE|MKDIR_LABEL);
                 if (r < 0)
                         log_warning_errno(r, "Could not create runtime directory: %m");
 
@@ -87,7 +87,7 @@ int run_networkd(int argc, char *argv[]) {
                        "/run/systemd/netif/dhcp-server-lease/",
                        "/run/systemd/netif/leases/",
                        "/run/systemd/netif/links/") {
-                r = mkdir_safe_label(p, 0755, UID_INVALID, GID_INVALID, MKDIR_WARN_MODE);
+                r = mkdir_safe(p, 0755, UID_INVALID, GID_INVALID, MKDIR_WARN_MODE|MKDIR_LABEL);
                 if (r < 0)
                         log_warning_errno(r, "Could not create directory '%s': %m", p);
         }

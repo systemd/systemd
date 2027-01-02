@@ -333,7 +333,7 @@ static int manager_check_ask_password(Manager *m) {
                 if (inotify_fd < 0)
                         return log_error_errno(errno, "Failed to create inotify object: %m");
 
-                (void) mkdir_label("/run/systemd/ask-password", 0755);
+                (void) mkdir_full("/run/systemd/ask-password", 0755, MKDIR_LABEL);
                 r = inotify_add_watch_and_warn(inotify_fd, "/run/systemd/ask-password", IN_CLOSE_WRITE|IN_DELETE|IN_MOVED_TO|IN_ONLYDIR);
                 if (r < 0)
                         return r;
@@ -1061,7 +1061,7 @@ int manager_new(RuntimeScope runtime_scope, ManagerTestRunFlags test_run_flags, 
 
         if (test_run_flags == 0) {
                 if (MANAGER_IS_SYSTEM(m)) {
-                        r = mkdir_label("/run/systemd/units", 0755);
+                        r = mkdir_full("/run/systemd/units", 0755, MKDIR_LABEL);
                         if (r < 0 && r != -EEXIST)
                                 return log_debug_errno(r, "Failed to create units directory '/run/systemd/units': %m");
                 } else {
@@ -1070,7 +1070,7 @@ int manager_new(RuntimeScope runtime_scope, ManagerTestRunFlags test_run_flags, 
                         if (r < 0)
                                 return r;
 
-                        r = mkdir_label(units_path, 0755);
+                        r = mkdir_full(units_path, 0755, MKDIR_LABEL);
                         if (r < 0 && r != -EEXIST)
                                 return log_debug_errno(r, "Failed to create units directory '%s': %m", units_path);
                 }
@@ -2157,7 +2157,7 @@ static int manager_make_runtime_dir(Manager *m) {
         if (!d)
                 return log_oom();
 
-        r = mkdir_label(d, 0755);
+        r = mkdir_full(d, 0755, MKDIR_LABEL);
         if (r < 0 && r != -EEXIST)
                 return log_error_errno(r, "Failed to create directory '%s/': %m", d);
 

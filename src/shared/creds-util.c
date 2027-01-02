@@ -1905,7 +1905,7 @@ static int pick_up_credential_one(
                                          "Passed credential '%s' would result in invalid filename '%s'.",
                                          credential_name, fn);
 
-        r = mkdir_p_label(table_entry->target_dir, 0755);
+        r = mkdir_p_full(table_entry->target_dir, 0755, MKDIR_LABEL);
         if (r < 0)
                 return log_warning_errno(r, "Failed to create '%s': %m", table_entry->target_dir);
 

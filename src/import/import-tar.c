@@ -254,7 +254,7 @@ static int tar_import_fork_tar(TarImport *i) {
 
         assert(d);
 
-        (void) mkdir_parents_label(d, 0700);
+        (void) mkdir_parents_full(d, 0700, MKDIR_LABEL);
 
         if (FLAGS_SET(i->flags, IMPORT_DIRECT|IMPORT_FORCE))
                 (void) rm_rf(d, REMOVE_ROOT|REMOVE_PHYSICAL|REMOVE_SUBVOLUME);

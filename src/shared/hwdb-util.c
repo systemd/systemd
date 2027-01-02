@@ -682,7 +682,7 @@ int hwdb_update(const char *root, const char *hwdb_bin_dir, bool strict, bool co
         log_debug("strings dedup'ed: %8zu bytes (%8zu)",
                   trie->strings->dedup_len, trie->strings->dedup_count);
 
-        (void) mkdir_parents_label(hwdb_bin, 0755);
+        (void) mkdir_parents_full(hwdb_bin, 0755, MKDIR_LABEL);
         r = trie_store(trie, hwdb_bin, compat);
         if (r < 0)
                 return log_error_errno(r, "Failed to write database %s: %m", hwdb_bin);

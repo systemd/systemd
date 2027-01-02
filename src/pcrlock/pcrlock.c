@@ -3161,7 +3161,7 @@ static int write_pcrlock_at(sd_json_variant *array, const char *p) {
                 return log_error_errno(r, "Failed to build JSON object: %m");
 
         if (p) {
-                (void) mkdir_parents_label(p, 0755);
+                (void) mkdir_parents_full(p, 0755, MKDIR_LABEL);
 
                 f = fopen(p, "we");
                 if (!f)
