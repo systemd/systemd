@@ -1565,12 +1565,10 @@ static int cmdline_add_smbios11_string(
         return 0;
 }
 
-static int cmdline_add_kernel_cmdline(char ***cmdline, int smbios_dir_fd, const char *smbios_dir) {
+static int cmdline_add_kernel_cmdline(char ***cmdline, FDSet *owned_fds, int **pass_fds, size_t *n_pass_fds) {
         int r;
 
         assert(cmdline);
-        assert(smbios_dir_fd >= 0);
-        assert(smbios_dir);
 
         if (strv_isempty(arg_kernel_cmdline_extra))
                 return 0;
@@ -1599,21 +1597,9 @@ static int cmdline_add_kernel_cmdline(char ***cmdline, int smbios_dir_fd, const 
                         if (!content)
                                 return log_oom();
 
-                        r = write_string_file_at(
-                                        smbios_dir_fd, id, content,
-                                        WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_AVOID_NEWLINE|WRITE_STRING_FILE_MODE_0600);
+                        r = cmdline_add_smbios11_string(cmdline, owned_fds, pass_fds, n_pass_fds, content, id);
                         if (r < 0)
-                                return log_error_errno(r, "Failed to write smbios kernel command line to file: %m");
-
-                        _cleanup_free_ char *p = path_join(smbios_dir, id);
-                        if (!p)
-                                return log_oom();
-
-                        if (strv_extend(cmdline, "-smbios") < 0)
-                                return log_oom();
-
-                        if (strv_extend_joined(cmdline, "type=11,path=", p) < 0)
-                                return log_oom();
+                                return r;
                 }
         }
 
@@ -4258,7 +4244,7 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                         return r;
         }
 
-        r = cmdline_add_kernel_cmdline(&cmdline, smbios_dir_fd, smbios_dir);
+        r = cmdline_add_kernel_cmdline(&cmdline, owned_fds, &pass_fds, &n_pass_fds);
         if (r < 0)
                 return r;
 
