@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <sys/resource.h>
+
 #include "fd-util.h"
 #include "format-util.h"
 #include "pidref.h"
 #include "process-util.h"
+#include "signal-util.h"
 #include "stdio-util.h"
 #include "tests.h"
 #include "time-util.h"
@@ -186,6 +189,60 @@ TEST(pidref_sigqueue) {
         ASSERT_OK(pidref_sigqueue(&pidref, SIGTERM, 42));
         ASSERT_OK(pidref_wait_for_terminate(&pidref, &si));
         ASSERT_EQ(si.si_signo, SIGCHLD);
+}
+
+static void test_pidref_kill_full_one(int sig, int value, bool exhaust_queue) {
+        _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+        bool queued = value != 0 && !exhaust_queue;
+        struct rlimit saved;
+        siginfo_t si;
+        int r;
+
+        /* Block the signal before forking, so that the child cannot miss it */
+        BLOCK_SIGNALS(sig);
+
+        /* With a soft RLIMIT_SIGPENDING of 0 inherited by the child, the kernel cannot enqueue any signal
+         * carrying a value for it. It refuses realtime signals then, but delivers standard signals without
+         * the value. */
+        ASSERT_OK_ERRNO(getrlimit(RLIMIT_SIGPENDING, &saved));
+        if (exhaust_queue)
+                ASSERT_OK_ERRNO(setrlimit(RLIMIT_SIGPENDING, &(struct rlimit) { .rlim_cur = 0, .rlim_max = saved.rlim_max }));
+
+        r = pidref_safe_fork("(test-pidref-kill-full)", FORK_DEATHSIG_SIGKILL, &pidref);
+        if (exhaust_queue && r != 0) /* Restore in the parent only, the child has to keep the limit */
+                ASSERT_OK_ERRNO(setrlimit(RLIMIT_SIGPENDING, &saved));
+        ASSERT_OK(r);
+        if (r == 0) {
+                sigset_t ss;
+
+                if (sigemptyset(&ss) < 0 || sigaddset(&ss, sig) < 0 || sigwaitinfo(&ss, &si) < 0)
+                        _exit(EXIT_FAILURE);
+
+                if (queued ?
+                    si.si_code != SI_QUEUE || si.si_value.sival_int != value :
+                    si.si_code != SI_USER)
+                        _exit(EXIT_FAILURE);
+
+                _exit(EXIT_SUCCESS);
+        }
+
+        if (exhaust_queue && sig >= SIGRTMIN) {
+                ASSERT_ERROR(pidref_kill_full(&pidref, sig, value), EAGAIN);
+                ASSERT_OK(pidref_kill_full(&pidref, sig, /* value= */ 0));
+        } else
+                ASSERT_OK(pidref_kill_full(&pidref, sig, value));
+
+        ASSERT_OK(pidref_wait_for_terminate(&pidref, &si));
+        ASSERT_EQ(si.si_code, CLD_EXITED);
+        ASSERT_EQ(si.si_status, EXIT_SUCCESS);
+}
+
+TEST(pidref_kill_full) {
+        test_pidref_kill_full_one(SIGTERM, /* value= */ 0, /* exhaust_queue= */ false);
+        test_pidref_kill_full_one(SIGTERM, 4711, /* exhaust_queue= */ false);
+        test_pidref_kill_full_one(SIGTERM, 4711, /* exhaust_queue= */ true);
+        test_pidref_kill_full_one(SIGRTMIN+18, 4711, /* exhaust_queue= */ false);
+        test_pidref_kill_full_one(SIGRTMIN+18, 4711, /* exhaust_queue= */ true);
 }
 
 TEST(pidref_done_sigkill_wait) {

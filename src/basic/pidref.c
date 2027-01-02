@@ -362,19 +362,6 @@ int pidref_kill(const PidRef *pidref, int sig) {
         return -ESRCH;
 }
 
-int pidref_kill_and_sigcont(const PidRef *pidref, int sig) {
-        int r;
-
-        r = pidref_kill(pidref, sig);
-        if (r < 0)
-                return r;
-
-        if (!IN_SET(sig, SIGCONT, SIGKILL))
-                (void) pidref_kill(pidref, SIGCONT);
-
-        return 0;
-}
-
 int pidref_sigqueue(const PidRef *pidref, int sig, int value) {
 
         if (!pidref)
@@ -403,6 +390,31 @@ int pidref_sigqueue(const PidRef *pidref, int sig, int value) {
                 return RET_NERRNO(sigqueue(pidref->pid, sig, (const union sigval) { .sival_int = value }));
 
         return -ESRCH;
+}
+
+int pidref_kill_full(const PidRef *pidref, int sig, int value) {
+
+        /* If value is non-zero, enqueues the signal carrying it, otherwise sends it plainly. Note that if the
+         * pending signal quota of the target (RLIMIT_SIGPENDING) is used up, the kernel refuses to enqueue a
+         * realtime signal with EAGAIN, but still delivers a standard signal, just without the value. */
+
+        if (value != 0)
+                return pidref_sigqueue(pidref, sig, value);
+
+        return pidref_kill(pidref, sig);
+}
+
+int pidref_kill_and_sigcont_full(const PidRef *pidref, int sig, int value) {
+        int r;
+
+        r = pidref_kill_full(pidref, sig, value);
+        if (r < 0)
+                return r;
+
+        if (!IN_SET(sig, SIGCONT, SIGKILL))
+                (void) pidref_kill(pidref, SIGCONT);
+
+        return 0;
 }
 
 int pidref_verify(const PidRef *pidref) {

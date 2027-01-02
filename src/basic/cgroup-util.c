@@ -255,6 +255,7 @@ static int cg_kill_items(
                 int fd,
                 const char *path,
                 int sig,
+                int value,
                 CGroupFlags flags,
                 Set *killed_pids,
                 cg_kill_log_func_t log_kill,
@@ -323,7 +324,7 @@ static int cg_kill_items(
                                 ret_log_kill = log_kill(&pidref, sig, userdata);
 
                         /* If we haven't killed this process yet, kill it */
-                        r = pidref_kill(&pidref, sig);
+                        r = pidref_kill_full(&pidref, sig, value);
                         if (r < 0 && r != -ESRCH)
                                 RET_GATHER(ret, log_debug_errno(r, "Failed to kill process with pid " PID_FMT " from cgroup '%s': %m", pidref.pid, path));
                         if (r >= 0) {
@@ -353,9 +354,10 @@ static int cg_kill_items(
         return ret;
 }
 
-int cg_kill(
+int cg_kill_full(
                 const char *path,
                 int sig,
+                int value,
                 CGroupFlags flags,
                 Set *killed_pids,
                 cg_kill_log_func_t log_kill,
@@ -379,7 +381,7 @@ int cg_kill(
         if (fd < 0)
                 return log_debug_errno(fd, "Failed to open cgroup '%s': %m", path);
 
-        return cg_kill_items(fd, path, sig, flags, killed_pids, log_kill, userdata);
+        return cg_kill_items(fd, path, sig, value, flags, killed_pids, log_kill, userdata);
 }
 
 /* About as deep as the recursion this replaced got, before the paths got longer than PATH_MAX. The depth of
@@ -405,6 +407,7 @@ static void cg_kill_visit(
                 int fd,
                 const char *path,
                 int sig,
+                int value,
                 CGroupFlags flags,
                 Set *killed_pids,
                 cg_kill_log_func_t log_kill,
@@ -426,7 +429,7 @@ static void cg_kill_visit(
                 return;
         }
 
-        f->ret = cg_kill_items(fd, path, sig, flags, killed_pids, log_kill, userdata);
+        f->ret = cg_kill_items(fd, path, sig, value, flags, killed_pids, log_kill, userdata);
 
         _cleanup_close_ int dfd = fd_reopen(fd, O_RDONLY|O_DIRECTORY);
         if (dfd >= 0)
@@ -450,9 +453,10 @@ static void cg_kill_merge(int *ret, int r, const char *path) {
                 *ret = r;
 }
 
-int cg_kill_recursive(
+int cg_kill_recursive_full(
                 const char *path,
                 int sig,
+                int value,
                 CGroupFlags flags,
                 Set *killed_pids,
                 cg_kill_log_func_t log_kill,
@@ -483,7 +487,7 @@ int cg_kill_recursive(
         size_t n = strlen(p);
 
         CGroupKillFrame top = { .path_len = n };
-        cg_kill_visit(&top, cg_path_open_full(path, O_PATH), p, sig, flags, killed_pids, log_kill, userdata);
+        cg_kill_visit(&top, cg_path_open_full(path, O_PATH), p, sig, value, flags, killed_pids, log_kill, userdata);
         if (!top.dir)
                 return top.ret;
 
@@ -537,7 +541,7 @@ int cg_kill_recursive(
 
                 CGroupKillFrame child = { .path_len = n };
                 cg_kill_visit(&child, xopenat(dirfd(f->dir), fn, O_PATH|O_DIRECTORY|O_NOFOLLOW),
-                              p, sig, flags, killed_pids, log_kill, userdata);
+                              p, sig, value, flags, killed_pids, log_kill, userdata);
                 if (!child.dir) {
                         cg_kill_merge(&f->ret, child.ret, p);
                         continue;

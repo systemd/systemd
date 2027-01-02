@@ -31,6 +31,7 @@ typedef enum KillOperation {
         KILL_TERMINATE,
         KILL_TERMINATE_AND_LOG,
         KILL_RESTART,
+        KILL_REMOUNT,     /* Like KILL_RESTART, but kills a mount unit's remount helper, i.e. is not a stop */
         KILL_KILL,
         KILL_WATCHDOG,
         _KILL_OPERATION_MAX,
@@ -641,6 +642,10 @@ typedef struct UnitVTable {
         /* Additionally to UnitActiveState determine whether unit is to be restarted. */
         bool (*will_restart)(Unit *u);
 
+        /* While the unit is being stopped, predicts whether it is going to be restarted automatically once
+         * that is complete, going by the current state. In contrast to will_restart() this is only a guess. */
+        bool (*shall_auto_restart)(Unit *u);
+
         /* Return false when there is a reason to prevent this unit from being gc'ed
          * even though nothing references it and it isn't active in any way. */
         bool (*may_gc)(Unit *u);
@@ -992,6 +997,8 @@ int unit_write_setting(Unit *u, UnitWriteFlags flags, const char *name, const ch
 int unit_write_settingf(Unit *u, UnitWriteFlags flags, const char *name, const char *format, ...) _printf_(4,5);
 
 int unit_kill_context(Unit *u, KillOperation k);
+
+StopMotivation unit_stop_motivation(Unit *u);
 
 int unit_make_transient(Unit *u);
 int manager_setup_transient_unit(Manager *m, const char *name, Unit **ret, sd_bus_error *reterr_error);

@@ -254,6 +254,42 @@ can_do_rootless_nspawn() {
         grep "io.systemd.NamespaceResource.UserNamespaceInterfaceNotSupported" >/dev/null
 }
 
+# Create a Python script that records si_code and the enqueued value of the first SIGTERM (or other signal, if
+# specified as second argument) it receives in the file specified as first argument, and creates "<file>.ready"
+# once it is ready to receive it.
+create_receive_sigterm_script() {
+    local script="${1:?}"
+
+    cat >"$script" <<'EOF'
+import ctypes
+import os
+import signal
+import struct
+import sys
+
+libc = ctypes.CDLL(None, use_errno=True)
+sig = signal.Signals[sys.argv[2]] if len(sys.argv) > 2 else signal.SIGTERM
+
+# systemd-shutdown follows up with SIGHUP if we have a controlling TTY
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+signal.pthread_sigmask(signal.SIG_BLOCK, [sig])
+mask = ctypes.create_string_buffer(128)
+libc.sigemptyset(mask)
+libc.sigaddset(mask, sig)
+fd = libc.signalfd(-1, mask, 0)
+if fd < 0:
+    sys.exit(f"signalfd() failed: {os.strerror(ctypes.get_errno())}")
+
+open(sys.argv[1] + ".ready", "w").close()
+
+# struct signalfd_siginfo: ssi_signo, ssi_errno, ssi_code, ssi_pid, ssi_uid, ssi_fd, ssi_tid, ssi_band,
+# ssi_overrun, ssi_trapno, ssi_status, ssi_int, …
+info = struct.unpack_from("=IiiIIiIIIIii", os.read(fd, 128))
+with open(sys.argv[1], "w") as f:
+    f.write(f"{info[2]} {info[11]:#x}\n")
+EOF
+}
+
 # Bump the reboot counter and call systemctl with the given arguments
 systemctl_final() {
     local counter

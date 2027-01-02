@@ -39,6 +39,7 @@ typedef enum PatternCompileCase PatternCompileCase;
 typedef enum PolkitFlags PolkitFlags;
 typedef enum RemoveFlags RemoveFlags;
 typedef enum ResolveSupport ResolveSupport;
+typedef enum StopMotivation StopMotivation;
 typedef enum TPM2Flags TPM2Flags;
 typedef enum Tpm2Support Tpm2Support;
 typedef enum Tpm2UserspaceEventType Tpm2UserspaceEventType;

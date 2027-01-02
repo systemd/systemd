@@ -22,6 +22,7 @@
 #include "parse-util.h"
 #include "serialize.h"
 #include "set.h"
+#include "stop-motivation.h"
 #include "string-util.h"
 #include "strv.h"
 #include "syslog-util.h"
@@ -159,6 +160,7 @@ int manager_serialize(
         (void) serialize_item(f, "pretimeout-watchdog-governor-overridden", m->watchdog_pretimeout_governor_overridden);
 
         (void) serialize_item(f, "previous-objective", manager_objective_to_string(m->objective));
+        (void) serialize_item(f, "received-stop-motivation", stop_motivation_to_string(m->received_stop_motivation));
         (void) serialize_item_format(f, "soft-reboots-count", "%u", m->soft_reboots_count);
         (void) serialize_item_format(f, "kexec-count", "%u", m->kexec_count);
         (void) serialize_item_format(f, "fd-store-upstream-next-index", "%" PRIu64, m->fd_store_upstream_next_index);
@@ -929,6 +931,15 @@ int manager_deserialize(Manager *m, FILE *f, FDSet *fds) {
                                 log_notice("Failed to parse previous objective '%s', ignoring.", val);
                         else
                                 m->previous_objective = objective;
+
+                } else if ((val = startswith(l, "received-stop-motivation="))) {
+                        StopMotivation motivation;
+
+                        motivation = stop_motivation_from_string(val);
+                        if (motivation < 0)
+                                log_notice("Failed to parse received stop motivation '%s', ignoring.", val);
+                        else
+                                m->received_stop_motivation = motivation;
 
                 } else {
                         ManagerTimestamp q;

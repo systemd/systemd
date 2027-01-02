@@ -1090,7 +1090,7 @@ static int add_early_esp_mount(void) {
                          options,
                          "EFI System Partition (Early)",
                          /* post= */ NULL,
-                         /* conflicts= */ "initrd-switch-root.target");
+                         /* conflicts= */ SPECIAL_INITRD_SWITCH_ROOT_TARGET);
 }
 
 static int process_loader_partitions(DissectedPartition *esp, DissectedPartition *xbootldr) {
