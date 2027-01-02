@@ -1922,6 +1922,44 @@ int get_sub_mounts(const char *prefix, SubMount **ret_mounts, size_t *ret_n_moun
 #endif
 }
 
+int fd_has_submounts(int directory_fd) {
+#if HAVE_LIBMOUNT
+        int r;
+
+        /* Checks if there are any mounts below the specified directory. Unlike get_sub_mounts() this doesn't
+         * require any privileges. */
+
+        assert(directory_fd >= 0);
+
+        _cleanup_free_ char *prefix = NULL;
+        r = fd_get_path(directory_fd, &prefix);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to get path of directory: %m");
+
+        _cleanup_(mnt_free_tablep) struct libmnt_table *table = NULL;
+        _cleanup_(mnt_free_iterp) struct libmnt_iter *iter = NULL;
+        r = libmount_parse_mountinfo(/* source= */ NULL, &table, &iter);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to parse /proc/self/mountinfo: %m");
+
+        for (;;) {
+                struct libmnt_fs *fs;
+
+                r = sym_mnt_table_next_fs(table, iter, &fs);
+                if (r == 1)
+                        return false;
+                if (r < 0)
+                        return log_debug_errno(r, "Failed to get next entry from /proc/self/mountinfo: %m");
+
+                const char *path = sym_mnt_fs_get_target(fs);
+                if (path && !isempty(path_startswith(path, prefix)))
+                        return true;
+        }
+#else
+        return log_debug_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "libmount support not compiled in");
+#endif
+}
+
 int bind_mount_submounts(
                 const char *source,
                 const char *target) {

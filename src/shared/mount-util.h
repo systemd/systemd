@@ -17,6 +17,7 @@ typedef struct SubMount {
 void sub_mount_array_free(SubMount *array, size_t n);
 
 int get_sub_mounts(const char *prefix, SubMount **ret_mounts, size_t *ret_n_mounts);
+int fd_has_submounts(int directory_fd);
 int bind_mount_submounts(
                 const char *source,
                 const char *target);
