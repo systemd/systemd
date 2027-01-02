@@ -12,7 +12,11 @@ int link_drop_dhcp_pd_config(Link *link, Network *network);
 int dhcp4_pd_prefix_acquired(Link *uplink);
 int dhcp6_pd_prefix_acquired(Link *uplink);
 void dhcp4_pd_prefix_lost(Link *uplink);
-void dhcp6_pd_prefix_lost(Link *uplink);
+int dhcp6_pd_prefix_lost(Link *uplink);
+void dhcp_pd_drop_link(Link *link);
+int dhcp6_pd_find_retaining_reject_uplink(Manager *manager, Link *exclude, const Route *route, Link **ret);
+int dhcp6_pd_requeue_reject_route(Link *uplink, const Route *route);
+bool manager_has_other_dhcp6_pd_uplink(Manager *manager, Link *exclude);
 int dhcp_pd_reconfigure_address(Address *address, Link *link);
 void network_adjust_dhcp_prefix_delegation(Network *network);
 

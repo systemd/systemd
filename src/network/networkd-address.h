@@ -132,6 +132,7 @@ static inline int manager_get_address(Manager *manager, int family, const union 
         return manager_get_address_full(manager, family, address, /* peer= */ NULL, /* prefixlen= */ 0, ret);
 }
 
+int address_get_request(Link *link, const Address *address, Request **ret);
 int link_request_address(
                 Link *link,
                 const Address *address,

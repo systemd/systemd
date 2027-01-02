@@ -200,6 +200,7 @@ typedef struct Link {
         bool dhcp6_configured;
 
         Set *dhcp_pd_prefixes;
+        Set *dhcp6_pd_prefixes;
         unsigned dhcp_pd_messages;
         bool dhcp_pd_configured;
 

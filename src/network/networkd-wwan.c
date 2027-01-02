@@ -15,7 +15,6 @@
 #include "networkd-wwan.h"
 #include "parse-util.h"
 #include "sd-dhcp-client.h"
-#include "sd-dhcp6-client.h"
 #include "sd-ndisc.h"
 #include "set.h"
 #include "string-util.h"
@@ -497,7 +496,7 @@ static int link_apply_bearer_impl(Link *link, Bearer *b) {
                         if (r < 0)
                                 return log_link_warning_errno(link, r, "Failed to start DHCPv6 client: %m");
                 } else {
-                        r = sd_dhcp6_client_stop(link->dhcp6_client);
+                        r = dhcp6_stop(link);
                         if (r < 0)
                                 ret = log_link_warning_errno(link, r, "Could not stop DHCPv6 client: %m");
 

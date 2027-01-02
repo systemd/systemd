@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <linux/rtnetlink.h>
 #include <net/if.h>
 
 #include "sd-netlink.h"
@@ -8,14 +9,19 @@
 #include "conf-parser.h"
 #include "hashmap.h"
 #include "hostname-setup.h"
+#include "in-addr-prefix-util.h"
 #include "netlink-util.h"
 #include "network-internal.h"
+#include "networkd-dhcp-prefix-delegation.h"
+#include "networkd-link.h"
 #include "networkd-manager.h"
+#include "networkd-network.h"
 #include "networkd-queue.h"
 #include "networkd-route.h"
 #include "networkd-route-metric.h"
 #include "networkd-route-util.h"
 #include "ordered-set.h"
+#include "set.h"
 #include "strv.h"
 #include "tests.h"
 #include "vrf.h"
@@ -311,6 +317,116 @@ TEST(dhcp_hostname_shorten_overlong) {
         /* overlong fqdn, cut to first dot, empty result error */
         ASSERT_ERROR(shorten_overlong(".test-dhcp-this-one-here-is-a-very-very-long-hostname.example.com", &s), EDOM);
         ASSERT_NULL(s);
+}
+
+TEST(dhcp6_pd_ownership) {
+        _cleanup_(manager_freep) Manager *manager = NULL;
+        _cleanup_(route_unrefp) Route *route = NULL;
+        union in_addr_union prefix_addr, subnet1_addr, subnet2_addr;
+
+        ASSERT_OK(manager_new(&manager, /* test_mode= */ true));
+        ASSERT_OK(in_addr_from_string(AF_INET6, "2001:db8:100::", &prefix_addr));
+        ASSERT_OK(in_addr_from_string(AF_INET6, "2001:db8:100:1::", &subnet1_addr));
+        ASSERT_OK(in_addr_from_string(AF_INET6, "2001:db8:100:2::", &subnet2_addr));
+
+        Network net1 = {
+                .dhcp = ADDRESS_FAMILY_IPV6,
+                .dhcp6_use_pd_prefix = true,
+                .dhcp6_client_start_mode = DHCP6_CLIENT_START_MODE_SOLICIT,
+                .dhcp6_pd_prefix_route_type = RTN_UNREACHABLE,
+                .dhcp6_route_table = RT_TABLE_MAIN,
+                .dhcp6_route_table_set = true,
+        };
+        Network net2 = {
+                .dhcp = ADDRESS_FAMILY_IPV6,
+                .dhcp6_use_pd_prefix = true,
+                .dhcp6_client_start_mode = DHCP6_CLIENT_START_MODE_SOLICIT,
+                .dhcp6_pd_prefix_route_type = RTN_UNREACHABLE,
+                .dhcp6_route_table = RT_TABLE_MAIN,
+                .dhcp6_route_table_set = true,
+        };
+
+        Link link1 = {
+                .manager = manager,
+                .ifindex = 10,
+                .ifname = (char*) "uplink1",
+                .state = LINK_STATE_CONFIGURED,
+                .network = &net1,
+        };
+        Link link2 = {
+                .manager = manager,
+                .ifindex = 11,
+                .ifname = (char*) "uplink2",
+                .state = LINK_STATE_CONFIGURED,
+                .network = &net2,
+        };
+
+        ASSERT_OK(hashmap_ensure_put(&manager->links_by_index, /* hash_ops= */ NULL, INT_TO_PTR(link1.ifindex), &link1));
+        ASSERT_OK(hashmap_ensure_put(&manager->links_by_index, /* hash_ops= */ NULL, INT_TO_PTR(link2.ifindex), &link2));
+
+        ASSERT_OK(in_addr_prefix_add(&link2.dhcp6_pd_prefixes, &(const struct in_addr_prefix) {
+                .family = AF_INET6,
+                .prefixlen = 56,
+                .address = prefix_addr,
+        }));
+
+        ASSERT_OK(route_new(&route));
+        route->source = NETWORK_CONFIG_SOURCE_DHCP6;
+        route->family = AF_INET6;
+        route->dst = prefix_addr;
+        route->dst_prefixlen = 56;
+        route->table = RT_TABLE_MAIN;
+        route->type = RTN_UNREACHABLE;
+
+        Link *retaining = NULL;
+        ASSERT_OK(dhcp6_pd_find_retaining_reject_uplink(manager, &link1, route, &retaining));
+        ASSERT_PTR_EQ(retaining, &link2);
+        ASSERT_TRUE(manager_has_other_dhcp6_pd_uplink(manager, &link1));
+
+        /* Different route table or reject route type must not match. */
+        net2.dhcp6_route_table = 212;
+        ASSERT_ERROR(dhcp6_pd_find_retaining_reject_uplink(manager, &link1, route, /* ret= */ NULL), ENOENT);
+        net2.dhcp6_route_table = RT_TABLE_MAIN;
+
+        net2.dhcp6_pd_prefix_route_type = RTN_BLACKHOLE;
+        ASSERT_ERROR(dhcp6_pd_find_retaining_reject_uplink(manager, &link1, route, /* ret= */ NULL), ENOENT);
+        net2.dhcp6_pd_prefix_route_type = RTN_UNSPEC;
+        ASSERT_ERROR(dhcp6_pd_find_retaining_reject_uplink(manager, &link1, route, /* ret= */ NULL), ENOENT);
+        net2.dhcp6_pd_prefix_route_type = RTN_UNREACHABLE;
+
+        /* Failed, unmanaged, information-request, or PD-disabled uplinks must not retain prefixes. */
+        link2.state = LINK_STATE_FAILED;
+        ASSERT_ERROR(dhcp6_pd_find_retaining_reject_uplink(manager, &link1, route, /* ret= */ NULL), ENOENT);
+        ASSERT_FALSE(manager_has_other_dhcp6_pd_uplink(manager, &link1));
+        link2.state = LINK_STATE_UNMANAGED;
+        ASSERT_ERROR(dhcp6_pd_find_retaining_reject_uplink(manager, &link1, route, /* ret= */ NULL), ENOENT);
+        link2.state = LINK_STATE_CONFIGURED;
+
+        net2.dhcp6_use_pd_prefix = false;
+        ASSERT_ERROR(dhcp6_pd_find_retaining_reject_uplink(manager, &link1, route, /* ret= */ NULL), ENOENT);
+        ASSERT_FALSE(manager_has_other_dhcp6_pd_uplink(manager, &link1));
+        net2.dhcp6_use_pd_prefix = true;
+
+        net2.dhcp6_client_start_mode = DHCP6_CLIENT_START_MODE_INFORMATION_REQUEST;
+        ASSERT_ERROR(dhcp6_pd_find_retaining_reject_uplink(manager, &link1, route, /* ret= */ NULL), ENOENT);
+        ASSERT_FALSE(manager_has_other_dhcp6_pd_uplink(manager, &link1));
+        net2.dhcp6_client_start_mode = DHCP6_CLIENT_START_MODE_SOLICIT;
+
+        /* dhcp_pd_drop_link() must purge subnet prefix mappings belonging to the dropped link only. */
+        struct in6_addr *s1 = newdup(struct in6_addr, &subnet1_addr.in6, 1);
+        struct in6_addr *s2 = newdup(struct in6_addr, &subnet2_addr.in6, 1);
+        ASSERT_NOT_NULL(s1);
+        ASSERT_NOT_NULL(s2);
+        ASSERT_OK(hashmap_ensure_put(&manager->links_by_dhcp_pd_subnet_prefix, &in6_addr_hash_ops_free, s1, &link1));
+        ASSERT_OK(hashmap_ensure_put(&manager->links_by_dhcp_pd_subnet_prefix, &in6_addr_hash_ops_free, s2, &link2));
+
+        dhcp_pd_drop_link(&link1);
+        ASSERT_NULL(hashmap_get(manager->links_by_dhcp_pd_subnet_prefix, &subnet1_addr.in6));
+        ASSERT_PTR_EQ(hashmap_get(manager->links_by_dhcp_pd_subnet_prefix, &subnet2_addr.in6), &link2);
+
+        link2.dhcp6_pd_prefixes = set_free(link2.dhcp6_pd_prefixes);
+        ASSERT_PTR_EQ(hashmap_remove(manager->links_by_index, INT_TO_PTR(link1.ifindex)), &link1);
+        ASSERT_PTR_EQ(hashmap_remove(manager->links_by_index, INT_TO_PTR(link2.ifindex)), &link2);
 }
 
 DEFINE_TEST_MAIN(LOG_INFO);

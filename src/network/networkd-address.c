@@ -1008,7 +1008,7 @@ static bool address_match_null(const Address *a, const Address *null_address) {
         return true;
 }
 
-static int address_get_request(Link *link, const Address *address, Request **ret) {
+int address_get_request(Link *link, const Address *address, Request **ret) {
         Request *req;
 
         assert(link);
