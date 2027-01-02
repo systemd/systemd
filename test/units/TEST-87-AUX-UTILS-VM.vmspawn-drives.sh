@@ -128,7 +128,7 @@ SYSTEMD_LOG_LEVEL=debug systemd-vmspawn \
     --linux="$KERNEL" \
     --tpm=no \
     --console=headless \
-    root=/dev/vda rw \
+    "init=/sbin/init root=/dev/vda rw" \
     &>"$WORKDIR/vmspawn-multi.log" &
 VMSPAWN_MULTI_PID=$!
 
