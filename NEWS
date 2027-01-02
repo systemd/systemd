@@ -81,6 +81,16 @@ CHANGES WITH 264 in spe:
           will be removed in a future release. libgcrypt has only been used by
           a unit test since v262, and is now not used at all.
 
+        Changes in the system and service manager:
+
+        * The unit network-online.target is now also available in the user
+          service manager, as the synchronization point for user units that
+          require the network to be up. A user instance of
+          systemd-networkd-wait-online.service is shipped, ordered before it,
+          which waits for the system instance of systemd-networkd to configure
+          the network. It is skipped when systemd-networkd is not running, in
+          which case network-online.target is reached immediately.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements
