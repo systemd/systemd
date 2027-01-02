@@ -581,6 +581,10 @@ rm /tmp/vlcredsdata /tmp/vlcredsdata2
     jq '.["allowNull"] = false' |
     varlinkctl call --json=short /run/systemd/io.systemd.Credentials io.systemd.Credentials.Decrypt )
 
+# An unprivileged client must not obtain a system-key credential by combining
+# scope=user for itself with an explicit system key: that requires polkit.
+(! run0 -u testuser --pipe varlinkctl call /run/systemd/io.systemd.Credentials io.systemd.Credentials.Encrypt "{\"data\":\"$DATA\",\"scope\":\"user\",\"withKey\":\"host\"}")
+
 clean_usertest() {
     rm -f /tmp/usertest.data /tmp/usertest.data /tmp/brummbaer.data
 }
