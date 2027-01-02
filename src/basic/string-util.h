@@ -323,7 +323,28 @@ typedef enum VersionFlags {
 
 bool version_is_valid(const char *s, VersionFlags flags) _pure_;
 
-ssize_t strlevenshtein(const char *x, const char *y);
+/* If xl or yl is SIZE_MAX, the length is determined with strlen_ptr(). */
+ssize_t strlevenshtein_full_n(
+                const char *x, size_t xl,
+                const char *y, size_t yl);
+
+static inline ssize_t strlevenshtein(const char *x, const char *y) {
+        return strlevenshtein_full_n(x, SIZE_MAX, y, SIZE_MAX);
+}
+
+/* Returns the edit distance if it is <= max_distance, or max_distance + 1 otherwise. */
+ssize_t strlevenshtein_bounded_n(
+                const char *x, size_t xl,
+                const char *y, size_t yl,
+                size_t max_distance);
+
+static inline ssize_t strlevenshtein_bounded(
+                const char *x,
+                const char *y,
+                size_t max_distance) {
+
+        return strlevenshtein_bounded_n(x, SIZE_MAX, y, SIZE_MAX, max_distance);
+}
 
 char* strrstr_internal(const char *haystack, const char *needle) _pure_;
 #define strrstr(haystack, needle) \
