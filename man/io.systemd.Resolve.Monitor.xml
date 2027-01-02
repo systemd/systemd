@@ -1,0 +1,421 @@
+<?xml version='1.0'?>
+<!DOCTYPE refentry PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+  "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd" >
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+
+<refentry id="io.systemd.Resolve.Monitor" conditional='ENABLE_RESOLVE'
+    xmlns:xi="http://www.w3.org/2001/XInclude">
+  <refentryinfo>
+    <title>io.systemd.Resolve.Monitor</title>
+    <productname>systemd</productname>
+  </refentryinfo>
+
+  <refmeta>
+    <refentrytitle>io.systemd.Resolve.Monitor</refentrytitle>
+    <manvolnum>5</manvolnum>
+  </refmeta>
+
+  <refnamediv>
+    <refname>io.systemd.Resolve.Monitor</refname>
+    <refpurpose>Monitor resolver events and caches</refpurpose>
+  </refnamediv>
+
+  <refsect1>
+    <title>Description</title>
+
+    <para>This is the monitor interface of
+    <citerefentry><refentrytitle>systemd-resolved.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>,
+    served on the <filename>/run/systemd/resolve/io.systemd.Resolve.Monitor</filename> socket. It streams
+    the DNS transactions of the resolver, and it can dump the cache, the server state and statistics.
+    <function>SubscribeQueryResults()</function> optionally reports the client that submitted a query in
+    the <varname>client</varname> field. <varname>QueryClient</varname> carries the transport, as
+    <varname>QueryClientTransport</varname> (<literal>varlink</literal>, <literal>dbus</literal>,
+    <literal>stub_udp</literal> or <literal>stub_tcp</literal>), the peer identity as
+    <varname>ProcessId</varname>, the UID and the control group of the peer, the command line, and the
+    client and listener addresses. These types are experimental.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Interface Definition</title>
+
+    <para>The following interface definition is exposed:</para>
+
+    <programlisting varlink-interface="io.systemd.Resolve.Monitor">
+<emphasis role="varlink-keyword">interface</emphasis> io.systemd.Resolve.Monitor
+
+<emphasis role="varlink-keyword">type</emphasis> DNSProtocol(
+	dns,
+	mdns,
+	llmnr
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DNSOverTLSMode(
+	no,
+	yes,
+	opportunistic
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResolveSupport(
+	no,
+	yes,
+	resolve
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResolvConfMode(
+	uplink,
+	stub,
+	static,
+	missing,
+	foreign
+)
+
+<emphasis role="varlink-keyword">type</emphasis> QueryClientTransport(
+	varlink,
+	dbus,
+	stub_udp,
+	stub_tcp
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResourceKey(
+	class: ?int,
+	type: int,
+	name: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResourceRecord(
+	key: ResourceKey,
+	priority: ?int,
+	weight: ?int,
+	port: ?int,
+	name: ?string,
+	cpu: ?string,
+	os: ?string,
+	items: ?[]string,
+	address: ?[]int,
+	mname: ?string,
+	rname: ?string,
+	serial: ?int,
+	refresh: ?int,
+	retry: ?int,
+	expire: ?int,
+	minimum: ?int,
+	exchange: ?string,
+	version: ?int,
+	size: ?int,
+	horiz_pre: ?int,
+	vert_pre: ?int,
+	latitude: ?int,
+	longitude: ?int,
+	altitude: ?int,
+	keyTag: ?int,
+	algorithm: ?int,
+	digestType: ?int,
+	digest: ?string,
+	fptype: ?int,
+	fingerprint: ?string,
+	flags: ?int,
+	protocol: ?int,
+	dnskey: ?string,
+	signer: ?string,
+	typeCovered: ?int,
+	labels: ?int,
+	originalTtl: ?int,
+	expiration: ?int,
+	inception: ?int,
+	signature: ?string,
+	nextDomain: ?string,
+	types: ?[]int,
+	iterations: ?int,
+	salt: ?string,
+	hash: ?string,
+	certUsage: ?int,
+	selector: ?int,
+	matchingType: ?int,
+	data: ?string,
+	tag: ?string,
+	value: ?string,
+	target: ?string,
+	svcparams: ?object,
+	order: ?int,
+	preference: ?int,
+	naptrFlags: ?string,
+	services: ?string,
+	regexp: ?string,
+	replacement: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResourceRecordArray(
+	rr: ?ResourceRecord,
+	raw: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Answer(
+	rr: ?ResourceRecord,
+	raw: string,
+	ifindex: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ProcessId(
+	pid: int,
+	pidfdId: ?int,
+	bootId: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> QueryClient(
+	transport: QueryClientTransport,
+	pid: ?ProcessId,
+	uid: ?int,
+	controlGroupId: ?int,
+	controlGroup: ?string,
+	commandLine: ?[]string,
+	family: ?int,
+	address: ?[]int,
+	port: ?int,
+	listenerAddress: ?[]int,
+	listenerPort: ?int,
+	dnsPacketId: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CacheEntry(
+	key: ResourceKey,
+	rrs: ?[]ResourceRecordArray,
+	type: ?string,
+	until: int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ScopeCache(
+	protocol: DNSProtocol,
+	family: ?int,
+	ifindex: ?int,
+	ifname: ?string,
+	cache: []CacheEntry,
+	dnssec: ?string,
+	dnsOverTLS: ?DNSOverTLSMode
+)
+
+<emphasis role="varlink-keyword">type</emphasis> TransactionStatistics(
+	currentTransactions: int,
+	totalTransactions: int,
+	totalTimeouts: int,
+	totalTimeoutsServedStale: int,
+	totalFailedResponses: int,
+	totalFailedResponsesServedStale: int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CacheStatistics(
+	size: int,
+	hits: int,
+	misses: int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DnssecStatistics(
+	secure: int,
+	insecure: int,
+	bogus: int,
+	indeterminate: int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ServerState(
+	Server: string,
+	Type: string,
+	Interface: ?string,
+	InterfaceIndex: ?int,
+	VerifiedFeatureLevel: string,
+	PossibleFeatureLevel: string,
+	DNSSECMode: string,
+	DNSSECSupported: bool,
+	ReceivedUDPFragmentMax: int,
+	FailedUDPAttempts: int,
+	FailedTCPAttempts: int,
+	PacketTruncated: bool,
+	PacketBadOpt: bool,
+	PacketRRSIGMissing: bool,
+	PacketInvalid: bool,
+	PacketDoOff: bool
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DNSServer(
+	address: []int,
+	addressString: ?string,
+	family: int,
+	port: int,
+	ifindex: ?int,
+	name: ?string,
+	accessible: bool
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SearchDomain(
+	name: string,
+	routeOnly: bool,
+	ifindex: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DNSConfiguration(
+	ifname: ?string,
+	ifindex: ?int,
+	delegate: ?string,
+	defaultRoute: ?bool,
+	currentServer: ?DNSServer,
+	servers: ?[]DNSServer,
+	fallbackServers: ?[]DNSServer,
+	searchDomains: ?[]SearchDomain,
+	negativeTrustAnchors: ?[]string,
+	dnssec: ?string,
+	dnssecSupported: ?bool,
+	dnsOverTLS: ?DNSOverTLSMode,
+	llmnr: ?string,
+	mDNS: ?ResolveSupport,
+	resolvConfMode: ?ResolvConfMode,
+	scopes: ?[]DNSScope
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DNSScope(
+	protocol: DNSProtocol,
+	family: ?int,
+	ifindex: ?int,
+	ifname: ?string,
+	dnssec: ?string,
+	dnsOverTLS: ?DNSOverTLSMode
+)
+
+<emphasis role="varlink-keyword">method</emphasis> SubscribeQueryResults(
+	allowInteractiveAuthentication: ?bool
+) -&gt; (
+	ready: ?bool,
+	state: ?string,
+	result: ?string,
+	rcode: ?int,
+	errno: ?int,
+	extendedDNSErrorCode: ?int,
+	extendedDNSErrorMessage: ?string,
+	question: ?[]ResourceKey,
+	collectedQuestions: ?[]ResourceKey,
+	answer: ?[]Answer,
+	client: ?QueryClient
+)
+
+<emphasis role="varlink-keyword">method</emphasis> DumpCache(
+	allowInteractiveAuthentication: ?bool
+) -&gt; (
+	dump: []ScopeCache
+)
+
+<emphasis role="varlink-keyword">method</emphasis> DumpServerState(
+	allowInteractiveAuthentication: ?bool
+) -&gt; (
+	dump: []ServerState
+)
+
+<emphasis role="varlink-keyword">method</emphasis> DumpStatistics(
+	allowInteractiveAuthentication: ?bool
+) -&gt; (
+	transactions: TransactionStatistics,
+	cache: CacheStatistics,
+	dnssec: DnssecStatistics
+)
+
+<emphasis role="varlink-keyword">method</emphasis> ResetStatistics(
+	allowInteractiveAuthentication: ?bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> SubscribeDNSConfiguration(
+	allowInteractiveAuthentication: ?bool
+) -&gt; (
+	configuration: []DNSConfiguration
+)
+
+<emphasis role="varlink-keyword">method</emphasis> FlushCaches(
+	allowInteractiveAuthentication: ?bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> ResetServerFeatures(
+	allowInteractiveAuthentication: ?bool
+) -&gt; ()
+</programlisting>
+
+    <!--Autogenerated cross-references for systemd.directives, do not edit-->
+
+    <variablelist class="varlink-interface" generated="True" extra-ref="io.systemd.Resolve.Monitor"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DNSProtocol"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DNSOverTLSMode"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResolveSupport"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResolvConfMode"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="QueryClientTransport"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResourceKey"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResourceRecord"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResourceRecordArray"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Answer"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ProcessId"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="QueryClient"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CacheEntry"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ScopeCache"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="TransactionStatistics"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CacheStatistics"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DnssecStatistics"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ServerState"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DNSServer"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SearchDomain"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DNSConfiguration"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DNSScope"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="SubscribeQueryResults()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="DumpCache()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="DumpServerState()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="DumpStatistics()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="ResetStatistics()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="SubscribeDNSConfiguration()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="FlushCaches()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="ResetServerFeatures()"/>
+
+    <itemizedlist generated="True"><title>Symbols and fields</title><listitem><para><literal>dns</literal>: DNS</para></listitem><listitem><para><literal>mdns</literal>: Multicast DNS</para></listitem><listitem><para><literal>llmnr</literal>: LLMNR</para></listitem><listitem><para><literal>no</literal>: DNSOverTLS is disabled.</para></listitem><listitem><para><literal>yes</literal>: DNSOverTLS is enabled.</para></listitem><listitem><para><literal>opportunistic</literal>: Try to use DNSOverTLS, but disabled when the server does not support it.</para></listitem><listitem><para><literal>no</literal>: The protocol is disabled.</para></listitem><listitem><para><literal>yes</literal>: The protocol is enabled.</para></listitem><listitem><para><literal>resolve</literal>: The protocol is used only for resolving.</para></listitem><listitem><para><literal>uplink</literal>: /etc/resolv.conf is a symbolic link to /run/systemd/resolve/resolv.conf.</para></listitem><listitem><para><literal>stub</literal>: /etc/resolv.conf is a symbolic link to /run/systemd/resolve/stub-resolv.conf.</para></listitem><listitem><para><literal>static</literal>: /etc/resolv.conf is a symbolic link to /usr/lib/systemd/resolv.conf.</para></listitem><listitem><para><literal>missing</literal>: /etc/resolv.conf does not exist.</para></listitem><listitem><para><literal>foreign</literal>: /etc/resolv.conf is not managed by systemd-resolved.</para></listitem><listitem><para><literal>QueryClientTransport</literal>: Experimental.</para></listitem><listitem><para><literal>class</literal>: The RR class, almost always IN, i.e 0x01. If unspecified defaults to IN.</para></listitem><listitem><para><literal>type</literal>: The RR types, one of A, AAAA, PTR, …</para></listitem><listitem><para><literal>name</literal>: The domain name.</para></listitem><listitem><para><literal>pid</literal>: Numeric UNIX PID value</para></listitem><listitem><para><literal>pidfdId</literal>: 64bit inode number of pidfd if known</para></listitem><listitem><para><literal>bootId</literal>: Boot ID of the system the inode number belongs to</para></listitem><listitem><para><literal>QueryClient</literal>: Experimental.</para></listitem><listitem><para><literal>transport</literal>: Transport used by the client to submit the query: varlink, dbus, stub_udp, or stub_tcp</para></listitem><listitem><para><literal>pid</literal>: Identity of the process that established the Varlink connection</para></listitem><listitem><para><literal>uid</literal>: UID of the Varlink peer at connection establishment</para></listitem><listitem><para><literal>controlGroupId</literal>: Cgroup ID of the Varlink peer process</para></listitem><listitem><para><literal>controlGroup</literal>: Cgroup path of the Varlink peer process</para></listitem><listitem><para><literal>commandLine</literal>: Command line arguments of the Varlink peer process</para></listitem><listitem><para><literal>family</literal>: Address family of the stub request, either AF_INET or AF_INET6</para></listitem><listitem><para><literal>address</literal>: Client source address</para></listitem><listitem><para><literal>port</literal>: Client source port</para></listitem><listitem><para><literal>listenerAddress</literal>: Local destination address of the stub request</para></listitem><listitem><para><literal>listenerPort</literal>: Local destination port of the stub request</para></listitem><listitem><para><literal>dnsPacketId</literal>: Client request's DNS ID</para></listitem><listitem><para><literal>DNSServer</literal>: Encapsulates a DNS server address specification.</para></listitem><listitem><para><literal>address</literal>: IPv4 or IPv6 address of the server.</para></listitem><listitem><para><literal>addressString</literal>: IPv4 or IPv6 address of the server, formatted as a human-readable string.</para></listitem><listitem><para><literal>family</literal>: Address family of the server, one of AF_INET or AF_INET6.</para></listitem><listitem><para><literal>port</literal>: Port number of the server.</para></listitem><listitem><para><literal>ifindex</literal>: Interface index for which this server is configured.</para></listitem><listitem><para><literal>name</literal>: Server Name Indication (SNI) of the server.</para></listitem><listitem><para><literal>accessible</literal>: Indicates if the DNS server is accessible or not.</para></listitem><listitem><para><literal>SearchDomain</literal>: Encapsulates a search domain specification.</para></listitem><listitem><para><literal>name</literal>: Domain name.</para></listitem><listitem><para><literal>routeOnly</literal>: Indicates whether or not this is a routing-only domain.</para></listitem><listitem><para><literal>ifindex</literal>: Interface index for which this search domain is configured.</para></listitem><listitem><para><literal>DNSConfiguration</literal>: Encapsulates a global or per-link DNS configuration, including configured DNS servers, search domains, and more.</para></listitem><listitem><para><literal>ifname</literal>: Interface name, if any, associated with this configuration. Empty for global configuration.</para></listitem><listitem><para><literal>ifindex</literal>: Interface index, if any, associated with this configuration. Empty for global configuration.</para></listitem><listitem><para><literal>delegate</literal>: Delegate name, if any, associated with this configuration. Empty for global or link configurations.</para></listitem><listitem><para><literal>defaultRoute</literal>: Indicates whether or not this link's DNS servers will be used for resolving domain names that do not match any link's configured domains.</para></listitem><listitem><para><literal>currentServer</literal>: DNS server currently selected to use for lookups.</para></listitem><listitem><para><literal>servers</literal>: Array of configured DNS servers.</para></listitem><listitem><para><literal>fallbackServers</literal>: Array of configured fallback DNS servers, set for global configuration only.</para></listitem><listitem><para><literal>searchDomains</literal>: Array of configured search domains.</para></listitem><listitem><para><literal>negativeTrustAnchors</literal>: Array of configured DNSSEC negative trust anchors.</para></listitem><listitem><para><literal>dnssec</literal>: DNSSEC mode.</para></listitem><listitem><para><literal>dnssecSupported</literal>: Indicates if the current DNS server supports DNSSEC. Always false if DNSSEC mode is "no".</para></listitem><listitem><para><literal>dnsOverTLS</literal>: DNSOverTLS mode.</para></listitem><listitem><para><literal>llmnr</literal>: LLMNR support.</para></listitem><listitem><para><literal>mDNS</literal>: mDNS support.</para></listitem><listitem><para><literal>resolvConfMode</literal>: resolv.conf mode, set for global configuration only.</para></listitem><listitem><para><literal>scopes</literal>: Array of current DNS scopes.</para></listitem><listitem><para><literal>DNSScope</literal>: Encapsulates a DNS scope specification.</para></listitem><listitem><para><literal>protocol</literal>: Protocol associated with this scope.</para></listitem><listitem><para><literal>family</literal>: Address family associated with this scope.</para></listitem><listitem><para><literal>ifindex</literal>: Interface index associated with this scope.</para></listitem><listitem><para><literal>ifname</literal>: Interface name associated with this scope.</para></listitem><listitem><para><literal>dnssec</literal>: DNSSEC mode associated with this scope.</para></listitem><listitem><para><literal>dnsOverTLS</literal>: DNSOverTLS mode associated with this scope.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>client</literal>: Available request client metadata. Experimental.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>SubscribeDNSConfiguration()</literal>: Sends the complete global and per-link DNS configurations when any changes are made to them. The current configurations are given immediately when this method is invoked.</para></listitem><listitem><para><literal>configuration</literal>: The current global and per-interface DNS configurations</para></listitem><listitem><para><literal>FlushCaches()</literal>: Flushes all DNS resource record caches the service maintains locally.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>ResetServerFeatures()</literal>: Flushes all feature level information the resolver learnt about specific servers, and ensures that the server feature probing logic is started from the beginning with the next look-up request.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem></itemizedlist>
+
+    <!--End of Autogenerated section-->
+
+    </refsect1>
+
+  <refsect1>
+    <title>Examples</title>
+
+    <para><screen>varlinkctl introspect <replaceable>SERVICE</replaceable> io.systemd.Resolve.Monitor</screen> shows the
+    interface definition as served by <replaceable>SERVICE</replaceable>, and
+    <screen>varlinkctl call <replaceable>SERVICE</replaceable> io.systemd.Resolve.Monitor.SubscribeQueryResults '{}'</screen>
+    invokes its <function>SubscribeQueryResults()</function> method.</para>
+  </refsect1>
+
+  <refsect1><title>History</title><para>The io.systemd.Resolve.Monitor interface was added in version 254.</para><para><varname>Answer</varname>, <varname>CacheEntry</varname>, <varname>CacheStatistics</varname>, <varname>DnssecStatistics</varname>, <function>DumpCache()</function>, <function>DumpServerState()</function>, <function>DumpStatistics()</function>, <function>ResetStatistics()</function>, <varname>ResourceKey</varname>, <varname>ResourceRecord</varname>, <varname>ScopeCache</varname>, <varname>ServerState</varname>, <function>SubscribeQueryResults()</function>, and <varname>TransactionStatistics</varname> were added in version 254.</para><para><varname>ResourceRecordArray</varname> was added in version 255.</para><para><varname>DNSConfiguration</varname>, <varname>DNSServer</varname>, <varname>SearchDomain</varname>, and <function>SubscribeDNSConfiguration()</function> were added in version 258.</para><para><varname>DNSOverTLSMode</varname>, <varname>DNSProtocol</varname>, <varname>DNSScope</varname>, <varname>ResolvConfMode</varname>, and <varname>ResolveSupport</varname> were added in version 259.</para><para><function>FlushCaches()</function>, and <function>ResetServerFeatures()</function> were added in version 262.</para><para><varname>ProcessId</varname>, <varname>QueryClient</varname>, and <varname>QueryClientTransport</varname> were added in version 263.</para></refsect1><refsect1>
+    <title>See Also</title>
+    <para><simplelist type="inline">
+      <member><citerefentry><refentrytitle>varlinkctl</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.varlink</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.directives</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+    </simplelist></para>
+  </refsect1>
+</refentry>
