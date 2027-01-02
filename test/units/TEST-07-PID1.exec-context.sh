@@ -557,6 +557,7 @@ fi
 if [[ ! -v ASAN_OPTIONS ]]; then
    systemd-run --wait --pipe unshare -T true
    (! systemd-run --wait --pipe -p RestrictNamespaces=~time unshare -T true)
+   (! systemd-run --wait --pipe -p RestrictNamespaces=~time -p RestrictNamespaces=~net unshare -T true)
 fi
 
 # Tests for RootDirectory= pointing at the host root, and for RootDirectoryFileDescriptor=
