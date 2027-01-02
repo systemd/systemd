@@ -78,7 +78,6 @@ simple_tests += files(
         'test-calendarspec.c',
         'test-capability-list.c',
         'test-capability-util.c',
-        'test-cgroup-setup.c',
         'test-cgroup-util.c',
         'test-chid.c',
         'test-clean-ipc.c',
@@ -291,6 +290,10 @@ executables += [
         },
         test_template + {
                 'sources' : files('test-btrfs.c'),
+                'timeout' : 120,
+        },
+        test_template + {
+                'sources' : files('test-cgroup-setup.c'),
                 'timeout' : 120,
         },
         test_template + {
