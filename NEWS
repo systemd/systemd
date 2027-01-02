@@ -91,6 +91,17 @@ CHANGES WITH 264 in spe:
           removal in a future version. It is deprecated as it is not Y2038
           safe.
 
+        * The default options passed to less when it is invoked as pager have
+          been changed from "FRSXMK" to "FRSMK --redraw-on-quit". This means
+          less now uses the alternate screen of the terminal, which typically
+          makes scrolling with the mouse work. On exit the last page shown is
+          redrawn on the regular screen, so that it remains visible. Earlier
+          pages no longer remain in the scrollback buffer of the terminal,
+          however. The --redraw-on-quit option requires less 608 (released in
+          July 2022) or newer. If less does not support it the previous
+          options are used. To restore the previous behavior in all cases,
+          set $SYSTEMD_LESS to "FRSXMK".
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements

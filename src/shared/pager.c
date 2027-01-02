@@ -93,6 +93,64 @@ static bool running_with_escalated_privileges(void) {
         return uid != geteuid();
 }
 
+static int less_has_redraw_on_quit(void) {
+        _cleanup_(pidref_done_sigkill_wait) PidRef pidref = PIDREF_NULL;
+        _cleanup_close_pair_ int fds[2] = EBADF_PAIR;
+        _cleanup_fclose_ FILE *f = NULL;
+        _cleanup_free_ char *help = NULL;
+        int r;
+
+        /* Checks if less knows the --redraw-on-quit option, which was added in version 608. Passing an unknown
+         * option in $LESS makes less show an error message and wait for a key press, and the exit status does
+         * not tell us about it either. Hence look for the option in the --help text, which less writes out
+         * without paging if stdout is not a TTY. */
+
+        // FIXME: This compatibility code path shall be removed once kernel 6.9
+        //        becomes the new minimal baseline. (The option has no relation to the kernel, but the
+        //        relevant distributions still shipping less < 608 all have older kernels: CentOS/RHEL 9
+        //        has 5.14, Debian 12 has 6.1, Ubuntu 24.04 has 6.8.)
+
+        if (pipe2(fds, O_CLOEXEC) < 0)
+                return log_debug_errno(errno, "Failed to create pipe for less --help: %m");
+
+        r = pidref_safe_fork_full(
+                        "(less-help)",
+                        (const int[]) { -EBADF, fds[1], -EBADF },
+                        /* except_fds= */ NULL,
+                        /* n_except_fds= */ 0,
+                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|FORK_REARRANGE_STDIO|FORK_RLIMIT_NOFILE_SAFE,
+                        &pidref);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to fork off less --help: %m");
+        if (r == 0) {
+                /* Child */
+
+                /* Don't let the caller's configuration interfere, and don't allow less to run anything else */
+                if (unsetenv("LESS") < 0 || setenv("LESSSECURE", "1", /* overwrite= */ true) < 0) {
+                        log_debug_errno(errno, "Failed to set up environment for less --help: %m");
+                        _exit(EXIT_FAILURE);
+                }
+
+                r = execvp_safe("less", STRV_MAKE("less", "--help"));
+                log_debug_errno(r, "Failed to execute less --help: %m");
+                _exit(EXIT_FAILURE);
+        }
+
+        fds[1] = safe_close(fds[1]);
+
+        f = take_fdopen(&fds[0], "r");
+        if (!f)
+                return log_debug_errno(errno, "Failed to create FILE object: %m");
+
+        r = read_full_stream(f, &help, /* ret_size= */ NULL);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to read output of less --help: %m");
+
+        bool found = strstr(help, "--redraw-on-quit");
+        log_debug("less supports --redraw-on-quit: %s", yes_no(found));
+        return found;
+}
+
 void pager_open(PagerFlags flags) {
         _cleanup_close_pair_ int fd[2] = EBADF_PAIR, exe_name_pipe[2] = EBADF_PAIR;
         _cleanup_strv_free_ char **pager_args = NULL;
@@ -141,7 +199,8 @@ void pager_open(PagerFlags flags) {
         /* Initialize a good set of less options */
         less_opts = getenv("SYSTEMD_LESS");
         if (!less_opts)
-                less_opts = "FRSXMK";
+                /* Prefer --redraw-on-quit over X, since the latter typically breaks scrolling with the mouse */
+                less_opts = less_has_redraw_on_quit() > 0 ? "FRSMK --redraw-on-quit" : "FRSXMK";
         if (flags & PAGER_JUMP_TO_END) {
                 l = strjoin(less_opts, " +G");
                 if (!l)
