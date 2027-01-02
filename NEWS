@@ -81,6 +81,29 @@ CHANGES WITH 264 in spe:
           will be removed in a future release. libgcrypt has only been used by
           a unit test since v262, and is now not used at all.
 
+        Changes in systemd-pcrphase:
+
+        * The "systemd-pcrosseparator.service" service unit can now, in addition
+          to the "os-separator" measurement it already makes into PCRs 0-7, 9,
+          12-14 when the initrd initializes, measure an "os-initrd-separator"
+          word into the same PCRs when the initrd transitions into the host OS.
+          This isolates initrd measurements from the subsequent host OS
+          measurements, which is useful when the initrd is considered "more
+          trusted" than the main OS (e.g. to only allow TPM-based volume key
+          unsealing in the initrd).
+
+          This is controlled by the new "systemd.pcrosseparator=" kernel command
+          line option, which accepts "pre-initrd", "post-initrd", "both" and
+          "no". The default is "pre-initrd", so behaviour is unchanged from
+          previous releases unless the new measurement is explicitly requested.
+          Note that enabling the "os-initrd-separator" measurement
+          (via "post-initrd" or "both") makes the affected PCRs (0-7, 9, 12-14)
+          differ between the initrd and the booted host OS, so TPM policies
+          pinned to literal values of these PCRs read in the host OS (for
+          example an enrollment made with "systemd-cryptenroll --tpm2-pcrs=7"
+          from the running host) can then no longer be satisfied from the
+          initrd, where systemd-cryptsetup typically unseals volume keys.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements
