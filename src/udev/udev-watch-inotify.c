@@ -422,6 +422,9 @@ int manager_add_watch(Manager *manager, sd_device *dev) {
         assert(manager);
         assert(dev);
 
+        if (manager->test_mode)
+                return 0;
+
         if (device_for_action(dev, SD_DEVICE_REMOVE))
                 return 0;
 
@@ -478,6 +481,9 @@ int manager_remove_watch(Manager *manager, sd_device *dev) {
 
         assert(manager);
         assert(dev);
+
+        if (manager->test_mode)
+                return 0;
 
         dirfd = xopenat(AT_FDCWD, "/run/udev/watch", O_DIRECTORY | O_NOFOLLOW | O_RDONLY);
         if (dirfd == -ENOENT)
