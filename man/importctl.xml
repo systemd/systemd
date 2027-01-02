@@ -135,7 +135,8 @@
         available in the system keyring consisting of
         <filename>/usr/lib/systemd/import-pubring.pgp</filename> and the local keyring in
         <filename>/etc/systemd/import-pubring.pgp</filename> (or, if that does not exist,
-        <filename>/etc/systemd/import-pubring.gpg</filename>).</para>
+        <filename>/etc/systemd/import-pubring.gpg</filename>). Signatures made with keys that are marked as
+        revoked in the keyring are refused.</para>
 
         <para>If <option>-keep-download=yes</option> is specified the image will be downloaded and stored in
         a read-only subvolume/directory in the image directory that is named after the specified URL and its

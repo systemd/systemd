@@ -636,6 +636,62 @@ if [[ "$HAVE_GPG" -eq 1 ]]; then
     rm -f "$COMPDIR/out.raw"
     GNUPGHOME="$GPGHOME" gpg --batch --pinentry-mode loopback --passphrase '' \
         --detach-sign --yes --output "$SRV/SHA256SUMS.gpg" "$SRV/SHA256SUMS"
+
+    # Signatures by revoked keys are refused, regardless if the key is also expired, but one good signature by
+    # another key suffices. Keys which are merely expired are accepted.
+    REVHOME="$COMPDIR/gpghome-revoked"
+    mkdir -m 0700 "$REVHOME"
+    rev_gpg() {
+        GNUPGHOME="$REVHOME" gpg --batch --yes --pinentry-mode loopback --passphrase '' "$@"
+    }
+    rev_pull() {
+        rm -f "$COMPDIR/out.raw"
+        SYSTEMD_OPENPGP_KEYRING="$COMPDIR/keyring-revoked.gpg" \
+            "$PULL" raw --verify=signature --direct "file://$SRV/payload.raw" "$COMPDIR/out.raw"
+    }
+    rev_gpg --quick-gen-key 'Good Key <good@example.com>' rsa2048 cert,sign never
+    rev_gpg --quick-gen-key 'Revoked Key <revoked@example.com>' rsa2048 cert,sign never
+    rev_gpg --faked-system-time 20200101T000000 \
+        --quick-gen-key 'Expired Key <expired@example.com>' rsa2048 cert,sign 30d
+    rev_gpg --faked-system-time 20200101T000000 \
+        --quick-gen-key 'Expired Revoked Key <exprev@example.com>' rsa2048 cert,sign 30d
+    rev_gpg -u good@example.com -u revoked@example.com \
+        --detach-sign --output "$COMPDIR/both.gpg" "$SRV/SHA256SUMS"
+    rev_gpg -u revoked@example.com --detach-sign --output "$COMPDIR/revoked.gpg" "$SRV/SHA256SUMS"
+    for i in expired exprev; do
+        rev_gpg --faked-system-time 20200102T000000 -u "$i@example.com" \
+            --detach-sign --output "$COMPDIR/$i.gpg" "$SRV/SHA256SUMS"
+    done
+
+    # Before the revocation all signatures are accepted
+    rev_gpg --export --output "$COMPDIR/keyring-revoked.gpg"
+    for i in both revoked expired exprev; do
+        cp "$COMPDIR/$i.gpg" "$SRV/SHA256SUMS.gpg"
+        rev_pull
+        cmp "$COMPDIR/payload.raw" "$COMPDIR/out.raw"
+    done
+
+    for i in revoked exprev; do
+        keys="$(rev_gpg --list-keys --with-colons "$i@example.com")"
+        fpr="$(grep -m1 '^fpr:' <<<"$keys" | cut -d: -f10)"
+        # gpg guards its pre-generated revocation certificates against accidental use with a leading colon
+        sed 's/^:---/---/' "$REVHOME/openpgp-revocs.d/$fpr.rev" | rev_gpg --import
+    done
+    rev_gpg --export --output "$COMPDIR/keyring-revoked.gpg"
+    for i in both expired; do
+        cp "$COMPDIR/$i.gpg" "$SRV/SHA256SUMS.gpg"
+        rev_pull
+        cmp "$COMPDIR/payload.raw" "$COMPDIR/out.raw"
+    done
+    for i in revoked exprev; do
+        cp "$COMPDIR/$i.gpg" "$SRV/SHA256SUMS.gpg"
+        (! rev_pull) |& grep -F "Signature was made with a revoked key" >/dev/null
+    done
+    rm -f "$COMPDIR/out.raw"
+
+    gpgconf --homedir "$REVHOME" --kill all || :
+    GNUPGHOME="$GPGHOME" gpg --batch --pinentry-mode loopback --passphrase '' \
+        --detach-sign --yes --output "$SRV/SHA256SUMS.gpg" "$SRV/SHA256SUMS"
 fi
 
 # The inline signature of the manifest is verified against the certificates in the VOA hierarchy (role
