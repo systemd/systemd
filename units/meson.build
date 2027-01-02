@@ -18,8 +18,14 @@ units = [
           'conditions' : ['ENABLE_CLONESETUP'],
           'symlinks' : ['sysinit.target.wants/'],
         },
-        { 'file' : 'console-getty.service.in' },
-        { 'file' : 'container-getty@.service.in' },
+        {
+          'file' : 'console-getty.service.in',
+          'conditions' : ['ENABLE_GETTY'],
+        },
+        {
+          'file' : 'container-getty@.service.in',
+          'conditions' : ['ENABLE_GETTY'],
+        },
         {
           'file' : 'cryptsetup-pre.target',
           'conditions' : ['HAVE_LIBCRYPTSETUP'],
@@ -45,12 +51,19 @@ units = [
         { 'file' : 'factory-reset-now.target' },
         { 'file' : 'final.target' },
         { 'file' : 'first-boot-complete.target' },
-        { 'file' : 'getty-pre.target' },
+        {
+          'file' : 'getty-pre.target',
+          'conditions' : ['ENABLE_GETTY'],
+        },
         {
           'file' : 'getty.target',
+          'conditions' : ['ENABLE_GETTY'],
           'symlinks' : ['multi-user.target.wants/'],
         },
-        { 'file' : 'getty@.service.in' },
+        {
+          'file' : 'getty@.service.in',
+          'conditions' : ['ENABLE_GETTY'],
+        },
         {
           'file' : 'graphical.target',
           'symlinks' : ['default.target'] + (runlevels ? ['runlevel5.target'] : []),
@@ -214,7 +227,10 @@ units = [
           'symlinks' : runlevels ? ['runlevel1.target'] : [],
         },
         { 'file' : 'rpcbind.target' },
-        { 'file' : 'serial-getty@.service.in' },
+        {
+          'file' : 'serial-getty@.service.in',
+          'conditions' : ['ENABLE_GETTY'],
+        },
         { 'file' : 'shutdown.target' },
         { 'file' : 'sigpwr.target' },
         {
