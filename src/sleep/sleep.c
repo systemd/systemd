@@ -82,7 +82,7 @@ static int determine_auto_swap(sd_device *device) {
 #endif
 
 static int write_efi_hibernate_location(const HibernationDevice *hibernation_device, bool required) {
-        int log_level = required ? LOG_ERR : LOG_DEBUG;
+        BLOCK_LOG_CLAMP(required ? LOG_ERR : LOG_DEBUG);
 
 #if ENABLE_EFI
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
@@ -92,36 +92,36 @@ static int write_efi_hibernate_location(const HibernationDevice *hibernation_dev
         const char *uuid_str;
         sd_id128_t uuid;
         struct utsname uts = {};
-        int r, auto_swap, log_level_ignore = required ? LOG_WARNING : LOG_DEBUG;
+        int r, auto_swap;
 
         assert(hibernation_device);
 
         if (!is_efi_boot())
-                return log_full_errno(log_level, SYNTHETIC_ERRNO(EOPNOTSUPP),
-                                      "Not an EFI boot, passing HibernateLocation via EFI variable is not possible.");
+                return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
+                                       "Not an EFI boot, passing HibernateLocation via EFI variable is not possible.");
 
         r = sd_device_new_from_devnum(&device, 'b', hibernation_device->devno);
         if (r < 0)
-                return log_full_errno(log_level, r, "Failed to create sd-device object for '%s': %m",
-                                      hibernation_device->path);
+                return log_error_errno(r, "Failed to create sd-device object for '%s': %m",
+                                       hibernation_device->path);
 
         r = sd_device_get_property_value(device, "ID_FS_UUID", &uuid_str);
         if (r < 0)
-                return log_full_errno(log_level, r, "Failed to get filesystem UUID for device '%s': %m",
-                                      hibernation_device->path);
+                return log_error_errno(r, "Failed to get filesystem UUID for device '%s': %m",
+                                       hibernation_device->path);
 
         r = sd_id128_from_string(uuid_str, &uuid);
         if (r < 0)
-                return log_full_errno(log_level, r, "Failed to parse ID_FS_UUID '%s' for device '%s': %m",
-                                      uuid_str, hibernation_device->path);
+                return log_error_errno(r, "Failed to parse ID_FS_UUID '%s' for device '%s': %m",
+                                       uuid_str, hibernation_device->path);
 
         auto_swap = determine_auto_swap(device);
         if (auto_swap < 0)
-                log_full_errno(log_level_ignore, auto_swap,
-                               "Failed to get partition designator of '%s', ignoring: %m", hibernation_device->path);
+                log_warning_errno(auto_swap,
+                                  "Failed to get partition designator of '%s', ignoring: %m", hibernation_device->path);
 
         if (uname(&uts) < 0)
-                log_full_errno(log_level_ignore, errno, "Failed to get kernel info, ignoring: %m");
+                log_warning_errno(errno, "Failed to get kernel info, ignoring: %m");
 
         r = parse_os_release(NULL,
                              "ID", &id,
@@ -129,7 +129,7 @@ static int write_efi_hibernate_location(const HibernationDevice *hibernation_dev
                              "VERSION_ID", &version_id,
                              "IMAGE_VERSION", &image_version);
         if (r < 0)
-                log_full_errno(log_level_ignore, r, "Failed to parse os-release, ignoring: %m");
+                log_warning_errno(r, "Failed to parse os-release, ignoring: %m");
 
         r = sd_json_buildo(
                         &v,
@@ -142,21 +142,21 @@ static int write_efi_hibernate_location(const HibernationDevice *hibernation_dev
                         SD_JSON_BUILD_PAIR_CONDITION(!!version_id, "osReleaseVersionId", SD_JSON_BUILD_STRING(version_id)),
                         SD_JSON_BUILD_PAIR_CONDITION(!!image_version, "osReleaseImageVersion", SD_JSON_BUILD_STRING(image_version)));
         if (r < 0)
-                return log_full_errno(log_level, r, "Failed to build JSON object: %m");
+                return log_error_errno(r, "Failed to build JSON object: %m");
 
         r = sd_json_variant_format(v, /* flags= */ 0, &formatted);
         if (r < 0)
-                return log_full_errno(log_level, r, "Failed to format JSON object: %m");
+                return log_error_errno(r, "Failed to format JSON object: %m");
 
         r = efi_set_variable_string(EFI_SYSTEMD_VARIABLE_STR("HibernateLocation"), formatted);
         if (r < 0)
-                return log_full_errno(log_level, r, "Failed to set EFI variable HibernateLocation: %m");
+                return log_error_errno(r, "Failed to set EFI variable HibernateLocation: %m");
 
         log_debug("Set EFI variable HibernateLocation to '%s'.", formatted);
         return 0;
 #else
-        return log_full_errno(log_level, SYNTHETIC_ERRNO(EOPNOTSUPP),
-                              "EFI support not enabled, passing HibernateLocation via EFI variable is not possible.");
+        return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
+                               "EFI support not enabled, passing HibernateLocation via EFI variable is not possible.");
 #endif
 }
 
