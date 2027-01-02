@@ -40,17 +40,10 @@ keyctl list %:.dm-verity | grep -F keyring-setup-ca
 # The service enrolled them from the VOA hierarchy in the initrd, before the switch to the host
 . /etc/os-release
 # Not -u: the initrd run has exited by the time journald reads its messages, so they carry no _SYSTEMD_UNIT=
-journalctl --merge -o json -t systemd-keyring-setup >/tmp/keyring-setup.journal.json
-enrolled="$(jq -rn --arg m "Enrolled '/usr/share/voa/$ID/kernel-keyring/dm-verity/x509/mkosi-certificate.pem' into keyring .dm-verity" \
-    'first(inputs | select(.MESSAGE | startswith($m)) | .__MONOTONIC_TIMESTAMP)' /tmp/keyring-setup.journal.json)"
-journalctl --merge -o json _PID=1 >/tmp/pid1.journal.json
-switched="$(jq -rn 'first(inputs | select(.MESSAGE | startswith("Switching root")) | .__MONOTONIC_TIMESTAMP)' /tmp/pid1.journal.json)"
-rm -f /tmp/keyring-setup.journal.json /tmp/pid1.journal.json
-[[ -n "$enrolled" && -n "$switched" && "$enrolled" -lt "$switched" ]]
-journalctl --merge -o cat -t systemd-keyring-setup |
-    grep -E "^Enrolled '/run/voa/[^/]+/kernel-keyring/dm-verity/x509/extra-certificate.pem' into keyring .dm-verity" >/dev/null
-journalctl --merge -o cat -t systemd-keyring-setup |
-    grep -F "Enrolled '/usr/share/voa/$ID/trust-anchor-kernel-keyring/dm-verity/x509/ca-certificate.pem' into keyring .dm-verity" >/dev/null
+initrd_log="$(journalctl --merge -o cat -t systemd-keyring-setup _RUNTIME_SCOPE=initrd)"
+grep -F "Enrolled '/usr/share/voa/$ID/kernel-keyring/dm-verity/x509/mkosi-certificate.pem' into keyring .dm-verity" <<<"$initrd_log"
+grep -E "^Enrolled '/run/voa/[^/]+/kernel-keyring/dm-verity/x509/extra-certificate\.pem' into keyring \.dm-verity" <<<"$initrd_log"
+grep -F "Enrolled '/usr/share/voa/$ID/trust-anchor-kernel-keyring/dm-verity/x509/ca-certificate.pem' into keyring .dm-verity" <<<"$initrd_log"
 
 # From now on, only certificates signed by an enrolled key can be added, and neither the mask nor the
 # restriction can be changed, not even by root
