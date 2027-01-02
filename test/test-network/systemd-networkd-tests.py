@@ -10860,6 +10860,128 @@ class NetworkdDHCPPDTests(unittest.TestCase, Utilities):
         self.check_dhcp6_prefix('veth99')
 
     @unittest.skipUnless(shutil.which('kea-dhcp6'), reason='kea-dhcp6 is not available')
+    def test_dhcp6pd_unassigned_subnet_policy_none(self):
+        copy_network_unit(
+            '25-veth.netdev',
+            '25-dhcp6pd-server.network',
+            '25-dhcp6pd-upstream.network',
+        )
+
+        start_networkd()
+        self.wait_online('veth-peer:routable')
+        start_kea_dhcp6(conf_file='kea-dhcp6-pd.conf')
+        self.wait_online('veth99:routable')
+
+        output = check_output('ip -6 route show type unreachable')
+        self.assertRegex(output, r'unreachable 3ffe:501:ffff:[2-9a-f]00::/56 dev lo proto dhcp')
+
+        client = get_link_description('veth99')['DHCPv6Client']
+        prefixes = client['Prefixes']
+        self.assertEqual(len(prefixes), 1)
+        prefix = (bytes(prefixes[0]['Prefix']), prefixes[0]['PrefixLength'])
+        lease_timestamp = client['Lease']['LeaseTimestampUSec']
+
+        dropin_dir = os.path.join(network_unit_dir, '25-dhcp6pd-upstream.network.d')
+        os.makedirs(dropin_dir, exist_ok=True)
+        with open(os.path.join(dropin_dir, 'policy.conf'), mode='w', encoding='utf-8') as f:
+            f.write('[DHCPv6]\nUnassignedSubnetPolicy=none\n')
+
+        networkctl_reload()
+        self.wait_online('veth99:routable')
+        lease_timestamp = get_link_description('veth99')['DHCPv6Client']['Lease']['LeaseTimestampUSec']
+        networkctl('renew', 'veth99')
+
+        # Check cleanup with the same delegated prefix after renewal.
+        for _ in range(200):
+            client = get_link_description('veth99').get('DHCPv6Client', {})
+            prefixes = client.get('Prefixes', [])
+            if (
+                client.get('Lease', {}).get('LeaseTimestampUSec', 0) > lease_timestamp
+                and len(prefixes) == 1
+                and (bytes(prefixes[0]['Prefix']), prefixes[0]['PrefixLength']) == prefix
+            ):
+                output = check_output('ip -6 route show type unreachable')
+                if not re.search(r'unreachable 3ffe:501:ffff:[2-9a-f]00::/56', output):
+                    break
+            time.sleep(0.1)
+        else:
+            self.fail('Timed out waiting for the renewed prefix and its reject route cleanup')
+        self.wait_address('veth99', r'inet6 3ffe:501:ffff:[2-9a-f]10:1a:2b:3c:4d/64', ipv='-6')
+
+    @unittest.skipUnless(shutil.which('kea-dhcp6'), reason='kea-dhcp6 is not available')
+    def test_dhcp6pd_reject_route_table(self):
+        copy_network_unit('25-veth.netdev', '25-dhcp6pd-server.network', '25-dhcp6pd-upstream.network')
+
+        start_networkd()
+        self.wait_online('veth-peer:routable')
+        start_kea_dhcp6(conf_file='kea-dhcp6-pd.conf')
+        self.wait_online('veth99:routable')
+        self.wait_route('lo', r'unreachable 3ffe:501:ffff:[2-9a-f]00::/56', ipv='-6')
+
+        # The delegated prefix is unchanged, but its reject route must move to the new table.
+        dropin_dir = os.path.join(network_unit_dir, '25-dhcp6pd-upstream.network.d')
+        os.makedirs(dropin_dir, exist_ok=True)
+        with open(os.path.join(dropin_dir, 'table.conf'), mode='w', encoding='utf-8') as f:
+            f.write('[DHCPv6]\nRouteTable=212\n')
+        restart_networkd()
+        self.wait_online('veth99:routable')
+        self.wait_route('lo', r'unreachable 3ffe:501:ffff:[2-9a-f]00::/56', table='212', ipv='-6')
+        self.wait_route_dropped(
+            'lo', r'unreachable 3ffe:501:ffff:[2-9a-f]00::/56', table='main', ipv='-6', timeout_sec=20
+        )
+
+    @unittest.skipUnless(shutil.which('kea-dhcp6'), reason='kea-dhcp6 is not available')
+    def test_dhcp6pd_shared_prefix_reject_route(self):
+        copy_network_unit(
+            '25-veth.netdev',
+            '25-dhcp6pd-server.network',
+            '25-dhcp6pd-upstream.network',
+            '25-veth96.netdev',
+            '25-dhcp6pd-server-veth96.network',
+            '25-dhcp6pd-upstream-veth96.network',
+            '11-dummy.netdev',
+            '25-dhcp-pd-downstream-test1.network',
+            '25-veth-downstream-veth97.netdev',
+            '25-dhcp-pd-downstream-veth97.network',
+            '25-dhcp-pd-downstream-veth97-peer.network',
+        )
+
+        start_networkd()
+        self.wait_online('veth-peer:routable', 'veth96-peer:routable')
+        start_kea_dhcp6(conf_file='kea-dhcp6-pd.conf')
+        self.wait_online('veth99:routable', 'test1:routable', 'veth97:routable')
+        self.wait_route('lo', r'unreachable 3ffe:501:ffff:200::/56', ipv='-6')
+        self.wait_address('test1', r'inet6 3ffe:501:ffff:200:1a:2b:3c:4d/64', ipv='-6')
+        self.wait_address('veth97', r'inet6 3ffe:501:ffff:208:1a:2b:3c:4d/64', ipv='-6')
+
+        # Keep veth99's lease, then use a fresh server serving the same prefix on veth96.
+        stop_kea_dhcp6()
+        start_kea_dhcp6(conf_file='kea-dhcp6-pd-single-uplink.conf')
+        networkctl_reconfigure('veth96')
+        self.wait_online('veth96:routable')
+        self.check_dhcp6_prefix('veth99')
+        self.check_dhcp6_prefix('veth96')
+        self.wait_address('veth96', r'inet6 3ffe:501:ffff:203:1a:2b:3c:4d/64', ipv='-6')
+        self.wait_route('lo', r'unreachable 3ffe:501:ffff:200::/56', ipv='-6')
+
+        # Reconfiguring veth96 while veth99 is alive must preserve veth99's reject route and downstream links.
+        networkctl_reconfigure('veth96')
+        self.wait_online('veth96:routable')
+        self.wait_route('lo', r'unreachable 3ffe:501:ffff:200::/56', ipv='-6')
+        self.wait_address('test1', r'inet6 3ffe:501:ffff:200:1a:2b:3c:4d/64', ipv='-6')
+        self.wait_address('veth97', r'inet6 3ffe:501:ffff:208:1a:2b:3c:4d/64', ipv='-6')
+        self.wait_address('veth96', r'inet6 3ffe:501:ffff:203:1a:2b:3c:4d/64', ipv='-6')
+
+        # Deleting veth99 must drop its reject route and explicit downstream, while keeping veth96 and :auto veth97.
+        check_output('ip link del veth99')
+        self.wait_route_dropped('lo', r'unreachable 3ffe:501:ffff:200::/56', ipv='-6', timeout_sec=20)
+        self.wait_address_dropped('test1', r'inet6 3ffe:501:ffff:200:1a:2b:3c:4d/64', ipv='-6', timeout_sec=20)
+        self.check_dhcp6_prefix('veth96')
+        self.wait_address('veth96', r'inet6 3ffe:501:ffff:203:1a:2b:3c:4d/64', ipv='-6')
+        self.wait_route('veth96', r'3ffe:501:ffff:203::/64', ipv='-6')
+        self.wait_address('veth97', r'inet6 3ffe:501:ffff:208:1a:2b:3c:4d/64', ipv='-6')
+
+    @unittest.skipUnless(shutil.which('kea-dhcp6'), reason='kea-dhcp6 is not available')
     def test_dhcp6pd_no_assign(self):
         # Similar to test_dhcp6pd_no_assign(), but in this case UseAddress=yes (default),
         # However, the server does not provide IA_NA. For issue #31349.
