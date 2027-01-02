@@ -2267,7 +2267,7 @@ static int vl_method_get(sd_varlink *link, sd_json_variant *parameters, sd_varli
         if (r < 0)
                 return r;
 
-        if (peer_uid != 0 && peer_uid != getuid()) {
+        if (peer_uid != 0 && peer_uid != geteuid()) {
                 /* Ask polkit if client is not privileged */
 
                 r = context_acquire_system_bus(c);

@@ -3655,7 +3655,7 @@ static int validate_connection(sd_varlink_server *server, const struct ucred *uc
                 allowed = ucred->uid == 0;
 
         if (FLAGS_SET(server->flags, SD_VARLINK_SERVER_MYSELF_ONLY))
-                allowed = allowed > 0 || ucred->uid == getuid();
+                allowed = allowed > 0 || ucred->uid == geteuid(); /* SO_PEERCRED reports the effective UID */
 
         if (allowed == 0) { /* Allow access when it is explicitly allowed or when neither
                              * VARLINK_SERVER_ROOT_ONLY nor VARLINK_SERVER_MYSELF_ONLY are specified. */

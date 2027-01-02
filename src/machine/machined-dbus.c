@@ -318,7 +318,7 @@ static int machine_add_from_params(
 
         case RUNTIME_SCOPE_USER:
                 /* In user mode the user owning our instance may register anything. */
-                if (uid == getuid())
+                if (uid == geteuid())
                         break;
 
                 /* Nothing else may */
