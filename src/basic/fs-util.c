@@ -690,7 +690,7 @@ int mknodat_full_label(int atfd, const char *path, mode_t mode, dev_t dev, Mknod
         return mknodat_internal(atfd, path, /* label_path= */ path, mode, dev, flags, label_context);
 }
 
-int mknodat_atomic(int atfd, const char *path, mode_t mode, dev_t dev) {
+int mknodat_atomic_full_label(int atfd, const char *path, mode_t mode, dev_t dev, MknodFlags flags, LabelContext *label_context) {
         _cleanup_free_ char *t = NULL;
         int r;
 
@@ -700,8 +700,9 @@ int mknodat_atomic(int atfd, const char *path, mode_t mode, dev_t dev) {
         if (r < 0)
                 return r;
 
-        if (mknodat(atfd, t, mode, dev) < 0)
-                return -errno;
+        r = mknodat_internal(atfd, t, /* label_path= */ path, mode, dev, flags, label_context);
+        if (r < 0)
+                return r;
 
         r = RET_NERRNO(renameat(atfd, t, atfd, path));
         if (r < 0) {
