@@ -76,7 +76,6 @@
 #include "ratelimit.h"
 #include "rlimit-util.h"
 #include "rm-rf.h"
-#include "selinux-util.h"
 #include "serialize.h"
 #include "service.h"
 #include "set.h"
@@ -1100,7 +1099,6 @@ static int manager_setup_notify(Manager *m) {
         if (m->notify_fd < 0) {
                 _cleanup_close_ int fd = -EBADF;
                 union sockaddr_union sa;
-                socklen_t sa_len;
 
                 /* First free all secondary fields */
                 m->notify_socket = mfree(m->notify_socket);
@@ -1120,11 +1118,10 @@ static int manager_setup_notify(Manager *m) {
                 if (r < 0)
                         return log_error_errno(r, "Notify socket '%s' not valid for AF_UNIX socket address, refusing.",
                                                m->notify_socket);
-                sa_len = r;
 
                 (void) sockaddr_un_unlink(&sa.un);
 
-                r = mac_selinux_bind(fd, &sa.sa, sa_len);
+                r = bind_unix_path_full(fd, AT_FDCWD, m->notify_socket, BIND_UNIX_PATH_LABEL);
                 if (r < 0)
                         return log_error_errno(r, "Failed to bind notify fd to '%s': %m", m->notify_socket);
 

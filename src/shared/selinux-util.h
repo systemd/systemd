@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #pragma once
 
-#include <sys/socket.h>
-
 #include "dlopen-note.h"
 #include "forward.h"
 
@@ -115,7 +113,6 @@ void mac_selinux_create_file_clear(void);
 int mac_selinux_create_socket_prepare(const char *label);
 void mac_selinux_create_socket_clear(void);
 
-int mac_selinux_bind(int fd, const struct sockaddr *addr, socklen_t addrlen);
 
 int mac_selinux_label_context_new(const char *root, LabelContext **ret);
 LabelContext* mac_selinux_label_context_free(LabelContext *c);

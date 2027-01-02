@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <fcntl.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <syslog.h>
 
@@ -10,7 +9,6 @@
 #if HAVE_SELINUX
 #include <malloc.h>
 #include <string.h>
-#include <sys/un.h>
 
 #include <selinux/avc.h>
 #include <selinux/context.h>
@@ -971,92 +969,6 @@ void mac_selinux_create_socket_clear(void) {
 
         (void) sym_setsockcreatecon_raw(/* context= */ NULL);
 #endif
-}
-
-int mac_selinux_bind(int fd, const struct sockaddr *addr, socklen_t addrlen) {
-
-        /* Binds a socket and label its file system object according to the SELinux policy */
-
-#if HAVE_SELINUX
-        _cleanup_freecon_ char *fcon = NULL;
-        const struct sockaddr_un *un;
-        bool context_changed = false;
-        size_t sz;
-        char *path;
-        int r;
-
-        assert(fd >= 0);
-        assert(addr);
-        assert(addrlen >= sizeof(sa_family_t));
-
-        if (selinux_init(/* force= */ false) <= 0)
-                goto skipped;
-
-        if (!label_hnd)
-                goto skipped;
-
-        /* Filter out non-local sockets */
-        if (addr->sa_family != AF_UNIX)
-                goto skipped;
-
-        /* Filter out anonymous sockets */
-        if (addrlen < offsetof(struct sockaddr_un, sun_path) + 1)
-                goto skipped;
-
-        /* Filter out abstract namespace sockets */
-        un = (const struct sockaddr_un*) addr;
-        if (un->sun_path[0] == 0)
-                goto skipped;
-
-        sz = addrlen - offsetof(struct sockaddr_un, sun_path);
-        if (sz > PATH_MAX)
-                goto skipped;
-        path = strndupa_safe(un->sun_path, sz);
-
-        /* Check for policy reload so 'label_hnd' is kept up-to-date by callbacks */
-        mac_selinux_maybe_reload();
-        if (!label_hnd)
-                goto skipped;
-
-        if (path_is_absolute(path))
-                r = sym_selabel_lookup_raw(label_hnd, &fcon, path, S_IFSOCK);
-        else {
-                _cleanup_free_ char *newpath = NULL;
-
-                r = path_make_absolute_cwd(path, &newpath);
-                if (r < 0)
-                        return r;
-
-                r = sym_selabel_lookup_raw(label_hnd, &fcon, newpath, S_IFSOCK);
-        }
-
-        if (r < 0) {
-                /* No context specified by the policy? Proceed without setting it */
-                if (errno == ENOENT)
-                        goto skipped;
-
-                r = log_selinux_enforcing_errno(errno, "Failed to determine SELinux security context for %s: %m", path);
-                if (r < 0)
-                        return r;
-        } else {
-                if (sym_setfscreatecon_raw(fcon) < 0) {
-                        r = log_selinux_enforcing_errno(errno, "Failed to set SELinux security context %s for %s: %m", fcon, path);
-                        if (r < 0)
-                                return r;
-                } else
-                        context_changed = true;
-        }
-
-        r = RET_NERRNO(bind(fd, addr, addrlen));
-
-        if (context_changed)
-                (void) sym_setfscreatecon_raw(/* context= */ NULL);
-
-        return r;
-
-skipped:
-#endif
-        return RET_NERRNO(bind(fd, addr, addrlen));
 }
 
 #if HAVE_SELINUX
