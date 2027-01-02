@@ -81,6 +81,7 @@ static int mac_selinux_label_post(int dir_fd, const char *path, const char *labe
 static const LabelOps selinux_label_ops = {
         .pre = mac_selinux_label_pre,
         .post = mac_selinux_label_post,
+        .fix = mac_selinux_fix_full,
 };
 
 DLSYM_PROTOTYPE(avc_open) = NULL;

@@ -1,43 +1,9 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
-#include <fcntl.h>
-
 #include "label-util.h"
 #include "path-util.h"
 #include "selinux-util.h"
 #include "smack-util.h"
-
-int label_fix_full(
-                int atfd,
-                const char *inode_path, /* path of inode to apply label to */
-                const char *label_path, /* path to use as database lookup key in label database (typically same as inode_path, but not always) */
-                LabelFixFlags flags,
-                LabelContext *label_context) {
-
-        int r, q;
-
-        if (atfd < 0 && atfd != AT_FDCWD)
-                return -EBADF;
-
-        if (!inode_path && atfd < 0) /* We need at least one of atfd and an inode path */
-                return -EINVAL;
-
-        /* If both atfd and inode_path are specified, we take the specified path relative to atfd which must be an fd to a dir.
-         *
-         * If only atfd is specified (and inode_path is NULL), we'll operated on the inode the atfd refers to.
-         *
-         * If atfd is AT_FDCWD then we'll operate on the inode the path refers to.
-         */
-
-        r = mac_selinux_fix_full(atfd, inode_path, label_path, flags, label_context);
-        q = mac_smack_fix_full(atfd, inode_path, label_path, flags);
-        if (r < 0)
-                return r;
-        if (q < 0)
-                return q;
-
-        return 0;
-}
 
 int mac_label_context_new(const char *root, LabelContext **ret) {
         assert(ret);

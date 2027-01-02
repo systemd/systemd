@@ -5,17 +5,6 @@
 
 #include "../basic/label-util.h"      /* IWYU pragma: export */
 
-typedef enum LabelFixFlags {
-        LABEL_IGNORE_ENOENT = 1 << 0,
-        LABEL_IGNORE_EROFS  = 1 << 1,
-} LabelFixFlags;
-
-int label_fix_full(int atfd, const char *inode_path, const char *label_path, LabelFixFlags flags, LabelContext *label_context);
-
-static inline int label_fix(const char *path, LabelFixFlags flags) {
-        return label_fix_full(AT_FDCWD, path, path, flags, /* label_context= */ NULL);
-}
-
 int mac_init(void);
 int mac_init_lazy(void);
 

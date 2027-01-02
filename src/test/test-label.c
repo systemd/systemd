@@ -168,4 +168,41 @@ TEST(label_ops_post) {
         ASSERT_ERROR(label_ops_post(fd, "", /* created= */ true, /* label_context= */ NULL), EINVAL);
 }
 
+static int n_fixed = 0;
+
+static int fix_labelling_func(int atfd, const char *inode_path, const char *label_path, LabelFixFlags flags, LabelContext *label_context) {
+        ASSERT_EQ(atfd, AT_FDCWD);
+        ASSERT_STREQ(inode_path, "/tmp");
+        ASSERT_STREQ(label_path, "/tmp");
+        ASSERT_EQ(flags, (LabelFixFlags) LABEL_IGNORE_ENOENT);
+        ASSERT_NULL(label_context);
+
+        n_fixed++;
+        return 0;
+}
+
+TEST(label_ops_fix) {
+        static const LabelOps test_label_ops = {
+                .fix = fix_labelling_func,
+        }, empty_label_ops = {};
+
+        /* Without label operations, or if they don't implement this, this is a NOP */
+        label_ops_reset(/* ops= */ NULL);
+        ASSERT_OK_ZERO(label_fix("/tmp", LABEL_IGNORE_ENOENT));
+        ASSERT_OK_ZERO(label_ops_set(&empty_label_ops));
+        ASSERT_OK_ZERO(label_fix("/tmp", LABEL_IGNORE_ENOENT));
+        label_ops_reset(&empty_label_ops);
+        ASSERT_EQ(n_fixed, 0);
+
+        ASSERT_OK_ZERO(label_ops_set(&test_label_ops));
+        ASSERT_OK_ZERO(label_fix("/tmp", LABEL_IGNORE_ENOENT));
+        ASSERT_EQ(n_fixed, 1);
+
+        ASSERT_ERROR(label_ops_fix(-EBADF, "/tmp", "/tmp", /* flags= */ 0, /* label_context= */ NULL), EBADF);
+        ASSERT_ERROR(label_ops_fix(AT_FDCWD, /* inode_path= */ NULL, "/tmp", /* flags= */ 0, /* label_context= */ NULL), EINVAL);
+        ASSERT_EQ(n_fixed, 1);
+
+        label_ops_reset(&test_label_ops);
+}
+
 DEFINE_TEST_MAIN(LOG_INFO)
