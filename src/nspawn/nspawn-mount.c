@@ -225,7 +225,7 @@ int custom_mount_prepare_all(const char *dest, CustomMount *l, size_t n) {
                                         return log_error_errno(r, "Failed to acquire working directory: %m");
                         }
 
-                        (void) mkdir_label(m->work_dir, 0700);
+                        (void) mkdir_full(m->work_dir, 0700, MKDIR_LABEL);
                 }
         }
 
@@ -931,7 +931,7 @@ static int mount_bind(const char *dest, CustomMount *m, uid_t uid_shift, uid_t u
                                                m->source, where);
 
         } else { /* Path doesn't exist yet? */
-                r = mkdir_parents_safe_label(dest, where, 0755, chown_uid, chown_uid, MKDIR_IGNORE_EXISTING);
+                r = mkdir_parents_safe(dest, where, 0755, chown_uid, chown_uid, MKDIR_IGNORE_EXISTING|MKDIR_LABEL);
                 if (r < 0)
                         return log_error_errno(r, "Failed to make parents of %s: %m", where);
 
@@ -940,7 +940,7 @@ static int mount_bind(const char *dest, CustomMount *m, uid_t uid_shift, uid_t u
                 * char, block).
                 */
                 if (S_ISDIR(source_st.st_mode))
-                        r = mkdir_label(where, 0755);
+                        r = mkdir_full(where, 0755, MKDIR_LABEL);
                 else
                         r = touch(where);
                 if (r < 0)
@@ -984,7 +984,7 @@ static int mount_tmpfs(const char *dest, CustomMount *m, uid_t uid_shift, uid_t 
         if (r < 0)
                 return log_error_errno(r, "Failed to resolve %s/%s: %m", dest, m->destination);
         if (r == 0) { /* Doesn't exist yet? */
-                r = mkdir_p_label(where, 0755);
+                r = mkdir_p_full(where, 0755, MKDIR_LABEL);
                 if (r < 0)
                         return log_error_errno(r, "Creating mount point for tmpfs %s failed: %m", where);
         }
@@ -1027,12 +1027,12 @@ static int mount_overlay(const char *dest, CustomMount *m) {
         if (r < 0)
                 return log_error_errno(r, "Failed to resolve %s/%s: %m", dest, m->destination);
         if (r == 0) { /* Doesn't exist yet? */
-                r = mkdir_label(where, 0755);
+                r = mkdir_full(where, 0755, MKDIR_LABEL);
                 if (r < 0)
                         return log_error_errno(r, "Creating mount point for overlay %s failed: %m", where);
         }
 
-        (void) mkdir_p_label(m->source, 0755);
+        (void) mkdir_p_full(m->source, 0755, MKDIR_LABEL);
 
         lower = joined_and_escaped_lower_dirs(m->lower);
         if (!lower)
@@ -1099,7 +1099,7 @@ static int mount_arbitrary(const char *dest, CustomMount *m) {
         if (r < 0)
                 return log_error_errno(r, "Failed to resolve %s/%s: %m", dest, m->destination);
         if (r == 0) { /* Doesn't exist yet? */
-                r = mkdir_p_label(where, 0755);
+                r = mkdir_p_full(where, 0755, MKDIR_LABEL);
                 if (r < 0)
                         return log_error_errno(r, "Creating mount point for mount %s failed: %m", where);
         }

@@ -40,7 +40,7 @@
 #include "host-properties.h"
 #include "image-policy.h"
 #include "initrd-util.h"
-#include "label-util.h"                 /* IWYU pragma: keep */
+#include "label-util.h"
 #include "libmount-util.h"
 #include "log.h"
 #include "loop-util.h"
@@ -58,7 +58,6 @@
 #include "process-util.h"
 #include "rm-rf.h"
 #include "runtime-scope.h"
-#include "selinux-util.h"
 #include "set.h"
 #include "sort-util.h"
 #include "stat-util.h"
@@ -1016,7 +1015,7 @@ static int resolve_mutable_directory(
                 if (fchmod(chmod_fd, hierarchy_mode) < 0)
                         return log_error_errno(errno, "Failed to chmod directory '%s/%s': %m", strempty(root), skip_leading_slash(path));
 
-                r = mac_selinux_fix_full(chmod_fd, /* inode_path= */ NULL, hierarchy, /* flags= */ 0, /* label_context= */ NULL);
+                r = label_ops_fix(chmod_fd, /* inode_path= */ NULL, hierarchy, /* flags= */ 0, /* label_context= */ NULL);
                 if (r < 0)
                         return log_error_errno(r, "Failed to fix SELinux label for '%s/%s': %m", strempty(root), skip_leading_slash(path));
         }
@@ -1459,7 +1458,7 @@ static int mount_overlayfs_with_op(
         if (atfd < 0)
                 return log_error_errno(atfd, "Failed to open directory '%s': %m", meta_path);
 
-        r = mac_selinux_fix_full(atfd, /* inode_path= */ NULL, op->hierarchy, /* flags= */ 0, /* label_context= */ NULL);
+        r = label_ops_fix(atfd, /* inode_path= */ NULL, op->hierarchy, /* flags= */ 0, /* label_context= */ NULL);
         if (r < 0)
                 return log_error_errno(r, "Failed to fix SELinux label for '%s': %m", meta_path);
 
@@ -1474,7 +1473,7 @@ static int mount_overlayfs_with_op(
         if (dot_fd < 0)
                 return log_error_errno(dot_fd, "Failed to open directory '%s/%s': %m", meta_path, dot_dir);
 
-        r = mac_selinux_fix_full(dot_fd, /* inode_path= */ NULL, op->hierarchy, /* flags= */ 0, /* label_context= */ NULL);
+        r = label_ops_fix(dot_fd, /* inode_path= */ NULL, op->hierarchy, /* flags= */ 0, /* label_context= */ NULL);
         if (r < 0)
                 return log_error_errno(r, "Failed to fix SELinux label for '%s/%s': %m", meta_path, dot_dir);
 
@@ -1496,7 +1495,7 @@ static int mount_overlayfs_with_op(
                 if (dfd < 0)
                         return log_error_errno(dfd, "Failed to open directory '%s': %m", op->work_dir);
 
-                r = mac_selinux_fix_full(dfd, /* inode_path= */ NULL, op->hierarchy, /* flags= */ 0, /* label_context= */ NULL);
+                r = label_ops_fix(dfd, /* inode_path= */ NULL, op->hierarchy, /* flags= */ 0, /* label_context= */ NULL);
                 if (r < 0)
                         return log_error_errno(r, "Failed to fix SELinux label for '%s': %m", op->work_dir);
 
@@ -2415,7 +2414,7 @@ static int merge_subprocess(
         /* We label the mutable directories and the new hierarchies below. If the label database can't be
          * loaded in enforcing mode, fail now rather than merge with the wrong labels, and before we unmerge
          * anything. */
-        r = mac_selinux_init();
+        r = mac_init();
         if (r < 0)
                 return r;
 

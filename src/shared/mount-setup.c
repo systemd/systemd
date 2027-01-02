@@ -308,7 +308,7 @@ static int mount_one(const MountPoint *p, bool relabel) {
         /* The access mode here doesn't really matter too much, since
          * the mounted file system will take precedence anyway. */
         if (relabel)
-                (void) mkdir_p_label(p->where, 0755);
+                (void) mkdir_p_full(p->where, 0755, MKDIR_LABEL);
         else
                 (void) mkdir_p(p->where, 0755);
 
@@ -394,7 +394,7 @@ static int relabel_cb(
 
         default:
                 /* Otherwise, label it, even if we had trouble stat()ing it and similar. SELinux can figure this out */
-                (void) label_fix_full(dir_fd, de->d_name, path, /* flags= */ 0, /* label_context= */ NULL);
+                (void) label_ops_fix(dir_fd, de->d_name, path, /* flags= */ 0, /* label_context= */ NULL);
                 return RECURSE_DIR_CONTINUE;
         }
 }
@@ -548,16 +548,16 @@ int mount_setup(bool loaded_policy, bool skip_setup) {
         /* Create a few directories we always want around, Note that sd_booted() checks for /run/systemd/system, so
          * this mkdir really needs to stay for good, otherwise software that copied sd-daemon.c into their sources will
          * misdetect systemd. */
-        (void) mkdir_label("/run/systemd", 0755);
-        (void) mkdir_label("/run/systemd/system", 0755);
+        (void) mkdir_full("/run/systemd", 0755, MKDIR_LABEL);
+        (void) mkdir_full("/run/systemd/system", 0755, MKDIR_LABEL);
 
         /* Make sure there's always a place where sandboxed environments can mount root file systems they are
          * about to move into, even when unprivileged, without having to create a temporary one in /tmp/
          * (which they then have to keep track of and clean) */
-        (void) mkdir_label("/run/systemd/mount-rootfs", 0555);
+        (void) mkdir_full("/run/systemd/mount-rootfs", 0555, MKDIR_LABEL);
 
         /* Make sure we have a mount point to hide in sandboxes */
-        (void) mkdir_label("/run/credentials", 0755);
+        (void) mkdir_full("/run/credentials", 0755, MKDIR_LABEL);
 
         /* Also create /run/systemd/inaccessible nodes, so that we always have something to mount
          * inaccessible nodes from. If we run in a container the host might have created these for us already

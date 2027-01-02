@@ -27,6 +27,7 @@
 #include "fs-util.h"
 #include "in-addr-util.h"
 #include "io-util.h"
+#include "label-util.h"
 #include "log.h"
 #include "memory-util.h"
 #include "parse-util.h"
@@ -1912,7 +1913,7 @@ static int bind_unix_path_simple(int fd, const char *path) {
         return RET_NERRNO(bind(fd, &sa.sa, offsetof(struct sockaddr_un, sun_path) + l + 1));
 }
 
-int bind_unix_path(int fd, int dir_fd, const char *path) {
+static int bind_unix_path_internal(int fd, int dir_fd, const char *path) {
         _cleanup_free_ char *parent = NULL, *filename = NULL;
         _cleanup_close_ int parent_fd = -EBADF;
         int r;
@@ -1944,6 +1945,39 @@ int bind_unix_path(int fd, int dir_fd, const char *path) {
 
         const char *p = strjoina(FORMAT_PROC_FD_PATH(parent_fd), "/", filename);
         return bind_unix_path_simple(fd, p);
+}
+
+int bind_unix_path_full_label(int fd, int dir_fd, const char *path, BindUnixPathFlags flags, LabelContext *label_context) {
+        int r, q;
+
+        assert(fd >= 0);
+        assert(path);
+
+        if (!FLAGS_SET(flags, BIND_UNIX_PATH_LABEL))
+                return bind_unix_path_internal(fd, dir_fd, path);
+
+        /* XAT_FDROOT is not supported by the label operations */
+        assert(dir_fd >= 0 || dir_fd == AT_FDCWD);
+
+        if (isempty(path))
+                return -EINVAL;
+
+        /* bind_unix_path_internal() might put a /proc/self/fd/ path into sun_path, hence look up the label
+         * by the real path here. */
+        r = label_ops_pre(dir_fd, path, S_IFSOCK, label_context);
+        if (r < 0)
+                return r;
+
+        r = bind_unix_path_internal(fd, dir_fd, path);
+        q = label_ops_post(dir_fd, path, /* created= */ r >= 0, label_context);
+        if (r < 0)
+                return r;
+        if (q < 0) {
+                (void) unlinkat(dir_fd, path, /* flags= */ 0);
+                return q;
+        }
+
+        return 0;
 }
 
 int socket_address_parse_unix(SocketAddress *ret_address, const char *s) {

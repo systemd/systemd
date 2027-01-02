@@ -621,7 +621,7 @@ static int tar_pull_job_on_open_disk_tar(PullJob *j) {
                 where = p->temp_path;
         }
 
-        (void) mkdir_parents_label(where, 0700);
+        (void) mkdir_parents_full(where, 0700, MKDIR_LABEL);
 
         if (FLAGS_SET(p->flags, IMPORT_DIRECT|IMPORT_FORCE))
                 (void) rm_rf(where, REMOVE_ROOT|REMOVE_PHYSICAL|REMOVE_SUBVOLUME);
@@ -659,7 +659,7 @@ static int tar_pull_job_on_open_disk_settings(PullJob *j) {
                         return log_oom();
         }
 
-        (void) mkdir_parents_label(p->settings_temp_path, 0700);
+        (void) mkdir_parents_full(p->settings_temp_path, 0700, MKDIR_LABEL);
 
         j->disk_fd = xopenat_full(AT_FDCWD, p->settings_temp_path, O_RDWR|O_CREAT|O_EXCL|O_NOCTTY, /* xopen_flags= */ 0, 0664);
         if (j->disk_fd < 0)

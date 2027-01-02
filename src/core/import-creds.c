@@ -95,7 +95,7 @@ static int acquire_credential_directory(ImportCredentialsContext *c, const char 
                 if (r != -ENOENT)
                         return log_error_errno(r, "Failed to determine if %s is a mount point: %m", path);
 
-                r = mkdir_safe_label(path, 0700, /* uid= */ 0, /* gid= */ 0, MKDIR_WARN_MODE);
+                r = mkdir_safe(path, 0700, /* uid= */ 0, /* gid= */ 0, MKDIR_WARN_MODE|MKDIR_LABEL);
                 if (r < 0)
                         return log_error_errno(r, "Failed to create %s mount point: %m", path);
 

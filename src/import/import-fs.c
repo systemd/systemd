@@ -209,7 +209,7 @@ static int verb_import_fs(int argc, char *argv[], uintptr_t _data, void *userdat
                 dest = temp_path;
         }
 
-        (void) mkdir_parents_label(dest, 0700);
+        (void) mkdir_parents_full(dest, 0700, MKDIR_LABEL);
 
         progress.limit = (const RateLimit) { 200*USEC_PER_MSEC, 1 };
 

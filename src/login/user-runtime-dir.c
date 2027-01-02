@@ -89,7 +89,7 @@ static int user_mkdir_runtime_path(
         assert(uid_is_valid(uid));
         assert(gid_is_valid(gid));
 
-        r = mkdir_safe_label("/run/user", 0755, /* uid= */ 0, /* gid= */ 0, MKDIR_WARN_MODE);
+        r = mkdir_safe("/run/user", 0755, /* uid= */ 0, /* gid= */ 0, MKDIR_WARN_MODE|MKDIR_LABEL);
         if (r < 0)
                 return log_error_errno(r, "Failed to create /run/user: %m");
 
@@ -111,7 +111,7 @@ static int user_mkdir_runtime_path(
                 if (!d)
                         return log_oom();
 
-                r = mkdir_label(runtime_path, 0700);
+                r = mkdir_full(runtime_path, 0700, MKDIR_LABEL);
                 if (r < 0 && r != -EEXIST)
                         return log_error_errno(r, "Failed to create %s: %m", runtime_path);
 

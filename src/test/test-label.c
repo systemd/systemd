@@ -98,12 +98,24 @@ TEST(label_ops_set) {
         static const LabelOps test_label_ops = {
                 .pre = NULL,
                 .post = NULL,
+        }, other_label_ops = {
+                .pre = pre_labelling_func,
+                .post = NULL,
         };
 
-        label_ops_reset();
+        label_ops_reset(/* ops= */ NULL);
         ASSERT_OK_ZERO(label_ops_set(&test_label_ops));
-        /* attempt to reset label_ops when already set */
-        ASSERT_ERROR(label_ops_set(&test_label_ops), EBUSY);
+        /* Installing the same ops again is a NOP, but installing different ones is refused */
+        ASSERT_OK_ZERO(label_ops_set(&test_label_ops));
+        ASSERT_ERROR(label_ops_set(&other_label_ops), EBUSY);
+
+        /* Resetting ops that aren't installed has no effect */
+        label_ops_reset(&other_label_ops);
+        ASSERT_ERROR(label_ops_set(&other_label_ops), EBUSY);
+
+        label_ops_reset(&test_label_ops);
+        ASSERT_OK_ZERO(label_ops_set(&other_label_ops));
+        label_ops_reset(/* ops= */ NULL);
 }
 
 TEST(label_ops_pre) {
@@ -113,7 +125,7 @@ TEST(label_ops_pre) {
                 .post = NULL,
         };
 
-        label_ops_reset();
+        label_ops_reset(/* ops= */ NULL);
         label_ops_set(&test_label_ops);
         fd = get_dir_fd("file1.txt", 0755);
         ASSERT_OK_ZERO(label_ops_pre(fd, "file1.txt", 0644, /* label_context= */ NULL));
@@ -135,7 +147,7 @@ TEST(label_ops_post) {
                 .post = post_labelling_func,
         };
 
-        label_ops_reset();
+        label_ops_reset(/* ops= */ NULL);
         label_ops_set(&test_label_ops);
 
         /* Open directory */
@@ -154,6 +166,43 @@ TEST(label_ops_post) {
         ASSERT_ERROR(label_ops_post(fd, "/abcd", /* created= */ true, /* label_context= */ NULL), ENOENT);
         ASSERT_ERROR(label_ops_post(fd, "/restricted_directory", /* created= */ true, /* label_context= */ NULL), EACCES);
         ASSERT_ERROR(label_ops_post(fd, "", /* created= */ true, /* label_context= */ NULL), EINVAL);
+}
+
+static int n_fixed = 0;
+
+static int fix_labelling_func(int atfd, const char *inode_path, const char *label_path, LabelFixFlags flags, LabelContext *label_context) {
+        ASSERT_EQ(atfd, AT_FDCWD);
+        ASSERT_STREQ(inode_path, "/tmp");
+        ASSERT_STREQ(label_path, "/tmp");
+        ASSERT_TRUE(flags == LABEL_IGNORE_ENOENT);
+        ASSERT_NULL(label_context);
+
+        n_fixed++;
+        return 0;
+}
+
+TEST(label_ops_fix) {
+        static const LabelOps test_label_ops = {
+                .fix = fix_labelling_func,
+        }, empty_label_ops = {};
+
+        /* Without label operations, or if they don't implement this, this is a NOP */
+        label_ops_reset(/* ops= */ NULL);
+        ASSERT_OK_ZERO(label_fix("/tmp", LABEL_IGNORE_ENOENT));
+        ASSERT_OK_ZERO(label_ops_set(&empty_label_ops));
+        ASSERT_OK_ZERO(label_fix("/tmp", LABEL_IGNORE_ENOENT));
+        label_ops_reset(&empty_label_ops);
+        ASSERT_EQ(n_fixed, 0);
+
+        ASSERT_OK_ZERO(label_ops_set(&test_label_ops));
+        ASSERT_OK_ZERO(label_fix("/tmp", LABEL_IGNORE_ENOENT));
+        ASSERT_EQ(n_fixed, 1);
+
+        ASSERT_ERROR(label_ops_fix(-EBADF, "/tmp", "/tmp", /* flags= */ 0, /* label_context= */ NULL), EBADF);
+        ASSERT_ERROR(label_ops_fix(AT_FDCWD, /* inode_path= */ NULL, "/tmp", /* flags= */ 0, /* label_context= */ NULL), EINVAL);
+        ASSERT_EQ(n_fixed, 1);
+
+        label_ops_reset(&test_label_ops);
 }
 
 DEFINE_TEST_MAIN(LOG_INFO)

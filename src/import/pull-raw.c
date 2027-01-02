@@ -704,7 +704,7 @@ static int raw_pull_job_on_open_disk_generic(
                         return log_oom();
         }
 
-        (void) mkdir_parents_label(*temp_path, 0700);
+        (void) mkdir_parents_full(*temp_path, 0700, MKDIR_LABEL);
 
         j->disk_fd = xopenat_full(AT_FDCWD, *temp_path, O_RDWR|O_CREAT|O_EXCL|O_NOCTTY, /* xopen_flags= */ 0, 0664);
         if (j->disk_fd < 0)
@@ -732,7 +732,7 @@ static int raw_pull_job_on_open_disk_raw(PullJob *j) {
                         return 0;
                 }
 
-                (void) mkdir_parents_label(p->local, 0700);
+                (void) mkdir_parents_full(p->local, 0700, MKDIR_LABEL);
 
                 j->disk_fd = xopenat_full(AT_FDCWD, p->local, O_RDWR|O_NOCTTY|(p->offset == UINT64_MAX ? O_TRUNC|O_CREAT : 0), /* xopen_flags= */ 0, 0664);
                 if (j->disk_fd < 0)

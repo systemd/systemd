@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <fcntl.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <syslog.h>
 
@@ -10,7 +9,6 @@
 #if HAVE_SELINUX
 #include <malloc.h>
 #include <string.h>
-#include <sys/un.h>
 
 #include <selinux/avc.h>
 #include <selinux/context.h>
@@ -49,6 +47,8 @@ static Initialized initialized = UNINITIALIZED;
 static int last_policyload = 0;
 static struct selabel_handle *label_hnd = NULL;
 static bool have_status_page = false;
+static union selinux_callback saved_log_callback = {};
+static bool log_callback_saved = false;
 
 struct LabelContext {
         struct selabel_handle *label_hnd;
@@ -64,9 +64,7 @@ static void selinux_policy_root_reset_and_freep(char **s) {
         *s = mfree(*s);
 }
 
-static int mac_selinux_label_pre(int dir_fd, const char *path, mode_t mode, LabelContext *label_context) {
-        return mac_selinux_create_file_prepare_at(dir_fd, path, mode, label_context);
-}
+static int mac_selinux_label_pre(int dir_fd, const char *path, mode_t mode, LabelContext *label_context);
 
 static int mac_selinux_label_post(int dir_fd, const char *path, bool created, LabelContext *label_context) {
         if (label_context) {
@@ -80,6 +78,7 @@ static int mac_selinux_label_post(int dir_fd, const char *path, bool created, La
 static const LabelOps selinux_label_ops = {
         .pre = mac_selinux_label_pre,
         .post = mac_selinux_label_post,
+        .fix = mac_selinux_fix_full,
 };
 
 DLSYM_PROTOTYPE(avc_open) = NULL;
@@ -102,6 +101,7 @@ DLSYM_PROTOTYPE(selabel_close) = NULL;
 DLSYM_PROTOTYPE(selabel_lookup_raw) = NULL;
 DLSYM_PROTOTYPE(selabel_open) = NULL;
 DLSYM_PROTOTYPE(selinux_check_access) = NULL;
+static DLSYM_PROTOTYPE(selinux_get_callback) = NULL;
 DLSYM_PROTOTYPE(selinux_getenforcemode) = NULL;
 DLSYM_PROTOTYPE(selinux_init_load_policy) = NULL;
 DLSYM_PROTOTYPE(selinux_path) = NULL;
@@ -150,6 +150,7 @@ int dlopen_libselinux(int log_level) {
                         DLSYM_ARG(selabel_lookup_raw),
                         DLSYM_ARG(selabel_open),
                         DLSYM_ARG(selinux_check_access),
+                        DLSYM_ARG(selinux_get_callback),
                         DLSYM_ARG(selinux_getenforcemode),
                         DLSYM_ARG(selinux_init_load_policy),
                         DLSYM_ARG(selinux_path),
@@ -250,6 +251,36 @@ static int open_label_db(void) {
 
         return 0;
 }
+
+_printf_(2,3)
+static int selinux_log_glue(int type, const char *fmt, ...) {
+        return 0;
+}
+
+static void selinux_release(void) {
+        /* Releases everything selinux_init() acquires, except for the label operations. Does not touch
+         * 'initialized', so that lazy initialization may be attempted again after a failure. */
+
+        if (label_hnd) {
+                sym_selabel_close(label_hnd);
+                label_hnd = NULL;
+        }
+
+        if (sym_selinux_status_close)
+                sym_selinux_status_close();
+
+        have_status_page = false;
+        last_policyload = 0;
+
+        if (log_callback_saved) {
+                /* Only restore the old callback if nobody else installed a different one in the meantime */
+                if (sym_selinux_get_callback(SELINUX_CB_LOG).func_log == selinux_log_glue)
+                        sym_selinux_set_callback(SELINUX_CB_LOG, saved_log_callback);
+
+                saved_log_callback = (union selinux_callback) {};
+                log_callback_saved = false;
+        }
+}
 #endif
 
 static int selinux_init(bool force) {
@@ -268,12 +299,19 @@ static int selinux_init(bool force) {
         if (!force && initialized != LAZY_INITIALIZED)
                 return 1;
 
+        /* Remember the original log callback, so that mac_selinux_finish() can restore it */
+        saved_log_callback = sym_selinux_get_callback(SELINUX_CB_LOG);
+        log_callback_saved = true;
+
         mac_selinux_disable_logging();
 
         r = sym_selinux_status_open(/* netlink fallback= */ 1);
         if (r < 0) {
-                if (!ERRNO_IS_PRIVILEGE(errno))
-                        return log_selinux_enforcing_errno(errno, "Failed to open SELinux status page: %m");
+                if (!ERRNO_IS_PRIVILEGE(errno)) {
+                        r = log_selinux_enforcing_errno(errno, "Failed to open SELinux status page: %m");
+                        selinux_release();
+                        return r;
+                }
                 log_warning_errno(errno, "selinux_status_open() with netlink fallback failed, not checking for policy reloads: %m");
         } else if (r == 1)
                 log_warning("selinux_status_open() failed to open the status page, using the netlink fallback.");
@@ -282,13 +320,15 @@ static int selinux_init(bool force) {
 
         r = open_label_db();
         if (r < 0) {
-                sym_selinux_status_close();
+                selinux_release();
                 return r;
         }
 
         r = label_ops_set(&selinux_label_ops);
-        if (r < 0)
+        if (r < 0) {
+                selinux_release();
                 return r;
+        }
 
         /* Save the current policyload sequence number, so mac_selinux_maybe_reload() does not trigger on
          * first call without any actual change. */
@@ -307,8 +347,20 @@ int mac_selinux_init(void) {
 
 int mac_selinux_init_lazy(void) {
 #if HAVE_SELINUX
-        if (initialized == UNINITIALIZED)
+        int r;
+
+        if (!mac_selinux_use())
+                return 0;
+
+        if (initialized == UNINITIALIZED) {
+                /* Install the label operations right away, so that they can trigger the actual
+                 * initialization once they are used for the first time. */
+                r = label_ops_set(&selinux_label_ops);
+                if (r < 0)
+                        return r;
+
                 initialized = LAZY_INITIALIZED; /* We'll be back later */
+        }
 #endif
 
         return 0;
@@ -328,7 +380,7 @@ void mac_selinux_maybe_reload(void) {
 #if HAVE_SELINUX
         int policyload;
 
-        if (!initialized)
+        if (initialized == UNINITIALIZED)
                 return;
 
         if (dlopen_libselinux(LOG_DEBUG) < 0)
@@ -353,28 +405,19 @@ void mac_selinux_maybe_reload(void) {
 }
 
 void mac_selinux_finish(void) {
+        /* Undoes the effect of mac_selinux_init() and mac_selinux_init_lazy(), so that they may be called
+         * again afterwards. */
 
 #if HAVE_SELINUX
-        if (label_hnd) {
-                sym_selabel_close(label_hnd);
-                label_hnd = NULL;
-        }
+        /* This is also called if SMACK is used, hence only uninstall our own operations. */
+        label_ops_reset(&selinux_label_ops);
 
-        if (sym_selinux_status_close)
-                sym_selinux_status_close();
+        selinux_release();
 
-        have_status_page = false;
-
-        initialized = false;
+        initialized = UNINITIALIZED;
+        mac_selinux_retest();
 #endif
 }
-
-#if HAVE_SELINUX
-_printf_(2,3)
-static int selinux_log_glue(int type, const char *fmt, ...) {
-        return 0;
-}
-#endif
 
 void mac_selinux_disable_logging(void) {
 #if HAVE_SELINUX
@@ -827,15 +870,13 @@ static int selinux_create_file_prepare_context(int dir_fd, const char *path, mod
 
         return 0;
 }
-#endif
 
-int mac_selinux_create_file_prepare_at(
+static int mac_selinux_label_pre(
                 int dir_fd,
                 const char *path,
                 mode_t mode,
                 LabelContext *label_context) {
 
-#if HAVE_SELINUX
         _cleanup_free_ char *abspath = NULL;
         int r;
 
@@ -863,10 +904,8 @@ int mac_selinux_create_file_prepare_at(
         }
 
         return selinux_create_file_prepare_abspath(path, mode);
-#else
-        return 0;
-#endif
 }
+#endif
 
 int mac_selinux_create_file_prepare_label(const char *path, const char *label) {
 #if HAVE_SELINUX
@@ -925,92 +964,6 @@ void mac_selinux_create_socket_clear(void) {
 
         (void) sym_setsockcreatecon_raw(/* context= */ NULL);
 #endif
-}
-
-int mac_selinux_bind(int fd, const struct sockaddr *addr, socklen_t addrlen) {
-
-        /* Binds a socket and label its file system object according to the SELinux policy */
-
-#if HAVE_SELINUX
-        _cleanup_freecon_ char *fcon = NULL;
-        const struct sockaddr_un *un;
-        bool context_changed = false;
-        size_t sz;
-        char *path;
-        int r;
-
-        assert(fd >= 0);
-        assert(addr);
-        assert(addrlen >= sizeof(sa_family_t));
-
-        if (selinux_init(/* force= */ false) <= 0)
-                goto skipped;
-
-        if (!label_hnd)
-                goto skipped;
-
-        /* Filter out non-local sockets */
-        if (addr->sa_family != AF_UNIX)
-                goto skipped;
-
-        /* Filter out anonymous sockets */
-        if (addrlen < offsetof(struct sockaddr_un, sun_path) + 1)
-                goto skipped;
-
-        /* Filter out abstract namespace sockets */
-        un = (const struct sockaddr_un*) addr;
-        if (un->sun_path[0] == 0)
-                goto skipped;
-
-        sz = addrlen - offsetof(struct sockaddr_un, sun_path);
-        if (sz > PATH_MAX)
-                goto skipped;
-        path = strndupa_safe(un->sun_path, sz);
-
-        /* Check for policy reload so 'label_hnd' is kept up-to-date by callbacks */
-        mac_selinux_maybe_reload();
-        if (!label_hnd)
-                goto skipped;
-
-        if (path_is_absolute(path))
-                r = sym_selabel_lookup_raw(label_hnd, &fcon, path, S_IFSOCK);
-        else {
-                _cleanup_free_ char *newpath = NULL;
-
-                r = path_make_absolute_cwd(path, &newpath);
-                if (r < 0)
-                        return r;
-
-                r = sym_selabel_lookup_raw(label_hnd, &fcon, newpath, S_IFSOCK);
-        }
-
-        if (r < 0) {
-                /* No context specified by the policy? Proceed without setting it */
-                if (errno == ENOENT)
-                        goto skipped;
-
-                r = log_selinux_enforcing_errno(errno, "Failed to determine SELinux security context for %s: %m", path);
-                if (r < 0)
-                        return r;
-        } else {
-                if (sym_setfscreatecon_raw(fcon) < 0) {
-                        r = log_selinux_enforcing_errno(errno, "Failed to set SELinux security context %s for %s: %m", fcon, path);
-                        if (r < 0)
-                                return r;
-                } else
-                        context_changed = true;
-        }
-
-        r = RET_NERRNO(bind(fd, addr, addrlen));
-
-        if (context_changed)
-                (void) sym_setfscreatecon_raw(/* context= */ NULL);
-
-        return r;
-
-skipped:
-#endif
-        return RET_NERRNO(bind(fd, addr, addrlen));
 }
 
 #if HAVE_SELINUX
@@ -1156,7 +1109,7 @@ int mac_selinux_label_context_new(const char *root, LabelContext **ret) {
                 return log_debug_errno(saved_errno, "Failed to open SELinux label database for alternate root '%s': %m", root);
 
         r = label_ops_set(&selinux_label_ops);
-        if (r < 0 && r != -EBUSY)
+        if (r < 0)
                 return r;
 
         _cleanup_free_ LabelContext *c = new(LabelContext, 1);
