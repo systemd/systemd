@@ -20,7 +20,7 @@
 #elif defined(__aarch64__)
 #  define TARGET_MACHINE_TYPE 0xAA64U
 #elif defined(__arm__)
-#  define TARGET_MACHINE_TYPE 0x01C2U
+#  define TARGET_MACHINE_TYPE 0x01C0U
 #elif defined(__riscv) && __riscv_xlen == 32
 #  define TARGET_MACHINE_TYPE 0x5032U
 #elif defined(__riscv) && __riscv_xlen == 64
