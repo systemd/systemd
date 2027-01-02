@@ -29,3 +29,5 @@ struct Manager {
 #define BUFFER_MAX (4U * U64_MB)
 
 void manager_schedule_idle_check(Manager *m);
+
+UnitReference* unit_reference_free(UnitReference *ref);

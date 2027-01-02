@@ -21,6 +21,7 @@ cleanup() {
         wait "$CALL_PID" 2>/dev/null || true
     fi
     systemctl stop varlink-test-polkit.service 2>/dev/null || true
+    systemctl stop varlink-polkit-ref-{allow,deny}.service || :
     rm -f /run/systemd/system/varlink-test-polkit.service /run/varlink-test-polkit.json
     systemctl daemon-reload
     rm -f /etc/polkit-1/rules.d/00-varlink-oneway-test.rules
@@ -36,6 +37,12 @@ polkit.addRule(function(action, subject) {
         return polkit.Result.YES;
     }
     if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "testuser") {
+        if (action.lookup("verb") == "ref") {
+            if (action.lookup("tag.systemd.test") == "allow" &&
+                action.lookup("btag.systemd.test") == "1")
+                return polkit.Result.YES;
+            return polkit.Result.NO;
+        }
         polkit.spawn(["/usr/bin/sleep", "5.25"]);
         return polkit.Result.YES;
     }
@@ -54,6 +61,26 @@ for parameters in '{}' '{"allowInteractiveAuthentication":null}'; do
 done
 
 systemctl is-active systemd-hostnamed.service
+
+# Unit reference authorization includes both value and boolean tags, just like D-Bus Ref().
+for value in allow deny; do
+    systemd-run --quiet --unit="varlink-polkit-ref-$value.service" \
+        --property="Tags=systemd.test=$value systemd.test" sleep infinity
+done
+runas testuser varlinkctl --no-ask-password --more --graceful=org.varlink.service.PermissionDenied \
+    call /run/systemd/io.systemd.Manager io.systemd.Unit.AcquireReference \
+    '{"names":["varlink-polkit-ref-deny.service"]}' | jq --seq --slurp -e '. == [{}]'
+(
+    coproc REFS {
+        exec setpriv --reuid=testuser --init-groups varlinkctl --no-ask-password -E --json=short \
+            call /run/systemd/io.systemd.Manager io.systemd.Unit.AcquireReference \
+            '{"names":["varlink-polkit-ref-allow.service"]}'
+    }
+    pid=$REFS_PID
+    trap 'kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :' EXIT
+    read -r -t 10 -u "${REFS[0]}" reply
+    [[ "$reply" == $'\x1e{}' ]]
+)
 request='{"method":"io.systemd.Hostname.Describe","parameters":{},"oneway":true}'
 probe='{"method":"org.varlink.service.GetInfo","parameters":{}}'
 printf '%s\0' "$request" "$request" "$probe" |
