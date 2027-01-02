@@ -784,7 +784,10 @@ static int save_userdata(const struct iovec *data, const char *path) {
         if (!iovec_is_set(data))
                 return remove_userdata(path);
 
-        r = write_data_file_atomic_at(AT_FDCWD, path, data, WRITE_DATA_FILE_MKDIR_0755);
+        /* The userdata might contain secrets, hence make the file accessible to root only, like the
+         * credentials we extract from it. (The cache systemd-imdsd maintains is similarly restricted, but to
+         * the user systemd-imdsd runs as.) */
+        r = write_data_file_atomic_at(AT_FDCWD, path, data, WRITE_DATA_FILE_MKDIR_0755|WRITE_DATA_FILE_MODE_0400);
         if (r < 0)
                 return log_error_errno(r, "Failed to save userdata to '%s': %m", path);
 
