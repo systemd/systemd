@@ -575,6 +575,8 @@ _public_ int sd_bus_get_name_creds(
                                                 r = sd_bus_message_read(reply, "v", "u", &p);
                                                 if (r < 0)
                                                         return r;
+                                                if (!pid_is_valid(p))
+                                                        return -EBADMSG;
 
                                                 if (!pidref_is_set(&pidref))
                                                         pidref = PIDREF_MAKE_FROM_PID(p);
@@ -710,6 +712,8 @@ _public_ int sd_bus_get_name_creds(
                                 r = sd_bus_message_read(reply, "u", &u);
                                 if (r < 0)
                                         return r;
+                                if (!pid_is_valid(u))
+                                        return -EBADMSG;
 
                                 if (!pidref_is_set(&pidref))
                                         pidref = PIDREF_MAKE_FROM_PID(u);

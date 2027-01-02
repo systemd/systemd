@@ -279,8 +279,8 @@ int coredump_context_build_iovw(CoredumpContext *context) {
         if (r < 0)
                 return log_error_errno(r, "Failed to add COREDUMP_COMM= field: %m");
 
-        if (pidref_is_set(&context->tidref))
-                (void) iovw_put_string_fieldf(&context->iovw, "COREDUMP_TID=", PID_FMT, context->tidref.pid);
+        if (pidref_is_thread(&context->tidref))
+                (void) iovw_put_string_fieldf(&context->iovw, "COREDUMP_TID=", PID_FMT, pidref_get_thread_id(&context->tidref));
 
         if (context->thread_name)
                 (void) iovw_put_string_field(&context->iovw, "COREDUMP_THREAD_NAME=", context->thread_name);
@@ -417,7 +417,7 @@ static int get_crashing_tid(pid_t pid, PidRef *ret) {
                 if (!FLAGS_SET(flags, PF_DUMPCORE))
                         continue;
 
-                return pidref_set_pidstr_full(ret, de->d_name, PIDFD_THREAD);
+                return pidref_set_pidstr_full(ret, de->d_name, PIDREF_REFUSE_PROCESS);
         }
 
         return -ESRCH;
@@ -437,20 +437,23 @@ static int coredump_context_check_task_credentials(const CoredumpContext *contex
          * UID of root) remains dumpable from the kernel's PoV, but we must not hand out its memory to the
          * user its real UID refers to. */
 
+        const char *what = pidref_is_thread(pidref) ? "thread" : "process";
+        pid_t pid = pidref_get_pid_or_tid(pidref);
+
         struct pidfd_info info;
         r = pidref_get_credentials(pidref, &info);
         if (r < 0)
-                return log_debug_errno(r, "Failed to read credentials of process " PID_FMT ": %m", pidref->pid);
+                return log_debug_errno(r, "Failed to read credentials of %s " PID_FMT ": %m", what, pid);
 
         if (info.ruid != context->uid || info.euid != context->uid ||
             info.suid != context->uid || info.fsuid != context->uid ||
             info.rgid != context->gid || info.egid != context->gid ||
             info.sgid != context->gid || info.fsgid != context->gid) {
-                log_debug("Process " PID_FMT " has non-uniform credentials "
+                log_debug("Found non-uniform credentials on %s " PID_FMT " "
                           "(uid=" UID_FMT " euid=" UID_FMT " suid=" UID_FMT " fsuid=" UID_FMT
                           " gid=" GID_FMT " egid=" GID_FMT " sgid=" GID_FMT " fsgid=" GID_FMT "), "
                           "expected UID " UID_FMT " and GID " GID_FMT ".",
-                          pidref->pid,
+                          what, pid,
                           info.ruid, info.euid, info.suid, info.fsuid,
                           info.rgid, info.egid, info.sgid, info.fsgid,
                           context->uid, context->gid);
@@ -462,11 +465,11 @@ static int coredump_context_check_task_credentials(const CoredumpContext *contex
         CapabilityQuintet q;
         r = pidref_get_capability(pidref, &q);
         if (r < 0)
-                return log_debug_errno(r, "Failed to read capabilities of process " PID_FMT ": %m", pidref->pid);
+                return log_debug_errno(r, "Failed to read capabilities of %s " PID_FMT ": %m", what, pid);
 
         if (q.permitted != 0 || q.effective != 0) {
-                log_debug("Process " PID_FMT " has capabilities (permitted=%" PRIx64 " effective=%" PRIx64 ").",
-                          pidref->pid, q.permitted, q.effective);
+                log_debug("Found capabilities on %s " PID_FMT " (permitted=%" PRIx64 " effective=%" PRIx64 ").",
+                          what, pid, q.permitted, q.effective);
                 return false;
         }
 
@@ -517,13 +520,14 @@ static int coredump_context_check_credentials_internal(CoredumpContext *context)
                 }
         }
 
-        if (!pidref_is_set(&context->tidref)) {
+        if (!pidref_is_thread(&context->tidref)) {
                 log_debug("Crashing thread of process " PID_FMT " is not known, cannot check its credentials.",
                           context->pidref.pid);
                 return false;
         }
 
-        if (!pidref_equal(&context->tidref, &context->pidref)) {
+        /* If the main thread crashed we already checked its credentials above */
+        if (pidref_get_thread_id(&context->tidref) != context->pidref.pid) {
                 r = coredump_context_check_task_credentials(context, &context->tidref);
                 if (r <= 0)
                         return r;
@@ -561,10 +565,10 @@ static int coredump_context_parse_from_procfs(CoredumpContext *context) {
         if (r < 0)
                 return log_error_errno(r, "Failed to get COMM: %m");
 
-        if (pidref_is_set(&context->tidref)) {
+        if (pidref_is_thread(&context->tidref)) {
                 r = pidref_get_comm(&context->tidref, &context->thread_name);
                 if (r < 0)
-                        log_warning_errno(r, "Failed to get comm for thread "PID_FMT", ignoring: %m", context->tidref.pid);
+                        log_warning_errno(r, "Failed to get comm for thread "PID_FMT", ignoring: %m", pidref_get_thread_id(&context->tidref));
         }
 
         r = pidref_get_exe(&context->pidref, &context->exe);
@@ -696,7 +700,7 @@ static int context_parse_one(CoredumpContext *context, MetadataField meta, bool 
                 return 0;
         }
         case META_ARGV_TID:
-                r = pidref_set_pidstr_full(&context->tidref, s, PIDFD_THREAD);
+                r = pidref_set_pidstr_full(&context->tidref, s, PIDREF_REFUSE_PROCESS);
                 if (r < 0)
                         log_warning_errno(r, "Failed to parse TID \"%s\", ignoring: %m", s);
                 return 0;
@@ -872,7 +876,7 @@ int coredump_context_parse_from_peer(CoredumpContext *context) {
 
         r = getpeerpidfd_full(context->input_fd, PIDFD_THREAD);
         if (r >= 0)
-                r = pidref_set_pidfd_consume(&context->tidref, r);
+                r = pidref_set_pidfd_consume_full(&context->tidref, r, PIDREF_REFUSE_PROCESS);
         else if (ERRNO_IS_NEG_NOT_SUPPORTED(r))
                 // FIXME: This compatibility code path shall be removed once kernel 7.4
                 //        becomes the new minimal baseline
@@ -881,7 +885,7 @@ int coredump_context_parse_from_peer(CoredumpContext *context) {
                 log_warning_errno(r, "Failed to get crashing TID of process ["PID_FMT"], ignoring: %m", context->pidref.pid);
 
         struct rlimit rl;
-        r = pid_getrlimit(context->pidref.pid, RLIMIT_CORE, &rl);
+        r = pidref_getrlimit(&context->pidref, RLIMIT_CORE, &rl);
         if (r < 0)
                 log_warning_errno(r, "Failed to get coredump size limit of process ["PID_FMT"], ignoring: %m", context->pidref.pid);
         else

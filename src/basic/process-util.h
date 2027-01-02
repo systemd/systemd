@@ -110,6 +110,7 @@ int opinionated_personality(unsigned long *ret);
 
 DECLARE_STRING_TABLE_LOOKUP(sigchld_code, int);
 DECLARE_STRING_TABLE_LOOKUP_WITH_FALLBACK(sched_policy, int);
+DECLARE_STRING_TABLE_LOOKUP_TO_STRING(sched_policy, int);
 
 static inline pid_t PTR_TO_PID(const void *p) {
         return (pid_t) ((uintptr_t) p);
@@ -129,12 +130,9 @@ bool sched_policy_is_valid(int policy) _const_;
 bool sched_policy_supported(int policy);
 int sched_get_priority_min_safe(int policy);
 int sched_get_priority_max_safe(int policy);
+bool sched_priority_is_valid(int policy, int priority);
 
 #define PID_AUTOMATIC ((pid_t) INT_MIN) /* special value indicating "acquire pid from connection peer" */
-
-static inline bool pid_is_valid(pid_t p) {
-        return p > 0;
-}
 
 static inline bool pid_is_automatic(pid_t p) {
         return p == PID_AUTOMATIC;
@@ -231,6 +229,11 @@ int get_oom_score_adjust(int *ret);
 #define TASKS_MAX 4194303U
 
 assert_cc(TASKS_MAX <= (unsigned long) PID_T_MAX);
+
+static inline bool pid_is_valid(pid_t p) {
+        /* Note that this refuses PIDs with PIDREF_THREAD_MARKER set too, since they are above TASKS_MAX */
+        return p > 0 && (unsigned long) p <= TASKS_MAX;
+}
 
 int setpriority_closest(int priority);
 

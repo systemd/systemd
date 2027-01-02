@@ -722,7 +722,7 @@ int cg_pidref_get_path(const PidRef *pidref, char **ret_path) {
         // bit of information from pidfd directly. However, the latter requires privilege and it's
         // not entirely clear how to handle cgroups from outer namespace.
 
-        r = cg_pid_get_path(pidref->pid, &path);
+        r = cg_pid_get_path(pidref_get_pid_or_tid(pidref), &path);
         if (r < 0)
                 return r;
 
@@ -1094,7 +1094,7 @@ int cg_pidref_get_unit_full(const PidRef *pidref, char **ret_unit, char **ret_su
                 return -EREMOTE;
 
         _cleanup_free_ char *unit = NULL, *subgroup = NULL;
-        r = cg_pid_get_unit_full(pidref->pid, &unit, &subgroup);
+        r = cg_pid_get_unit_full(pidref_get_pid_or_tid(pidref), &unit, &subgroup);
         if (r < 0)
                 return r;
 
@@ -1118,7 +1118,7 @@ int cg_pidref_get_unit_path(const PidRef *pidref, char **ret_path) {
                 return -EREMOTE;
 
         _cleanup_free_ char *unit_path = NULL;
-        r = cg_pid_get_unit_path(pidref->pid, &unit_path);
+        r = cg_pid_get_unit_path(pidref_get_pid_or_tid(pidref), &unit_path);
         if (r < 0)
                 return r;
 
@@ -1306,7 +1306,7 @@ int cg_pidref_get_user_unit_full(const PidRef *pidref, char **ret_unit, char **r
                 return -EREMOTE;
 
         _cleanup_free_ char *unit = NULL, *subgroup = NULL;
-        r = cg_pid_get_user_unit_full(pidref->pid, &unit, &subgroup);
+        r = cg_pid_get_user_unit_full(pidref_get_pid_or_tid(pidref), &unit, &subgroup);
         if (r < 0)
                 return r;
 
@@ -1330,7 +1330,7 @@ int cg_pidref_get_user_unit_path(const PidRef *pidref, char **ret_path) {
                 return -EREMOTE;
 
         _cleanup_free_ char *unit_path = NULL;
-        r = cg_pid_get_user_unit_path(pidref->pid, &unit_path);
+        r = cg_pid_get_user_unit_path(pidref_get_pid_or_tid(pidref), &unit_path);
         if (r < 0)
                 return r;
 
@@ -1376,7 +1376,7 @@ int cg_pidref_get_machine_name(const PidRef *pidref, char **ret_machine) {
                 return -EREMOTE;
 
         _cleanup_free_ char *machine = NULL;
-        r = cg_pid_get_machine_name(pidref->pid, &machine);
+        r = cg_pid_get_machine_name(pidref_get_pid_or_tid(pidref), &machine);
         if (r < 0)
                 return r;
 
@@ -1437,7 +1437,7 @@ int cg_pidref_get_session(const PidRef *pidref, char **ret) {
                 return -EREMOTE;
 
         _cleanup_free_ char *session = NULL;
-        r = cg_pid_get_session(pidref->pid, &session);
+        r = cg_pid_get_session(pidref_get_pid_or_tid(pidref), &session);
         if (r < 0)
                 return r;
 
@@ -1496,7 +1496,7 @@ int cg_pidref_get_owner_uid(const PidRef *pidref, uid_t *ret) {
                 return -EREMOTE;
 
         uid_t uid;
-        r = cg_pid_get_owner_uid(pidref->pid, &uid);
+        r = cg_pid_get_owner_uid(pidref_get_pid_or_tid(pidref), &uid);
         if (r < 0)
                 return r;
 
@@ -1560,7 +1560,7 @@ int cg_pidref_get_slice(const PidRef *pidref, char **ret_slice) {
                 return -EREMOTE;
 
         _cleanup_free_ char *slice = NULL;
-        r = cg_pid_get_slice(pidref->pid, &slice);
+        r = cg_pid_get_slice(pidref_get_pid_or_tid(pidref), &slice);
         if (r < 0)
                 return r;
 
@@ -1606,7 +1606,7 @@ int cg_pidref_get_user_slice(const PidRef *pidref, char **ret_slice) {
                 return -EREMOTE;
 
         _cleanup_free_ char *slice = NULL;
-        r = cg_pid_get_user_slice(pidref->pid, &slice);
+        r = cg_pid_get_user_slice(pidref_get_pid_or_tid(pidref), &slice);
         if (r < 0)
                 return r;
 

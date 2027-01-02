@@ -525,7 +525,7 @@ static int method_get_session_by_pid(sd_bus_message *message, void *userdata, sd
         r = sd_bus_message_read(message, "u", &pid);
         if (r < 0)
                 return r;
-        if (pid < 0)
+        if (pid != 0 && !pid_is_valid(pid))
                 return -EINVAL;
 
         if (pid == 0) {

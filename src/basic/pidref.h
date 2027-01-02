@@ -27,10 +27,18 @@
  *    process. In this case the PidRef logic will refrain from trying to acquire a pidfd for the
  *    process. Moreover, most operations will fail with -EREMOTE. Only PidRef structures that are not marked
  *    *unset* can be marked *remote*.
+ *
+ * A PidRef may also reference a *thread* rather than a process. In that case PIDREF_THREAD_MARKER is ORed
+ * into the .pid field (i.e. the field carries the TID plus the marker), and the pidfd (if we have one) is
+ * allocated with PIDFD_THREAD. Use pidref_is_thread() to detect this case, pidref_get_thread_id() to get
+ * the TID, and pidref_get_pid_or_tid() to get the PID or TID without the marker, for use with kernel APIs
+ * that accept either. Operations that make no sense on a thread fail with -EBADR when called for a thread
+ * PidRef.
  */
 typedef struct PidRef {
         pid_t pid;      /* > 0 if the PidRef is set, otherwise set to INT_MIN (PID_AUTOMATIC) if automatic
-                         * mode is desired, or 0 otherwise. */
+                         * mode is desired, or 0 otherwise. Has PIDREF_THREAD_MARKER set if this references
+                         * a thread. */
         int fd;         /* only valid if pidfd are available in the kernel, and we manage to get an fd. If we
                          * know that the PID is not from the local machine we set this to -EREMOTE, otherwise
                          * we use -EBADF as indicator the fd is invalid. */
@@ -53,6 +61,36 @@ static inline bool pidref_is_set(const PidRef *pidref) {
         return pidref && pidref->pid > 0;
 }
 
+/* A bit set in the .pid field of a PidRef referencing a thread rather than a process. The kernel limits PIDs
+ * and TIDs to PID_MAX_LIMIT (i.e. 2^22), hence this bit is never set in a real PID or TID. We use bit 30
+ * (rather than bit 31) so that the .pid field of a thread PidRef remains positive, and hence pidref_is_set()
+ * and similar checks continue to work. */
+#define PIDREF_THREAD_MARKER ((pid_t) (INT32_C(1) << 30))
+
+static inline bool pidref_is_thread(const PidRef *pidref) {
+        return pidref_is_set(pidref) && FLAGS_SET(pidref->pid, PIDREF_THREAD_MARKER);
+}
+
+/* Returns the TID of a thread PidRef, -ESRCH if the PidRef is not set, and -EBADR if it references a process
+ * rather than a thread. */
+static inline pid_t pidref_get_thread_id(const PidRef *pidref) {
+        if (!pidref_is_set(pidref))
+                return -ESRCH;
+        if (!pidref_is_thread(pidref))
+                return -EBADR;
+
+        return pidref->pid & ~PIDREF_THREAD_MARKER;
+}
+
+/* Returns the PID of a process PidRef or the TID of a thread PidRef, i.e. the .pid field with the thread
+ * marker masked off. For use with APIs that accept either. Returns -ESRCH if the PidRef is not set. */
+static inline pid_t pidref_get_pid_or_tid(const PidRef *pidref) {
+        if (!pidref_is_set(pidref))
+                return -ESRCH;
+
+        return pidref->pid & ~PIDREF_THREAD_MARKER;
+}
+
 bool pidref_is_automatic(const PidRef *pidref);
 
 static inline bool pidref_is_set_or_automatic(const PidRef *pidref) {
@@ -68,20 +106,43 @@ static inline bool pidref_is_remote(const PidRef *pidref) {
 int pidref_acquire_pidfd_id(PidRef *pidref);
 bool pidref_equal(PidRef *a, PidRef *b);
 
+typedef enum PidRefFlags {
+        PIDREF_REFUSE_THREAD  = 1 << 0, /* Refuse to initialize a thread PidRef */
+        PIDREF_REFUSE_PROCESS = 1 << 1, /* Refuse to initialize a process PidRef */
+} PidRefFlags;
+
 /* This turns a pid_t into a PidRef structure, and acquires a pidfd for it, if possible. (As opposed to
- * PIDREF_MAKE_FROM_PID() above, which does not acquire a pidfd.) */
-int pidref_set_pid_full(PidRef *pidref, pid_t pid, unsigned flags);
+ * PIDREF_MAKE_FROM_PID() above, which does not acquire a pidfd.) Since a number by itself doesn't tell
+ * whether it refers to a process or a thread, it is taken as PID and a process PidRef is initialized,
+ * unless PIDREF_REFUSE_PROCESS is specified in flags, in which case it is taken as TID and a thread PidRef
+ * is initialized. A zero PID refers to the calling process, or the calling thread if PIDREF_REFUSE_PROCESS
+ * is specified. A PID with PIDREF_THREAD_MARKER set is refused with -ESRCH. */
+int pidref_set_pid_full(PidRef *pidref, pid_t pid, PidRefFlags flags);
 static inline int pidref_set_pid(PidRef *pidref, pid_t pid) {
-        return pidref_set_pid_full(pidref, pid, /* flags= */ 0);
+        return pidref_set_pid_full(pidref, pid, PIDREF_REFUSE_THREAD);
 }
-int pidref_set_pidstr_full(PidRef *pidref, const char *pid, unsigned flags);
+int pidref_set_pidstr_full(PidRef *pidref, const char *pid, PidRefFlags flags);
 static inline int pidref_set_pidstr(PidRef *pidref, const char *pid) {
-        return pidref_set_pidstr_full(pidref, pid, /* flags= */ 0);
+        return pidref_set_pidstr_full(pidref, pid, PIDREF_REFUSE_THREAD);
 }
 int pidref_set_pid_and_pidfd_id(PidRef *pidref, pid_t pid, uint64_t pidfd_id);
-int pidref_set_pidfd(PidRef *pidref, int fd);
-int pidref_set_pidfd_take(PidRef *pidref, int fd); /* takes ownership of the passed pidfd on success */
-int pidref_set_pidfd_consume(PidRef *pidref, int fd); /* takes ownership of the passed pidfd in both success and failure */
+/* These turn a pidfd into a PidRef: thread pidfds (i.e. those allocated with PIDFD_THREAD) into thread
+ * PidRefs, and process pidfds into process PidRefs. Thread pidfds are refused with -EBADR if
+ * PIDREF_REFUSE_THREAD is specified in flags, and process pidfds if PIDREF_REFUSE_PROCESS is specified. The
+ * versions without the _full suffix refuse thread pidfds, so that thread pidfds received via IPC are not
+ * silently turned into thread PidRefs by callers that expect a process. */
+int pidref_set_pidfd_full(PidRef *pidref, int fd, PidRefFlags flags);
+static inline int pidref_set_pidfd(PidRef *pidref, int fd) {
+        return pidref_set_pidfd_full(pidref, fd, PIDREF_REFUSE_THREAD);
+}
+int pidref_set_pidfd_take_full(PidRef *pidref, int fd, PidRefFlags flags); /* takes ownership of the passed pidfd on success */
+static inline int pidref_set_pidfd_take(PidRef *pidref, int fd) {
+        return pidref_set_pidfd_take_full(pidref, fd, PIDREF_REFUSE_THREAD);
+}
+int pidref_set_pidfd_consume_full(PidRef *pidref, int fd, PidRefFlags flags); /* takes ownership of the passed pidfd in both success and failure */
+static inline int pidref_set_pidfd_consume(PidRef *pidref, int fd) {
+        return pidref_set_pidfd_consume_full(pidref, fd, PIDREF_REFUSE_THREAD);
+}
 int pidref_set_parent(PidRef *ret);
 static inline int pidref_set_self(PidRef *pidref) {
         return pidref_set_pid(pidref, /* pid= */ 0);
@@ -135,6 +196,12 @@ static inline void pidref_done_sigkill_nowait(PidRef *pidref) {
 }
 
 int pidref_verify(const PidRef *pidref);
+
+/* Returns the thread group ID, i.e. the PID of the process the referenced process or thread belongs to. For
+ * a process PidRef this is the PID itself, unless the PidRef was initialized from a TID of a thread other
+ * than the main thread without a pidfd, which the kernel would have refused. Returns -ESRCH if the process or
+ * thread is gone. */
+int pidref_get_tgid(const PidRef *pidref, pid_t *ret);
 
 #define TAKE_PIDREF(p) TAKE_GENERIC((p), PidRef, PIDREF_NULL)
 

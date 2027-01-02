@@ -21,6 +21,13 @@ SD_VARLINK_DEFINE_STRUCT_TYPE(
                 SD_VARLINK_DEFINE_FIELD(bootId, SD_VARLINK_STRING, SD_VARLINK_NULLABLE));
 
 SD_VARLINK_DEFINE_STRUCT_TYPE(
+                ThreadId,
+                SD_VARLINK_FIELD_COMMENT("The process the thread belongs to. When passed to a method and not specified, derived from the thread."),
+                SD_VARLINK_DEFINE_FIELD_BY_TYPE(process, ProcessId, SD_VARLINK_NULLABLE),
+                SD_VARLINK_FIELD_COMMENT("The thread: the pid field carries the kernel thread ID (as returned by gettid()), the pidfdId field the inode number of the thread's pidfd (as allocated with PIDFD_THREAD), if known."),
+                SD_VARLINK_DEFINE_FIELD_BY_TYPE(thread, ProcessId, 0));
+
+SD_VARLINK_DEFINE_STRUCT_TYPE(
                 RateLimit,
                 SD_VARLINK_FIELD_COMMENT("The ratelimit interval"),
                 SD_VARLINK_DEFINE_FIELD(intervalUSec, SD_VARLINK_INT, SD_VARLINK_NULLABLE),

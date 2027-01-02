@@ -57,7 +57,7 @@ struct CoredumpContext {
         uint64_t rlimit;   /* META_ARGV_RLIMIT */
         char *hostname;    /* META_ARGV_HOSTNAME */
         unsigned dumpable; /* META_ARGV_DUMPABLE */
-        PidRef tidref;     /* META_ARGV_TID */
+        PidRef tidref;     /* META_ARGV_TID, a thread PidRef */
         char *comm;        /* META_COMM */
         char *exe;         /* META_EXE */
         char *unit;        /* META_UNIT */

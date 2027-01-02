@@ -7,6 +7,7 @@
 #include "capability-util.h"
 #include "locale-util.h"
 #include "parse-util.h"
+#include "process-util.h"
 #include "stdio-util.h"
 #include "tests.h"
 
@@ -42,8 +43,17 @@ TEST(parse_pid) {
         ASSERT_OK_ZERO(parse_pid("100", &pid));
         ASSERT_EQ(pid, 100);
 
-        ASSERT_OK_ZERO(parse_pid("0x7FFFFFFF", &pid));
-        ASSERT_EQ(pid, 2147483647);
+        /* TASKS_MAX is the highest PID the kernel might assign */
+        ASSERT_OK_ZERO(parse_pid("0x3FFFFF", &pid));
+        ASSERT_EQ(pid, (pid_t) TASKS_MAX);
+
+        pid = 65; /* pid is left unchanged on ERANGE. Set to known arbitrary value. */
+        ASSERT_ERROR(parse_pid("0x400000", &pid), ERANGE);
+        ASSERT_EQ(pid, 65);
+
+        pid = 65; /* pid is left unchanged on ERANGE. Set to known arbitrary value. */
+        ASSERT_ERROR(parse_pid("0x7FFFFFFF", &pid), ERANGE);
+        ASSERT_EQ(pid, 65);
 
         pid = 65; /* pid is left unchanged on ERANGE. Set to known arbitrary value. */
         ASSERT_ERROR(parse_pid("0", &pid), ERANGE);

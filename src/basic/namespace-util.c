@@ -75,7 +75,7 @@ static int pidref_namespace_open_by_type_internal(const PidRef *pidref, Namespac
                         return log_debug_errno(
                                         r,
                                         "Cannot open %s namespace for PID "PID_FMT" as the namespace type is not supported by the kernel",
-                                        namespace_info[type].proc_name, pidref->pid);
+                                        namespace_info[type].proc_name, pidref_get_pid_or_tid(pidref));
                 if (!ERRNO_IS_NEG_NOT_SUPPORTED(r))
                         return r;
         }
@@ -86,7 +86,7 @@ static int pidref_namespace_open_by_type_internal(const PidRef *pidref, Namespac
         _cleanup_close_ int nsfd = -EBADF;
         const char *p;
 
-        p = pid_namespace_path(pidref->pid, type);
+        p = pid_namespace_path(pidref_get_pid_or_tid(pidref), type);
         nsfd = xopenat(AT_FDCWD, p, O_RDONLY|O_NOCTTY);
         if (nsfd == -ENOENT) {
                 r = proc_mounted();
@@ -95,13 +95,13 @@ static int pidref_namespace_open_by_type_internal(const PidRef *pidref, Namespac
                         return log_debug_errno(
                                         SYNTHETIC_ERRNO(ENOSYS),
                                         "Cannot open %s namespace for PID "PID_FMT" as /proc is not mounted",
-                                        namespace_info[type].proc_name, pidref->pid);
+                                        namespace_info[type].proc_name, pidref_get_pid_or_tid(pidref));
                 if (r > 0)
                         /* If /proc/ is definitely around then this means the namespace type is not supported */
                         return log_debug_errno(
                                         SYNTHETIC_ERRNO(ENOPKG),
                                         "Cannot open %s namespace for PID "PID_FMT" via /proc as the namespace type is not supported by the kernel",
-                                        namespace_info[type].proc_name, pidref->pid);
+                                        namespace_info[type].proc_name, pidref_get_pid_or_tid(pidref));
 
                 /* can't determine? then propagate original error */
         }
@@ -179,7 +179,7 @@ int pidref_namespace_open(
         if (ret_root_fd) {
                 const char *root;
 
-                root = procfs_file_alloca(pidref->pid, "root");
+                root = procfs_file_alloca(pidref_get_pid_or_tid(pidref), "root");
                 root_fd = xopenat(AT_FDCWD, root, O_DIRECTORY);
                 if (root_fd == -ENOENT && proc_mounted() == 0)
                         return -ENOSYS;
@@ -891,6 +891,9 @@ int process_is_owned_by_uid(const PidRef *pidref, uid_t uid) {
          * a user namespace owned by it. */
 
         assert(uid_is_valid(uid));
+
+        if (pidref_is_thread(pidref))
+                return -EBADR;
 
         uid_t process_uid;
         r = pidref_get_uid(pidref, &process_uid);
