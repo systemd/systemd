@@ -56,7 +56,6 @@
 #include "pretty-print.h"
 #include "rlimit-util.h"
 #include "rm-rf.h"
-#include "selinux-util.h"
 #include "set.h"
 #include "sort-util.h"
 #include "specifier.h"
@@ -2316,9 +2315,7 @@ static int create_file(
                 return dir_fd;
 
         WITH_UMASK(0000) {
-                mac_selinux_create_file_prepare(path, S_IFREG, arg_label_context);
-                fd = xopenat_full(dir_fd, bn, O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK|O_WRONLY|O_NOCTTY, /* xopen_flags= */ 0, i->mode);
-                mac_selinux_create_file_clear();
+                fd = xopenat_full_label(dir_fd, bn, O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK|O_WRONLY|O_NOCTTY, XO_LABEL, i->mode, arg_label_context);
         }
 
         if (fd < 0) {
@@ -2399,9 +2396,7 @@ static int truncate_file(
                 creation = CREATION_NORMAL; /* Didn't work without O_CREATE, try again with */
 
                 WITH_UMASK(0000) {
-                        mac_selinux_create_file_prepare(path, S_IFREG, arg_label_context);
-                        fd = xopenat_full(dir_fd, bn, O_CREAT|O_NOFOLLOW|O_NONBLOCK|O_WRONLY|O_NOCTTY, /* xopen_flags= */ 0, i->mode);
-                        mac_selinux_create_file_clear();
+                        fd = xopenat_full_label(dir_fd, bn, O_CREAT|O_NOFOLLOW|O_NONBLOCK|O_WRONLY|O_NOCTTY, XO_LABEL, i->mode, arg_label_context);
                 }
         }
 
@@ -2760,9 +2755,7 @@ static int create_device(
                 return dfd;
 
         WITH_UMASK(0000) {
-                mac_selinux_create_file_prepare(i->path, file_type, arg_label_context);
-                r = RET_NERRNO(mknodat(dfd, bn, i->mode | file_type, i->major_minor));
-                mac_selinux_create_file_clear();
+                r = mknodat_full_label(dfd, bn, i->mode | file_type, i->major_minor, MKNOD_LABEL, arg_label_context);
         }
         creation = r >= 0 ? CREATION_NORMAL : CREATION_EXISTING;
 
@@ -2791,9 +2784,7 @@ static int create_device(
                         fd = safe_close(fd);
 
                         WITH_UMASK(0000) {
-                                mac_selinux_create_file_prepare(i->path, file_type, arg_label_context);
-                                r = mknodat_atomic(dfd, bn, i->mode | file_type, i->major_minor);
-                                mac_selinux_create_file_clear();
+                                r = mknodat_atomic_full_label(dfd, bn, i->mode | file_type, i->major_minor, MKNOD_LABEL, arg_label_context);
                         }
                         if (ERRNO_IS_PRIVILEGE(r))
                                 goto handle_privilege;
@@ -2802,9 +2793,7 @@ static int create_device(
                                 if (r < 0)
                                         return log_error_errno(r, "rm -rf %s failed: %m", i->path);
 
-                                mac_selinux_create_file_prepare(i->path, file_type, arg_label_context);
-                                r = RET_NERRNO(mknodat(dfd, bn, i->mode | file_type, i->major_minor));
-                                mac_selinux_create_file_clear();
+                                r = mknodat_full_label(dfd, bn, i->mode | file_type, i->major_minor, MKNOD_LABEL, arg_label_context);
                         }
                         if (r < 0)
                                 return log_error_errno(r, "Failed to create device node '%s': %m", i->path);
@@ -2870,9 +2859,7 @@ static int create_fifo(Context *c, Item *i) {
                 return pfd;
 
         WITH_UMASK(0000) {
-                mac_selinux_create_file_prepare(i->path, S_IFIFO, arg_label_context);
-                r = RET_NERRNO(mkfifoat(pfd, bn, i->mode));
-                mac_selinux_create_file_clear();
+                r = mknodat_full_label(pfd, bn, i->mode | S_IFIFO, /* dev= */ 0, MKNOD_LABEL, arg_label_context);
         }
 
         creation = r >= 0 ? CREATION_NORMAL : CREATION_EXISTING;
@@ -2895,18 +2882,14 @@ static int create_fifo(Context *c, Item *i) {
                         fd = safe_close(fd);
 
                         WITH_UMASK(0000) {
-                                mac_selinux_create_file_prepare(i->path, S_IFIFO, arg_label_context);
-                                r = mkfifoat_atomic(pfd, bn, i->mode);
-                                mac_selinux_create_file_clear();
+                                r = mknodat_atomic_full_label(pfd, bn, i->mode | S_IFIFO, /* dev= */ 0, MKNOD_LABEL, arg_label_context);
                         }
                         if (IN_SET(r, -EISDIR, -EEXIST, -ENOTEMPTY)) {
                                 r = rm_rf_child(pfd, bn, REMOVE_PHYSICAL);
                                 if (r < 0)
                                         return log_error_errno(r, "rm -rf %s failed: %m", i->path);
 
-                                mac_selinux_create_file_prepare(i->path, S_IFIFO, arg_label_context);
-                                r = RET_NERRNO(mkfifoat(pfd, bn, i->mode));
-                                mac_selinux_create_file_clear();
+                                r = mknodat_full_label(pfd, bn, i->mode | S_IFIFO, /* dev= */ 0, MKNOD_LABEL, arg_label_context);
                         }
                         if (r < 0)
                                 return log_error_errno(r, "Failed to create FIFO %s: %m", i->path);
@@ -2989,9 +2972,7 @@ static int create_symlink(Context *c, Item *i) {
         if (pfd < 0)
                 return pfd;
 
-        mac_selinux_create_file_prepare(i->path, S_IFLNK, arg_label_context);
-        r = RET_NERRNO(symlinkat(i->argument, pfd, bn));
-        mac_selinux_create_file_clear();
+        r = symlinkat_full_label(i->argument, pfd, bn, SYMLINK_LABEL, arg_label_context);
 
         creation = r >= 0 ? CREATION_NORMAL : CREATION_EXISTING;
 

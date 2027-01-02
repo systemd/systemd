@@ -727,29 +727,6 @@ int mknodat_atomic_full_label(int atfd, const char *path, mode_t mode, dev_t dev
         return 0;
 }
 
-int mkfifoat_atomic(int dir_fd, const char *path, mode_t mode) {
-        _cleanup_free_ char *t = NULL;
-        int r;
-
-        assert(path);
-
-        /* We're only interested in the (random) filename.  */
-        r = tempfn_random(path, /* extra= */ NULL, &t);
-        if (r < 0)
-                return r;
-
-        if (mkfifoat(dir_fd, t, mode) < 0)
-                return -errno;
-
-        r = RET_NERRNO(renameat(dir_fd, t, dir_fd, path));
-        if (r < 0) {
-                (void) unlinkat(dir_fd, t, 0);
-                return r;
-        }
-
-        return 0;
-}
-
 int get_files_in_directory(const char *path, char ***ret_list) {
         _cleanup_strv_free_ char **l = NULL;
         _cleanup_closedir_ DIR *d = NULL;
