@@ -299,6 +299,9 @@ REQUIREMENTS:
                 NOTE: If using dbus < 1.9.18, you should override the default
                 policy directory (--with-dbuspolicydir=/etc/dbus-1/system.d).
         polkit (optional)
+        less (optional, used as pager)
+             >= 608 is required for --redraw-on-quit, which typically makes
+             scrolling with the mouse work
         gnupg >= 2.4.8 or >= 2.5.5 (optional, for signature verification in:
                       importctl, systemd-sysupdate)
 
