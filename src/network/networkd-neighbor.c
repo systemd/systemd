@@ -12,7 +12,6 @@
 #include "networkd-neighbor.h"
 #include "networkd-network.h"
 #include "networkd-queue.h"
-#include "ordered-set.h"
 #include "set.h"
 #include "siphash24.h"
 #include "socket-util.h"
@@ -187,7 +186,7 @@ static int neighbor_get_request(Link *link, const Neighbor *neighbor, Request **
         assert(link->manager);
         assert(neighbor);
 
-        req = ordered_set_get(
+        req = set_get(
                         link->manager->request_queue,
                         &(Request) {
                                 .link = link,

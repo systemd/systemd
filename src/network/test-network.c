@@ -1,23 +1,31 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <limits.h>
 #include <net/if.h>
+#include <string.h>
 
+#include "sd-event.h"
 #include "sd-netlink.h"
 
 #include "alloc-util.h"
 #include "conf-parser.h"
+#include "hash-funcs.h"
 #include "hashmap.h"
 #include "hostname-setup.h"
 #include "netlink-util.h"
 #include "network-internal.h"
+#include "networkd-address.h"
+#include "networkd-link.h"
 #include "networkd-manager.h"
 #include "networkd-queue.h"
 #include "networkd-route.h"
 #include "networkd-route-metric.h"
 #include "networkd-route-util.h"
 #include "ordered-set.h"
+#include "set.h"
 #include "strv.h"
 #include "tests.h"
+#include "time-util.h"
 #include "vrf.h"
 
 TEST(deserialize_in_addr) {
@@ -199,7 +207,7 @@ static void test_request_netlink_handler_one(bool detach) {
         ASSERT_EQ(handler_called, !detach);
         ASSERT_EQ(counter, 0U);
         ASSERT_EQ(netlink_get_reply_callback_count(rtnl), 0U);
-        ASSERT_TRUE(ordered_set_isempty(manager->request_queue));
+        ASSERT_TRUE(set_isempty(manager->request_queue));
 }
 
 TEST(request_netlink_handler_called) {
@@ -208,6 +216,595 @@ TEST(request_netlink_handler_called) {
 
 TEST(request_netlink_handler_detached) {
         test_request_netlink_handler_one(/* detach= */ true);
+}
+
+typedef struct RequestDispatchTest {
+        Manager *manager;
+        Request *cancel;
+        struct RequestDispatchTest *unblock;
+        struct RequestDispatchTest *requeue;
+        unsigned calls;
+        int async_ifindex;
+        bool blocked;
+        bool fail;
+        bool drop_link;
+        bool self_detach;
+        bool send_async;
+        bool queue_remove;
+        bool remove_handled;
+        bool expect_remove_empty;
+} RequestDispatchTest;
+
+static void queue_dispatch_test(Manager *manager, RequestDispatchTest *data, Request **ret);
+
+static int test_remove_request_handler(sd_netlink *rtnl, sd_netlink_message *message, RemoveRequest *req) {
+        RequestDispatchTest *data = ASSERT_PTR(ASSERT_PTR(req)->userdata);
+
+        assert(rtnl);
+        assert(message);
+
+        data->remove_handled = true;
+        return 0;
+}
+
+static sd_netlink_message* test_new_getlink(sd_netlink *rtnl, int ifindex) {
+        sd_netlink_message *m = NULL;
+
+        ASSERT_OK(sd_rtnl_message_new_link(rtnl, &m, RTM_GETLINK, ifindex));
+        return m;
+}
+
+static sd_netlink_message* test_new_lo_getlink(sd_netlink *rtnl) {
+        int ifindex = (int) if_nametoindex("lo");
+
+        ASSERT_GT(ifindex, 0);
+        return test_new_getlink(rtnl, ifindex);
+}
+
+static void test_drain_replies(sd_netlink *rtnl) {
+        while (netlink_get_reply_callback_count(rtnl) > 0) {
+                ASSERT_OK_POSITIVE(sd_netlink_wait(rtnl, 5 * USEC_PER_SEC));
+                ASSERT_OK(sd_netlink_process(rtnl, /* ret= */ NULL));
+        }
+}
+
+static int test_request_dispatch(Request *req, Link *link, void *userdata) {
+        RequestDispatchTest *data = ASSERT_PTR(userdata);
+
+        data->calls++;
+        if (data->expect_remove_empty)
+                ASSERT_TRUE(ordered_set_isempty(req->manager->remove_request_queue));
+        if (data->self_detach)
+                request_detach(req);
+        if (data->drop_link)
+                ASSERT_OK(link_drop_requests(ASSERT_PTR(link), _NETWORK_CONFIG_SOURCE_INVALID));
+        if (data->cancel)
+                request_detach(TAKE_PTR(data->cancel));
+        if (data->requeue)
+                queue_dispatch_test(ASSERT_PTR(data->manager), TAKE_PTR(data->requeue), /* ret= */ NULL);
+        if (!data->blocked && data->unblock)
+                data->unblock->blocked = false;
+        if (data->queue_remove) {
+                _cleanup_(sd_netlink_message_unrefp) sd_netlink_message *m =
+                        data->async_ifindex > 0 ? test_new_getlink(data->manager->rtnl, data->async_ifindex)
+                                                : test_new_lo_getlink(data->manager->rtnl);
+
+                ASSERT_OK_POSITIVE(remove_request_add(
+                                data->manager,
+                                /* link= */ NULL,
+                                data,
+                                /* unref_func= */ NULL,
+                                data->manager->rtnl,
+                                m,
+                                test_remove_request_handler));
+                data->queue_remove = false;
+        }
+        if (data->send_async) {
+                /* Use an invalid ifindex when specified so the kernel replies with a compact
+                 * NLMSG_ERROR that cannot overflow a small unprivileged socket receive buffer. */
+                _cleanup_(sd_netlink_message_unrefp) sd_netlink_message *m =
+                        data->async_ifindex > 0 ? test_new_getlink(data->manager->rtnl, data->async_ifindex)
+                                                : test_new_lo_getlink(data->manager->rtnl);
+
+                ASSERT_OK(request_call_netlink_async(data->manager->rtnl, m, req));
+                data->send_async = false;
+        }
+        if (data->fail)
+                return -EINVAL;
+        return !data->blocked;
+}
+
+static void queue_dispatch_test(Manager *manager, RequestDispatchTest *data, Request **ret) {
+        ASSERT_OK_POSITIVE(manager_queue_request_full(
+                        manager,
+                        REQUEST_TYPE_ADDRESS_LABEL,
+                        data,
+                        /* free_func= */ NULL,
+                        trivial_hash_func,
+                        trivial_compare_func,
+                        test_request_dispatch,
+                        /* counter= */ NULL,
+                        /* netlink_handler= */ NULL,
+                        ret));
+}
+
+static void queue_link_dispatch_test(Link *link, RequestDispatchTest *data, Request **ret) {
+        ASSERT_OK_POSITIVE(link_queue_request_full(
+                        link,
+                        REQUEST_TYPE_ADDRESS_LABEL,
+                        data,
+                        /* free_func= */ NULL,
+                        trivial_hash_func,
+                        trivial_compare_func,
+                        test_request_dispatch,
+                        /* counter= */ NULL,
+                        /* netlink_handler= */ NULL,
+                        ret));
+}
+
+static int test_address_request_never_called(Request *req, Link *link, void *userdata) {
+        assert_not_reached();
+}
+
+static void queue_link_address_stub(Link *link, Address *addr, Request **ret) {
+        ASSERT_OK_POSITIVE(link_queue_request_full(
+                        link,
+                        REQUEST_TYPE_ADDRESS,
+                        addr,
+                        /* free_func= */ NULL,
+                        trivial_hash_func,
+                        trivial_compare_func,
+                        test_address_request_never_called,
+                        /* counter= */ NULL,
+                        /* netlink_handler= */ NULL,
+                        ret));
+}
+
+static Link* test_link_new(Manager *manager, int ifindex, const char *ifname) {
+        Link *link;
+
+        ASSERT_NOT_NULL(link = new(Link, 1));
+        *link = (Link) {
+                .n_ref = 1,
+                .manager = manager,
+                .ifindex = ifindex,
+                .ifname = ASSERT_NOT_NULL(strdup(ifname)),
+                .state = LINK_STATE_UNMANAGED,
+                .automatic_reconfigure_ratelimit = {
+                        .interval = USEC_INFINITY,
+                        .burst = 1,
+                },
+        };
+        return link;
+}
+
+static int test_post_handler(sd_event_source *s, void *userdata) {
+        Manager *manager = ASSERT_PTR(userdata);
+
+        ASSERT_OK(manager_process_requests(manager));
+        return 0;
+}
+
+static int test_noop_defer_handler(sd_event_source *s, void *userdata) {
+        return 0;
+}
+
+TEST(request_dispatch_requeue) {
+        _cleanup_(manager_freep) Manager *manager = NULL;
+        RequestDispatchTest followup1 = {}, followup2 = {}, followup4 = {};
+        /* Exercise self-detach + requeue both mid-list (self_detach) and at the tail (followup3). */
+        RequestDispatchTest followup3 = { .requeue = &followup4, .self_detach = true };
+        RequestDispatchTest first = { .requeue = &followup1 };
+        RequestDispatchTest second = { .requeue = &followup2 };
+        RequestDispatchTest self_detach = { .requeue = &followup3, .self_detach = true };
+
+        ASSERT_OK(manager_new(&manager, /* test_mode= */ true));
+        first.manager = second.manager = self_detach.manager = followup3.manager = manager;
+
+        queue_dispatch_test(manager, &first, /* ret= */ NULL);
+        queue_dispatch_test(manager, &second, /* ret= */ NULL);
+        queue_dispatch_test(manager, &self_detach, /* ret= */ NULL);
+
+        ASSERT_OK_ZERO(manager_process_requests(manager));
+        ASSERT_EQ(first.calls, 1U);
+        ASSERT_EQ(second.calls, 1U);
+        ASSERT_EQ(self_detach.calls, 1U);
+        ASSERT_EQ(followup1.calls, 1U);
+        ASSERT_EQ(followup2.calls, 1U);
+        ASSERT_EQ(followup3.calls, 1U);
+        ASSERT_EQ(followup4.calls, 1U);
+        ASSERT_TRUE(set_isempty(manager->request_queue));
+        ASSERT_NULL(manager->pending_requests);
+        ASSERT_NULL(manager->pending_requests_tail);
+}
+
+TEST(request_dispatch_cancel_pending) {
+        _cleanup_(manager_freep) Manager *manager = NULL;
+        RequestDispatchTest blocked = { .blocked = true }, cancel[8] = {}, canceled[8] = {};
+        RequestDispatchTest last = {}, tail_canceled = {}, cancel_head = {};
+        Request *blocked_req = NULL;
+
+        ASSERT_OK(manager_new(&manager, /* test_mode= */ true));
+        queue_dispatch_test(manager, &blocked, &blocked_req);
+        for (size_t i = 0; i < ELEMENTSOF(cancel); i++) {
+                queue_dispatch_test(manager, &cancel[i], /* ret= */ NULL);
+                queue_dispatch_test(manager, &canceled[i], &cancel[i].cancel);
+        }
+        queue_dispatch_test(manager, &last, /* ret= */ NULL);
+        queue_dispatch_test(manager, &tail_canceled, &last.cancel);
+
+        ASSERT_OK_POSITIVE(manager_process_requests(manager));
+        ASSERT_EQ(blocked.calls, 1U);
+        for (size_t i = 0; i < ELEMENTSOF(cancel); i++) {
+                ASSERT_EQ(cancel[i].calls, 1U);
+                ASSERT_EQ(canceled[i].calls, 0U);
+        }
+        ASSERT_EQ(last.calls, 1U);
+        ASSERT_EQ(tail_canceled.calls, 0U);
+        ASSERT_EQ(set_size(manager->request_queue), 1U);
+        ASSERT_PTR_EQ(manager->pending_requests, manager->pending_requests_tail);
+
+        ASSERT_OK_ZERO(manager_process_requests(manager));
+        ASSERT_EQ(blocked.calls, 2U);
+
+        /* Cancelling an already-visited head request leaves pending_requests empty and must not
+         * ask for an empty retry pass. */
+        cancel_head.cancel = blocked_req;
+        queue_dispatch_test(manager, &cancel_head, /* ret= */ NULL);
+        ASSERT_OK_ZERO(manager_process_requests(manager));
+        ASSERT_EQ(blocked.calls, 3U);
+        ASSERT_EQ(cancel_head.calls, 1U);
+        ASSERT_TRUE(set_isempty(manager->request_queue));
+        ASSERT_NULL(manager->pending_requests);
+        ASSERT_NULL(manager->pending_requests_tail);
+}
+
+TEST(request_dispatch_synchronous_completion) {
+        _cleanup_(manager_freep) Manager *manager = NULL;
+        RequestDispatchTest step3 = { .blocked = true };
+        RequestDispatchTest step2 = { .blocked = true, .unblock = &step3 };
+        RequestDispatchTest step1 = { .unblock = &step2 };
+        int enabled = 0;
+
+        ASSERT_OK(manager_new(&manager, /* test_mode= */ true));
+        ASSERT_OK(sd_event_new(&manager->event));
+        ASSERT_OK(sd_event_add_post(manager->event, /* ret= */ NULL, test_post_handler, manager));
+        ASSERT_OK(sd_event_add_defer(
+                        manager->event, /* ret= */ NULL, test_noop_defer_handler, /* userdata= */ NULL));
+
+        queue_dispatch_test(manager, &step3, /* ret= */ NULL);
+        queue_dispatch_test(manager, &step2, /* ret= */ NULL);
+        queue_dispatch_test(manager, &step1, /* ret= */ NULL);
+
+        /* Verify that the oneshot defer retry event source drives multi-pass synchronous chains
+         * across post-handler turns without any external I/O wakeup. */
+        for (unsigned i = 0; i < 16; i++) {
+                int r = sd_event_run(manager->event, /* timeout= */ 0);
+                ASSERT_OK(r);
+                if (r == 0)
+                        break;
+        }
+
+        ASSERT_EQ(step1.calls, 1U);
+        ASSERT_EQ(step2.calls, 2U);
+        ASSERT_EQ(step3.calls, 3U);
+        ASSERT_TRUE(set_isempty(manager->request_queue));
+        ASSERT_NOT_NULL(manager->request_retry_event_source);
+        ASSERT_OK(sd_event_source_get_enabled(manager->request_retry_event_source, &enabled));
+        ASSERT_EQ(enabled, SD_EVENT_OFF);
+}
+
+TEST(request_dispatch_failure) {
+        _cleanup_(manager_freep) Manager *manager = NULL;
+        RequestDispatchTest parked = { .blocked = true };
+        RequestDispatchTest failing = { .fail = true };
+        RequestDispatchTest normal = {};
+
+        ASSERT_OK(manager_new(&manager, /* test_mode= */ true));
+        queue_dispatch_test(manager, &parked, /* ret= */ NULL);
+        queue_dispatch_test(manager, &failing, /* ret= */ NULL);
+        queue_dispatch_test(manager, &normal, /* ret= */ NULL);
+
+        ASSERT_OK_POSITIVE(manager_process_requests(manager));
+        ASSERT_EQ(failing.calls, 1U);
+        ASSERT_EQ(normal.calls, 1U);
+        ASSERT_EQ(parked.calls, 1U);
+        ASSERT_OK_ZERO(manager_process_requests(manager));
+        ASSERT_EQ(parked.calls, 2U);
+        ASSERT_EQ(set_size(manager->request_queue), 1U);
+}
+
+TEST(request_dispatch_link_failure) {
+        _cleanup_(manager_freep) Manager *manager = NULL;
+        _cleanup_(link_unrefp) Link *link1 = NULL, *link2 = NULL;
+        RequestDispatchTest parked = { .blocked = true };
+        RequestDispatchTest failing = { .fail = true };
+        RequestDispatchTest link2_normal = {};
+
+        ASSERT_OK(manager_new(&manager, /* test_mode= */ true));
+        ASSERT_OK(sd_event_new(&manager->event));
+        ASSERT_OK(sd_netlink_open(&manager->rtnl));
+        link1 = test_link_new(manager, INT_MAX - 1, "test1");
+        link2 = test_link_new(manager, INT_MAX, "test2");
+
+        /* Failure on link1 triggers link_enter_failed(link1) without aborting dispatch for link2. */
+        queue_link_dispatch_test(link2, &parked, /* ret= */ NULL);
+        queue_link_dispatch_test(link1, &failing, /* ret= */ NULL);
+        queue_link_dispatch_test(link2, &link2_normal, /* ret= */ NULL);
+
+        ASSERT_NOT_NULL(link1->requests);
+        ASSERT_PTR_EQ(link1->requests, link1->requests_tail);
+        ASSERT_NOT_NULL(link2->requests);
+        ASSERT_NOT_NULL(link2->requests_tail);
+
+        ASSERT_OK_POSITIVE(manager_process_requests(manager));
+        ASSERT_EQ(failing.calls, 1U);
+        ASSERT_EQ(link2_normal.calls, 1U);
+        ASSERT_EQ(parked.calls, 1U);
+        ASSERT_OK_ZERO(manager_process_requests(manager));
+        ASSERT_EQ(parked.calls, 2U);
+        ASSERT_EQ(link1->state, LINK_STATE_INITIALIZED);
+        ASSERT_NULL(link1->requests);
+        ASSERT_NULL(link1->requests_tail);
+        ASSERT_NOT_NULL(link2->requests);
+        ASSERT_PTR_EQ(link2->requests, link2->requests_tail);
+        ASSERT_EQ(set_size(manager->request_queue), 1U);
+
+        /* Drain the async RTM_GETLINK sent by link_reconfigure() while manager is still alive. */
+        ASSERT_EQ(netlink_get_reply_callback_count(manager->rtnl), 1U);
+        ASSERT_OK_POSITIVE(sd_netlink_wait(manager->rtnl, 5 * USEC_PER_SEC));
+        ASSERT_OK_POSITIVE(sd_netlink_process(manager->rtnl, /* ret= */ NULL));
+        ASSERT_EQ(netlink_get_reply_callback_count(manager->rtnl), 0U);
+        ASSERT_EQ(link1->state, LINK_STATE_FAILED);
+
+        /* Once ratelimited, link_enter_failed(link1) synchronously runs link_stop_engines() ->
+         * ndisc_flush() -> link_drop_requests(link1, NETWORK_CONFIG_SOURCE_NDISC), advancing the
+         * cursor past link1's NDisc request mid-pass without aborting link2. */
+        link1->state = LINK_STATE_CONFIGURING;
+        RequestDispatchTest failing_ratelimited = { .fail = true };
+        RequestDispatchTest link2_after_ratelimit = {};
+        Address ndisc_dropped = { .n_ref = 1, .family = AF_INET6, .source = NETWORK_CONFIG_SOURCE_NDISC };
+
+        queue_link_dispatch_test(link1, &failing_ratelimited, /* ret= */ NULL);
+        queue_link_address_stub(link1, &ndisc_dropped, /* ret= */ NULL);
+        queue_link_dispatch_test(link2, &link2_after_ratelimit, /* ret= */ NULL);
+
+        ASSERT_OK_POSITIVE(manager_process_requests(manager));
+        ASSERT_EQ(failing_ratelimited.calls, 1U);
+        ASSERT_EQ(link2_after_ratelimit.calls, 1U);
+        ASSERT_EQ(link1->state, LINK_STATE_FAILED);
+        ASSERT_NULL(link1->requests);
+        ASSERT_NULL(link1->requests_tail);
+        ASSERT_OK_ZERO(manager_process_requests(manager));
+        ASSERT_EQ(parked.calls, 4U);
+
+        /* Selective per-source link_drop_requests() must preserve remaining head/tail links. */
+        Address static_head = { .n_ref = 1, .family = AF_INET6, .source = NETWORK_CONFIG_SOURCE_STATIC };
+        Address ndisc_mid = { .n_ref = 1, .family = AF_INET6, .source = NETWORK_CONFIG_SOURCE_NDISC };
+        Address dhcp4_keep = { .n_ref = 1, .family = AF_INET6, .source = NETWORK_CONFIG_SOURCE_DHCP4 };
+        Address ndisc_tail = { .n_ref = 1, .family = AF_INET6, .source = NETWORK_CONFIG_SOURCE_NDISC };
+        Request *req_head = NULL, *req_keep = NULL;
+
+        queue_link_address_stub(link1, &static_head, &req_head);
+        queue_link_address_stub(link1, &ndisc_mid, /* ret= */ NULL);
+        queue_link_address_stub(link1, &dhcp4_keep, &req_keep);
+        queue_link_address_stub(link1, &ndisc_tail, /* ret= */ NULL);
+
+        ASSERT_OK(link_drop_requests(link1, NETWORK_CONFIG_SOURCE_NDISC));
+        ASSERT_PTR_EQ(link1->requests, req_head);
+        ASSERT_PTR_EQ(link1->requests_tail, req_keep);
+        ASSERT_PTR_EQ(req_head->requests_by_link_next, req_keep);
+        ASSERT_NULL(req_keep->requests_by_link_next);
+        ASSERT_OK(link_drop_requests(link1, _NETWORK_CONFIG_SOURCE_INVALID));
+        ASSERT_NULL(link1->requests);
+        ASSERT_NULL(link1->requests_tail);
+
+        /* Dropping all requests on link1 mid-pass detaches both in-flight waiting_reply requests
+         * and pending requests, advancing the cursor past link1's entries without touching link2. */
+        RequestDispatchTest link1_async = { .manager = manager, .send_async = true };
+        RequestDispatchTest dropper = { .drop_link = true };
+        RequestDispatchTest link1_dropped1 = {}, link1_dropped2 = {};
+        RequestDispatchTest link2_after = {};
+
+        queue_link_dispatch_test(link1, &link1_async, /* ret= */ NULL);
+        queue_link_dispatch_test(link1, &dropper, /* ret= */ NULL);
+        queue_link_dispatch_test(link1, &link1_dropped1, /* ret= */ NULL);
+        queue_link_dispatch_test(link1, &link1_dropped2, /* ret= */ NULL);
+        queue_link_dispatch_test(link2, &link2_after, /* ret= */ NULL);
+
+        ASSERT_OK_POSITIVE(manager_process_requests(manager));
+        ASSERT_EQ(link1_async.calls, 1U);
+        ASSERT_EQ(dropper.calls, 1U);
+        ASSERT_EQ(link1_dropped1.calls, 0U);
+        ASSERT_EQ(link1_dropped2.calls, 0U);
+        ASSERT_EQ(link2_after.calls, 1U);
+        ASSERT_OK_ZERO(manager_process_requests(manager));
+        ASSERT_EQ(parked.calls, 6U);
+        ASSERT_EQ(netlink_get_reply_callback_count(manager->rtnl), 0U);
+        ASSERT_NULL(link1->requests);
+        ASSERT_NULL(link1->requests_tail);
+        ASSERT_NOT_NULL(link2->requests);
+        ASSERT_PTR_EQ(link2->requests, link2->requests_tail);
+        ASSERT_EQ(set_size(manager->request_queue), 1U);
+
+        ASSERT_OK(link_drop_requests(link2, _NETWORK_CONFIG_SOURCE_INVALID));
+        ASSERT_NULL(link2->requests);
+        ASSERT_NULL(link2->requests_tail);
+        ASSERT_TRUE(set_isempty(manager->request_queue));
+        ASSERT_NULL(manager->pending_requests);
+        ASSERT_NULL(manager->pending_requests_tail);
+}
+
+TEST(request_dispatch_reply_threshold) {
+        _cleanup_(manager_freep) Manager *manager = NULL;
+        RequestDispatchTest parked = { .blocked = true };
+        RequestDispatchTest trigger_retry = {};
+        RequestDispatchTest async_reqs[REPLY_CALLBACK_COUNT_THRESHOLD] = {};
+        RequestDispatchTest after_threshold = {};
+
+        ASSERT_OK(manager_new(&manager, /* test_mode= */ true));
+        ASSERT_OK(sd_event_new(&manager->event));
+        ASSERT_OK(sd_netlink_open(&manager->rtnl));
+
+        queue_dispatch_test(manager, &parked, /* ret= */ NULL);
+        queue_dispatch_test(manager, &trigger_retry, /* ret= */ NULL);
+        for (size_t i = 0; i < ELEMENTSOF(async_reqs); i++) {
+                async_reqs[i].manager = manager;
+                async_reqs[i].send_async = true;
+                async_reqs[i].async_ifindex = INT_MAX;
+                queue_dispatch_test(manager, &async_reqs[i], /* ret= */ NULL);
+        }
+        queue_dispatch_test(manager, &after_threshold, /* ret= */ NULL);
+
+        /* Must stop cleanly once the reply callback threshold is reached, without arming the
+         * defer retry source even though a previous synchronous completion detached. */
+        ASSERT_OK_ZERO(manager_process_requests(manager));
+        ASSERT_NULL(manager->request_retry_event_source);
+        ASSERT_EQ(parked.calls, 1U);
+        ASSERT_EQ(trigger_retry.calls, 1U);
+        for (size_t i = 0; i < ELEMENTSOF(async_reqs); i++)
+                ASSERT_EQ(async_reqs[i].calls, 1U);
+        ASSERT_EQ(after_threshold.calls, 0U);
+        ASSERT_EQ(netlink_get_reply_callback_count(manager->rtnl), REPLY_CALLBACK_COUNT_THRESHOLD);
+
+        test_drain_replies(manager->rtnl);
+
+        ASSERT_OK_POSITIVE(manager_process_requests(manager));
+        ASSERT_NOT_NULL(manager->request_retry_event_source);
+        ASSERT_OK_POSITIVE(sd_event_source_get_enabled(manager->request_retry_event_source, /* ret= */ NULL));
+        ASSERT_EQ(after_threshold.calls, 1U);
+        ASSERT_EQ(parked.calls, 2U);
+        ASSERT_OK_ZERO(manager_process_requests(manager));
+        ASSERT_OK_ZERO(sd_event_source_get_enabled(manager->request_retry_event_source, /* ret= */ NULL));
+        ASSERT_EQ(parked.calls, 3U);
+        ASSERT_EQ(set_size(manager->request_queue), 1U);
+}
+
+TEST(request_dispatch_remove_before_next) {
+        _cleanup_(manager_freep) Manager *manager = NULL;
+        RequestDispatchTest first = { .queue_remove = true };
+        RequestDispatchTest second = { .expect_remove_empty = true };
+        RequestDispatchTest tail_remove = { .queue_remove = true };
+        RequestDispatchTest remove_batch[REPLY_CALLBACK_COUNT_THRESHOLD + 1] = {};
+        RequestDispatchTest blocked_by_remove = {};
+
+        ASSERT_OK(manager_new(&manager, /* test_mode= */ true));
+        ASSERT_OK(sd_netlink_open(&manager->rtnl));
+        first.manager = tail_remove.manager = manager;
+
+        queue_dispatch_test(manager, &first, /* ret= */ NULL);
+        queue_dispatch_test(manager, &second, /* ret= */ NULL);
+        queue_dispatch_test(manager, &tail_remove, /* ret= */ NULL);
+
+        /* Remove requests queued both mid-pass and by the final request must be sent immediately. */
+        ASSERT_OK_ZERO(manager_process_requests(manager));
+        ASSERT_EQ(first.calls, 1U);
+        ASSERT_EQ(second.calls, 1U);
+        ASSERT_EQ(tail_remove.calls, 1U);
+        ASSERT_TRUE(set_isempty(manager->request_queue));
+        ASSERT_TRUE(ordered_set_isempty(manager->remove_request_queue));
+        ASSERT_EQ(netlink_get_reply_callback_count(manager->rtnl), 2U);
+
+        test_drain_replies(manager->rtnl);
+        ASSERT_TRUE(first.remove_handled);
+        ASSERT_TRUE(tail_remove.remove_handled);
+
+        /* When remove_request_queue hits REPLY_CALLBACK_COUNT_THRESHOLD and cannot be fully
+         * drained, pending requests must wait until replies make room for the remaining removes. */
+        for (size_t i = 0; i < ELEMENTSOF(remove_batch); i++) {
+                _cleanup_(sd_netlink_message_unrefp) sd_netlink_message *m =
+                        test_new_getlink(manager->rtnl, INT_MAX);
+
+                ASSERT_OK_POSITIVE(remove_request_add(
+                                manager,
+                                /* link= */ NULL,
+                                &remove_batch[i],
+                                /* unref_func= */ NULL,
+                                manager->rtnl,
+                                m,
+                                test_remove_request_handler));
+        }
+        queue_dispatch_test(manager, &blocked_by_remove, /* ret= */ NULL);
+
+        ASSERT_OK_ZERO(manager_process_requests(manager));
+        ASSERT_EQ(blocked_by_remove.calls, 0U);
+        ASSERT_EQ(ordered_set_size(manager->remove_request_queue), 1U);
+        ASSERT_EQ(netlink_get_reply_callback_count(manager->rtnl), REPLY_CALLBACK_COUNT_THRESHOLD);
+
+        test_drain_replies(manager->rtnl);
+
+        ASSERT_OK_ZERO(manager_process_requests(manager));
+        ASSERT_EQ(blocked_by_remove.calls, 1U);
+        ASSERT_TRUE(ordered_set_isempty(manager->remove_request_queue));
+        ASSERT_TRUE(set_isempty(manager->request_queue));
+
+        test_drain_replies(manager->rtnl);
+        for (size_t i = 0; i < ELEMENTSOF(remove_batch); i++)
+                ASSERT_TRUE(remove_batch[i].remove_handled);
+}
+
+TEST(request_dispatch_waiting_reply_skipped) {
+        _cleanup_(manager_freep) Manager *manager = NULL;
+        RequestDispatchTest async_req = { .send_async = true };
+        RequestDispatchTest sync_req = {};
+        Request *orig_req = NULL, *dup_req = NULL;
+        unsigned counter = 0;
+
+        ASSERT_OK(manager_new(&manager, /* test_mode= */ true));
+        ASSERT_OK(sd_netlink_open(&manager->rtnl));
+        async_req.manager = manager;
+
+        ASSERT_OK_POSITIVE(manager_queue_request_full(
+                        manager,
+                        REQUEST_TYPE_ADDRESS_LABEL,
+                        &async_req,
+                        /* free_func= */ NULL,
+                        trivial_hash_func,
+                        trivial_compare_func,
+                        test_request_dispatch,
+                        &counter,
+                        /* netlink_handler= */ NULL,
+                        &orig_req));
+        ASSERT_EQ(counter, 1U);
+        queue_dispatch_test(manager, &sync_req, /* ret= */ NULL);
+
+        ASSERT_OK_ZERO(manager_process_requests(manager));
+        ASSERT_EQ(async_req.calls, 1U);
+        ASSERT_EQ(sync_req.calls, 1U);
+        ASSERT_EQ(set_size(manager->request_queue), 1U);
+        ASSERT_NULL(manager->pending_requests);
+        ASSERT_NULL(manager->pending_requests_tail);
+
+        /* Duplicate request while waiting_reply must deduplicate without re-entering pending_requests. */
+        ASSERT_OK_ZERO(manager_queue_request_full(
+                        manager,
+                        REQUEST_TYPE_ADDRESS_LABEL,
+                        &async_req,
+                        /* free_func= */ NULL,
+                        trivial_hash_func,
+                        trivial_compare_func,
+                        test_request_dispatch,
+                        &counter,
+                        /* netlink_handler= */ NULL,
+                        &dup_req));
+        ASSERT_PTR_EQ(dup_req, orig_req);
+        ASSERT_EQ(counter, 1U);
+        ASSERT_NULL(manager->pending_requests);
+
+        /* Re-running dispatch must not revisit requests waiting for a netlink reply. */
+        ASSERT_OK_ZERO(manager_process_requests(manager));
+        ASSERT_EQ(async_req.calls, 1U);
+
+        ASSERT_OK(sd_netlink_wait(manager->rtnl, /* timeout= */ 0));
+        ASSERT_OK_POSITIVE(sd_netlink_process(manager->rtnl, /* ret= */ NULL));
+        ASSERT_EQ(counter, 0U);
+        ASSERT_TRUE(set_isempty(manager->request_queue));
+
+        /* Once the reply has been handled and detached, the same key can be queued again. */
+        queue_dispatch_test(manager, &async_req, /* ret= */ NULL);
+        ASSERT_OK_ZERO(manager_process_requests(manager));
+        ASSERT_EQ(async_req.calls, 2U);
+        ASSERT_TRUE(set_isempty(manager->request_queue));
 }
 
 TEST(manager_enumerate) {

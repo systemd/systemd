@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #pragma once
 
+#include "list.h"
 #include "netif-sriov.h"
 #include "networkd-forward.h"
+
+#define REPLY_CALLBACK_COUNT_THRESHOLD 128U
 
 typedef int (*request_process_func_t)(Request *req, Link *link, void *userdata);
 typedef int (*request_netlink_handler_t)(sd_netlink *nl, sd_netlink_message *m, Request *req, Link *link, void *userdata);
@@ -59,6 +62,8 @@ typedef struct Request {
         Link *link; /* can be NULL */
 
         RequestType type;
+        LIST_FIELDS(Request, pending_requests);
+        LIST_FIELDS(Request, requests_by_link);
 
         /* Target object, e.g. Address, Route, NetDev, and so on. */
         void *userdata;
@@ -76,9 +81,8 @@ typedef struct Request {
         /* incremented when requested, decremented when request is completed or failed. */
         unsigned *counter;
         /* called in netlink handler, the 'counter' is decremented before this is called.
-         * If this is specified, then the 'process' function must increment the reference of this
-         * request, and pass this request to the netlink_call_async(), and set the destroy function
-         * to the slot. */
+         * If this is specified, then the 'process' function must send the netlink message via
+         * request_call_netlink_async(). */
         request_netlink_handler_t netlink_handler;
         sd_netlink_slot *netlink_slot;
 

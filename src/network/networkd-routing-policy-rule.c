@@ -16,7 +16,6 @@
 #include "networkd-route-util.h"
 #include "networkd-routing-policy-rule.h"
 #include "networkd-util.h"
-#include "ordered-set.h"
 #include "parse-util.h"
 #include "set.h"
 #include "siphash24.h"
@@ -410,7 +409,7 @@ static int routing_policy_rule_get_request(Manager *m, const RoutingPolicyRule *
         assert(IN_SET(family, AF_INET, AF_INET6));
 
         if (in->priority_set && in->family != AF_UNSPEC) {
-                req = ordered_set_get(
+                req = set_get(
                         m->request_queue,
                         &(Request) {
                                 .type = REQUEST_TYPE_ROUTING_POLICY_RULE,
@@ -426,7 +425,7 @@ static int routing_policy_rule_get_request(Manager *m, const RoutingPolicyRule *
                 return 0;
         }
 
-        ORDERED_SET_FOREACH(req, m->request_queue) {
+        SET_FOREACH(req, m->request_queue) {
 
                 if (req->type != REQUEST_TYPE_ROUTING_POLICY_RULE)
                         continue;
@@ -489,7 +488,7 @@ static int routing_policy_rule_acquire_priority(Manager *manager, RoutingPolicyR
         }
 
         Request *req;
-        ORDERED_SET_FOREACH(req, manager->request_queue) {
+        SET_FOREACH(req, manager->request_queue) {
                 if (req->type != REQUEST_TYPE_ROUTING_POLICY_RULE)
                         continue;
 

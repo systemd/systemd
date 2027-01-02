@@ -24,7 +24,6 @@
 #include "networkd-manager.h"
 #include "networkd-network.h"
 #include "networkd-queue.h"
-#include "ordered-set.h"
 #include "parse-util.h"
 #include "pie.h"
 #include "qdisc.h"
@@ -270,7 +269,7 @@ static int qdisc_get_request(Link *link, const QDisc *qdisc, Request **ret) {
         assert(link->manager);
         assert(qdisc);
 
-        req = ordered_set_get(
+        req = set_get(
                         link->manager->request_queue,
                         &(Request) {
                                 .link = link,
