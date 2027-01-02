@@ -21,13 +21,13 @@
 #include "fileio.h"
 #include "fs-util.h"
 #include "hashmap.h"
+#include "label-util.h"
 #include "log.h"
 #include "mountpoint-util.h"
 #include "nulstr-util.h"
 #include "path-util.h"
 #include "recurse-dir.h"
 #include "rm-rf.h"
-#include "selinux-util.h"
 #include "signal-util.h"
 #include "stat-util.h"
 #include "stdio-util.h"
@@ -1663,13 +1663,20 @@ int copy_file_atomic_at_full(
         assert(!FLAGS_SET(copy_flags, COPY_LOCK_BSD));
 
         if (copy_flags & COPY_MAC_CREATE) {
-                r = mac_selinux_create_file_prepare_at(dir_fdt, to, S_IFREG, /* label_context= */ NULL);
+                r = label_ops_pre(dir_fdt, to, S_IFREG, /* label_context= */ NULL);
                 if (r < 0)
                         return r;
         }
         fdt = open_tmpfile_linkable_at(dir_fdt, to, O_WRONLY, &t);
-        if (copy_flags & COPY_MAC_CREATE)
-                mac_selinux_create_file_clear();
+        if (copy_flags & COPY_MAC_CREATE) {
+                r = label_ops_post(
+                                fdt >= 0 ? fdt : dir_fdt,
+                                fdt >= 0 ? NULL : to,
+                                /* created= */ fdt >= 0,
+                                /* label_context= */ NULL);
+                if (fdt >= 0 && r < 0)
+                        return r;
+        }
         if (fdt < 0)
                 return fdt;
 
