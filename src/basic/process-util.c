@@ -1566,12 +1566,89 @@ static int fork_flags_to_signal(ForkFlags flags) {
                                                  SIGKILL;
 }
 
-int pidref_safe_fork_full(
+static void fork_setup_stdio(const int stdio_fds[3], ForkFlags flags, int prio) {
+        int r;
+
+        /* Invoked in the child, exits on failure */
+
+        if (flags & FORK_REARRANGE_STDIO) {
+                if (stdio_fds) {
+                        r = rearrange_stdio(stdio_fds[0], stdio_fds[1], stdio_fds[2]);
+                        if (r < 0) {
+                                log_full_errno(prio, r, "Failed to rearrange stdio fds: %m");
+                                _exit(EXIT_FAILURE);
+                        }
+
+                        /* Turn off O_NONBLOCK on the fdio fds, in case it was left on */
+                        stdio_disable_nonblock();
+                } else {
+                        r = make_null_stdio();
+                        if (r < 0) {
+                                log_full_errno(prio, r, "Failed to connect stdin/stdout to /dev/null: %m");
+                                _exit(EXIT_FAILURE);
+                        }
+                }
+        } else if (flags & FORK_STDOUT_TO_STDERR) {
+                if (dup2(STDERR_FILENO, STDOUT_FILENO) < 0) {
+                        log_full_errno(prio, errno, "Failed to connect stdout to stderr: %m");
+                        _exit(EXIT_FAILURE);
+                }
+        }
+}
+
+/* The namespaces a child shall join right after being forked off. Note that there's no PID namespace here, since
+ * joining one only has an effect on the children of the calling process. */
+typedef struct ForkNamespaces {
+        int mntns_fd;
+        int netns_fd;
+        int userns_fd;
+        int root_fd;
+        NamespaceEnterFlags flags;
+        int *errno_pipe_fd; /* Pipe to report failures to join to the parent. Closed in the child. */
+} ForkNamespaces;
+
+static void fork_join_namespaces(const ForkNamespaces *namespaces, ForkFlags flags, int prio) {
+        int r;
+
+        assert(namespaces);
+
+        /* Invoked in the child, exits on failure */
+
+        namespaces->errno_pipe_fd[0] = safe_close(namespaces->errno_pipe_fd[0]);
+
+        r = namespace_enter_full(
+                        /* pidns_fd= */ -EBADF,
+                        namespaces->mntns_fd,
+                        namespaces->netns_fd,
+                        namespaces->userns_fd,
+                        namespaces->root_fd,
+                        namespaces->flags);
+        if (r < 0) {
+                log_full_errno(prio, r, "Failed to join namespace: %m");
+                report_errno_and_exit(namespaces->errno_pipe_fd[1], r);
+        }
+
+        /* New namespaces must be created from within the namespaces we joined, hence we cannot do this already
+         * when forking. */
+        int unshare_flags =
+                (FLAGS_SET(flags, FORK_NEW_MOUNTNS) ? CLONE_NEWNS : 0) |
+                (FLAGS_SET(flags, FORK_NEW_USERNS) ? CLONE_NEWUSER : 0) |
+                (FLAGS_SET(flags, FORK_NEW_NETNS) ? CLONE_NEWNET : 0);
+        if (unshare_flags != 0 && unshare(unshare_flags) < 0) {
+                r = log_full_errno(prio, errno, "Failed to create namespaces: %m");
+                report_errno_and_exit(namespaces->errno_pipe_fd[1], r);
+        }
+
+        namespaces->errno_pipe_fd[1] = safe_close(namespaces->errno_pipe_fd[1]);
+}
+
+static int fork_internal(
                 const char *name,
                 const int stdio_fds[3],
                 int except_fds[],
                 size_t n_except_fds,
                 ForkFlags flags,
+                const ForkNamespaces *namespaces,
                 PidRef *ret) {
 
         pid_t original_pid, pid;
@@ -1586,6 +1663,7 @@ int pidref_safe_fork_full(
                (flags & (FORK_WAIT|FORK_DEATHSIG_SIGTERM|FORK_DEATHSIG_SIGINT|FORK_DEATHSIG_SIGKILL)) == 0);
         /* pack_fds() moves the fds with O_CLOEXEC set */
         assert(!FLAGS_SET(flags, FORK_PACK_FDS) || FLAGS_SET(flags, FORK_CLOEXEC_OFF));
+        assert(!namespaces || (flags & (FORK_DETACH|FORK_NEW_PIDNS)) == 0);
 
         /* A wrapper around fork(), that does a couple of important initializations in addition to mere
          * forking. If provided, ret is initialized in both the parent and the child process, both times
@@ -1681,7 +1759,7 @@ int pidref_safe_fork_full(
                 }
         }
 
-        if ((flags & (FORK_NEW_MOUNTNS|FORK_NEW_USERNS|FORK_NEW_NETNS|FORK_NEW_PIDNS)) != 0)
+        if (!namespaces && (flags & (FORK_NEW_MOUNTNS|FORK_NEW_USERNS|FORK_NEW_NETNS|FORK_NEW_PIDNS)) != 0)
                 pid = raw_clone(SIGCHLD|
                                 (FLAGS_SET(flags, FORK_NEW_MOUNTNS) ? CLONE_NEWNS : 0) |
                                 (FLAGS_SET(flags, FORK_NEW_USERNS) ? CLONE_NEWUSER : 0) |
@@ -1786,6 +1864,17 @@ int pidref_safe_fork_full(
         if (!FLAGS_SET(flags, FORK_ALLOW_DLOPEN))
                 block_dlopen();
 
+        if (namespaces) {
+                /* Set up stdio before joining, since this might open /dev/null, and we want the one of the
+                 * host. */
+                fork_setup_stdio(stdio_fds, flags, prio);
+                flags &= ~(FORK_REARRANGE_STDIO|FORK_STDOUT_TO_STDERR);
+
+                /* Do everything else after joining, in particular the death signal, since the kernel resets
+                 * it when we change UIDs. */
+                fork_join_namespaces(namespaces, flags, prio);
+        }
+
         if (flags & (FORK_DEATHSIG_SIGTERM|FORK_DEATHSIG_SIGINT|FORK_DEATHSIG_SIGKILL)) {
                 r = prctl_safe(PR_SET_PDEATHSIG, fork_flags_to_signal(flags), 0, 0, 0);
                 if (r < 0) {
@@ -1851,29 +1940,7 @@ int pidref_safe_fork_full(
                 }
         }
 
-        if (flags & FORK_REARRANGE_STDIO) {
-                if (stdio_fds) {
-                        r = rearrange_stdio(stdio_fds[0], stdio_fds[1], stdio_fds[2]);
-                        if (r < 0) {
-                                log_full_errno(prio, r, "Failed to rearrange stdio fds: %m");
-                                _exit(EXIT_FAILURE);
-                        }
-
-                        /* Turn off O_NONBLOCK on the fdio fds, in case it was left on */
-                        stdio_disable_nonblock();
-                } else {
-                        r = make_null_stdio();
-                        if (r < 0) {
-                                log_full_errno(prio, r, "Failed to connect stdin/stdout to /dev/null: %m");
-                                _exit(EXIT_FAILURE);
-                        }
-                }
-        } else if (flags & FORK_STDOUT_TO_STDERR) {
-                if (dup2(STDERR_FILENO, STDOUT_FILENO) < 0) {
-                        log_full_errno(prio, errno, "Failed to connect stdout to stderr: %m");
-                        _exit(EXIT_FAILURE);
-                }
-        }
+        fork_setup_stdio(stdio_fds, flags, prio);
 
         if (flags & FORK_CLOSE_ALL_FDS) {
                 /* Close the logs here in case it got reopened above, as close_all_fds() would close them for us */
@@ -1943,6 +2010,17 @@ int pidref_safe_fork_full(
         return 0;
 }
 
+int pidref_safe_fork_full(
+                const char *name,
+                const int stdio_fds[3],
+                int except_fds[],
+                size_t n_except_fds,
+                ForkFlags flags,
+                PidRef *ret) {
+
+        return fork_internal(name, stdio_fds, except_fds, n_except_fds, flags, /* namespaces= */ NULL, ret);
+}
+
 int namespace_fork_full(
                 const char *outer_name,
                 const char *inner_name,
@@ -1962,16 +2040,23 @@ int namespace_fork_full(
         _cleanup_close_pair_ int errno_pipe_fd[2] = EBADF_PAIR;
         int r, prio = FLAGS_SET(flags, FORK_LOG) ? LOG_ERR : LOG_DEBUG;
 
-        /* This is much like safe_fork(), but forks twice, and joins the specified namespaces in the middle
-         * process. This ensures that we are fully a member of the destination namespace, with pidns an all, so that
-         * /proc/self/fd works correctly.
+        /* This is much like pidref_safe_fork_full(), but joins the specified namespaces in the child, before
+         * applying the flags.
+         *
+         * Joining a PID namespace only has an effect on the children of the calling process, hence if one is
+         * specified we fork twice, and join the namespaces in the middle process. This ensures that we are
+         * fully a member of the destination namespace, with pidns and all, so that /proc/self/fd works
+         * correctly. The PID returned is the one of the middle process in this case, which propagates the
+         * exit status.
          *
          * TODO: once we can rely on PIDFD_INFO_EXIT, do not keep the middle process around and instead
          * return the pidfd of the inner process for direct tracking. */
 
-        /* Insist on PDEATHSIG being enabled, as the pid returned is the one of the middle man, and otherwise
-         * killing of it won't be propagated to the inner child. */
-        assert((flags & (FORK_DEATHSIG_SIGKILL|FORK_DEATHSIG_SIGTERM|FORK_DEATHSIG_SIGINT)) != 0);
+        bool fork_twice = pidns_fd >= 0 || FLAGS_SET(flags, FORK_NEW_PIDNS);
+
+        /* If we fork twice, insist on PDEATHSIG being enabled, as the pid returned is the one of the middle
+         * man, and otherwise killing of it won't be propagated to the inner child. */
+        assert(!fork_twice || (flags & (FORK_DEATHSIG_SIGKILL|FORK_DEATHSIG_SIGTERM|FORK_DEATHSIG_SIGINT)) != 0);
         assert((flags & (FORK_DETACH|FORK_FREEZE)) == 0);
         assert(!FLAGS_SET(flags, FORK_ALLOW_DLOPEN)); /* never allow loading shared library from another ns */
 
@@ -1979,6 +2064,47 @@ int namespace_fork_full(
         assert_cc(sizeof(int) <= PIPE_BUF);
         if (pipe2(errno_pipe_fd, O_CLOEXEC) < 0)
                 return log_full_errno(prio, errno, "Failed to create pipe: %m");
+
+        if (!fork_twice) {
+                _cleanup_(pidref_done_sigkill_wait) PidRef pidref = PIDREF_NULL;
+
+                r = fork_internal(
+                                inner_name,
+                                stdio_fds,
+                                except_fds, n_except_fds,
+                                flags,
+                                &(const ForkNamespaces) {
+                                        .mntns_fd = mntns_fd,
+                                        .netns_fd = netns_fd,
+                                        .userns_fd = userns_fd,
+                                        .root_fd = root_fd,
+                                        .flags = namespace_flags,
+                                        .errno_pipe_fd = errno_pipe_fd,
+                                },
+                                &pidref);
+                if (r < 0 && !(r == -EPROTO && FLAGS_SET(flags, FORK_WAIT)))
+                        return r;
+                if (r != 0) {
+                        /* Parent */
+                        errno_pipe_fd[1] = safe_close(errno_pipe_fd[1]);
+
+                        /* This waits until the child joined the namespaces, and returns any error that
+                         * happened while doing so. The child logs about failures on its own, no need to
+                         * duplicate here. */
+                        int k = read_errno(errno_pipe_fd[0]);
+                        if (k < 0 && !(k == -EIO && r < 0))
+                                return k;
+                        if (r < 0)
+                                return r;
+                }
+
+                if (ret)
+                        *ret = TAKE_PIDREF(pidref);
+                else
+                        pidref_done(&pidref); /* disarm sigkill_wait */
+
+                return r;
+        }
 
         r = pidref_safe_fork_full(
                         outer_name,
