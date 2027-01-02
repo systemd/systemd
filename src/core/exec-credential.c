@@ -1008,7 +1008,7 @@ static int setup_credentials_plain_dir(
         if (!t)
                 return -ENOMEM;
 
-        r = mkdir_label(t, 0700);
+        r = mkdir_full(t, 0700, MKDIR_LABEL);
         if (r < 0 && r != -EEXIST)
                 return r;
 
@@ -1174,7 +1174,7 @@ int exec_setup_credentials(
         if (!q)
                 return -ENOMEM;
 
-        r = mkdir_label(q, 0755); /* top-level dir: world readable/searchable */
+        r = mkdir_full(q, 0755, MKDIR_LABEL); /* top-level dir: world readable/searchable */
         if (r < 0 && r != -EEXIST)
                 return r;
 
@@ -1182,7 +1182,7 @@ int exec_setup_credentials(
         if (!p)
                 return -ENOMEM;
 
-        r = mkdir_label(p, 0700); /* per-unit dir: private to user */
+        r = mkdir_full(p, 0700, MKDIR_LABEL); /* per-unit dir: private to user */
         if (r < 0 && r != -EEXIST)
                 return r;
 

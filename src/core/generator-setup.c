@@ -16,9 +16,9 @@ int lookup_paths_mkdir_generator(LookupPaths *p) {
         if (!p->generator || !p->generator_early || !p->generator_late)
                 return -EINVAL;
 
-        r = mkdir_p_label(p->generator, 0755);
-        RET_GATHER(r, mkdir_p_label(p->generator_early, 0755));
-        RET_GATHER(r, mkdir_p_label(p->generator_late, 0755));
+        r = mkdir_p_full(p->generator, 0755, MKDIR_LABEL);
+        RET_GATHER(r, mkdir_p_full(p->generator_early, 0755, MKDIR_LABEL));
+        RET_GATHER(r, mkdir_p_full(p->generator_late, 0755, MKDIR_LABEL));
 
         return r;
 }

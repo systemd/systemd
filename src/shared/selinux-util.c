@@ -69,7 +69,7 @@ static int mac_selinux_label_pre(int dir_fd, const char *path, mode_t mode, Labe
         return mac_selinux_create_file_prepare_at(dir_fd, path, mode, label_context);
 }
 
-static int mac_selinux_label_post(int dir_fd, const char *path, bool created, LabelContext *label_context) {
+static int mac_selinux_label_post(int dir_fd, const char *path, const char *label_path, bool created, LabelContext *label_context) {
         if (label_context) {
                 PROTECT_ERRNO;
                 (void) sym_setfscreatecon_raw(/* context= */ NULL);

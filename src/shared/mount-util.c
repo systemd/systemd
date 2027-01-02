@@ -1976,9 +1976,9 @@ int make_mount_point_inode_from_mode(int dir_fd, const char *dest, mode_t source
         assert(dest);
 
         if (S_ISDIR(source_mode))
-                return mkdirat_label(dir_fd, dest, target_mode & 07777, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, /* label_context= */ NULL);
+                return mkdirat_full(dir_fd, dest, target_mode & 07777, MKDIR_LABEL);
         else
-                return RET_NERRNO(mknodat(dir_fd, dest, S_IFREG|(target_mode & 07666), 0)); /* Mask off X bit */
+                return mknodat_full(dir_fd, dest, S_IFREG|(target_mode & 07666), /* dev= */ 0, MKNOD_LABEL); /* Mask off X bit */
 }
 
 int make_mount_point_inode_from_path(const char *source, const char *dest, mode_t access_mode) {

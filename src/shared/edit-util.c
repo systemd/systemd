@@ -209,7 +209,7 @@ static int create_edit_temp_file(EditFile *e, const char *contents, size_t conte
         if (e->temp)
                 return 0;
 
-        r = mkdir_parents_label(e->path, 0755);
+        r = mkdir_parents_full(e->path, 0755, MKDIR_LABEL);
         if (r < 0)
                 return log_error_errno(r, "Failed to create parent directories for '%s': %m", e->path);
 
@@ -446,7 +446,7 @@ static int edit_file_install_one_stdin(EditFile *e, const char *contents, size_t
                 return 0;
 
         if (*fd >= 0) {
-                r = mkdir_parents_label(e->path, 0755);
+                r = mkdir_parents_full(e->path, 0755, MKDIR_LABEL);
                 if (r < 0)
                         return log_error_errno(r, "Failed to create parent directories for '%s': %m", e->path);
 

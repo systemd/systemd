@@ -42,7 +42,7 @@ static int pre_labelling_func(int dir_fd, const char *path, mode_t mode, LabelCo
         return 0;
 }
 
-static int post_labelling_func(int dir_fd, const char *path, bool created, LabelContext *label_context) {
+static int post_labelling_func(int dir_fd, const char *path, const char *label_path, bool created, LabelContext *label_context) {
        int r;
 
         /* assume label policies that restrict certain labels */

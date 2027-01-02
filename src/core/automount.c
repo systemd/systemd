@@ -665,7 +665,7 @@ static void automount_enter_waiting(Automount *a) {
         if (r < 0)
                 goto fail;
 
-        (void) mkdir_p_label(a->where, a->directory_mode);
+        (void) mkdir_p_full(a->where, a->directory_mode, MKDIR_LABEL);
 
         unit_warn_if_dir_nonempty(UNIT(a), a->where);
 
@@ -865,7 +865,7 @@ static void automount_enter_running(Automount *a) {
                 return;
         }
 
-        (void) mkdir_p_label(a->where, a->directory_mode);
+        (void) mkdir_p_full(a->where, a->directory_mode, MKDIR_LABEL);
 
         /* Before we do anything, let's see if somebody is playing games with us? */
         if (lstat(a->where, &st) < 0) {

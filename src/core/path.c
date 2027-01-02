@@ -254,7 +254,7 @@ static void path_spec_mkdir(PathSpec *s, mode_t mode) {
         if (IN_SET(s->type, PATH_EXISTS, PATH_EXISTS_GLOB))
                 return;
 
-        r = mkdir_p_label(s->path, mode);
+        r = mkdir_p_full(s->path, mode, MKDIR_LABEL);
         if (r < 0)
                 log_warning_errno(r, "mkdir(%s) failed: %m", s->path);
 }

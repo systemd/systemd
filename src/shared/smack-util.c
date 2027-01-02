@@ -226,11 +226,11 @@ static int mac_smack_label_pre(int dir_fd, const char *path, mode_t mode, LabelC
         return 0;
 }
 
-static int mac_smack_label_post(int dir_fd, const char *path, bool created, LabelContext *label_context) {
+static int mac_smack_label_post(int dir_fd, const char *path, const char *label_path, bool created, LabelContext *label_context) {
         if (!created)
                 return 0;
 
-        return mac_smack_fix_full(dir_fd, path, /* label_path= */ NULL, /* flags= */ 0);
+        return mac_smack_fix_full(dir_fd, path, label_path, /* flags= */ 0);
 }
 
 int mac_smack_init(void) {

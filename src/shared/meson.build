@@ -150,7 +150,6 @@ shared_sources = files(
         'manifest-util.c',
         'metrics.c',
         'microhttpd-util.c',
-        'mkdir.c',
         'mkfs-util.c',
         'module-util.c',
         'mount-setup.c',

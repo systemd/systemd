@@ -1671,8 +1671,8 @@ static int method_set_user_linger(sd_bus_message *message, void *userdata, sd_bu
         if (r == 0)
                 return 1; /* No authorization for now, but the async polkit stuff will call us again when it has it */
 
-        (void) mkdir_p_label("/var/lib/systemd", 0755);
-        r = mkdir_safe_label("/var/lib/systemd/linger", 0755, /* uid= */ 0, /* gid= */ 0, MKDIR_WARN_MODE);
+        (void) mkdir_p_full("/var/lib/systemd", 0755, MKDIR_LABEL);
+        r = mkdir_safe("/var/lib/systemd/linger", 0755, /* uid= */ 0, /* gid= */ 0, MKDIR_WARN_MODE|MKDIR_LABEL);
         if (r < 0)
                 return r;
 
@@ -2483,7 +2483,7 @@ static int update_schedule_file(Manager *m) {
         assert(m);
         assert(handle_action_valid(m->scheduled_shutdown_action));
 
-        r = mkdir_parents_label(SHUTDOWN_SCHEDULE_FILE, 0755);
+        r = mkdir_parents_full(SHUTDOWN_SCHEDULE_FILE, 0755, MKDIR_LABEL);
         if (r < 0)
                 return log_error_errno(r, "Failed to create shutdown subdirectory: %m");
 

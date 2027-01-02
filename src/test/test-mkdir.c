@@ -12,6 +12,7 @@
 #include "fs-util.h"
 #include "hash-funcs.h"
 #include "hashmap.h"
+#include "label-util.h"
 #include "mkdir.h"
 #include "path-util.h"
 #include "process-util.h"
@@ -585,32 +586,47 @@ TEST(mkdir_parents_safe_owner) {
         ASSERT_EQ(st.st_mode & 07777, 0700u);
 }
 
-static char **created = NULL, **passed = NULL;
+static char **created = NULL, **passed = NULL, **labelled = NULL;
+static int post_result = 0;
 
-static int mkdirat_record(int dir_fd, const char *path, mode_t mode, int label_dir_fd, const char *label_path, LabelContext *label_context) {
+static int record_pre(int dir_fd, const char *path, mode_t mode, LabelContext *label_context) {
         _cleanup_free_ char *p = NULL;
 
-        if (!label_path) {
-                label_dir_fd = dir_fd;
-                label_path = path;
-        }
+        ASSERT_TRUE(S_ISDIR(mode));
 
-        /* Record the path a label is looked up for, like mac_selinux_create_file_prepare_at() does it. Like
-         * mkdirat_label(), before mkdirat(), so also for what is in the way. */
-        if (path_is_absolute(label_path))
-                ASSERT_NOT_NULL(p = strdup(label_path));
+        /* Record the path a label is looked up for, like mac_selinux_create_file_prepare_at() does it. This is
+         * called before mkdirat(), so also for what is in the way. */
+        if (path_is_absolute(path))
+                ASSERT_NOT_NULL(p = strdup(path));
         else {
-                ASSERT_OK(fd_get_path(label_dir_fd, &p));
-                ASSERT_NOT_NULL(path_extend(&p, label_path));
+                ASSERT_OK(fd_get_path(dir_fd, &p));
+                ASSERT_NOT_NULL(path_extend(&p, path));
         }
 
         ASSERT_OK(strv_consume(&created, TAKE_PTR(p)));
+        return 0;
+}
 
-        if (mkdirat(dir_fd, path, mode) < 0)
-                return -errno;
+static int record_post(int dir_fd, const char *path, const char *label_path, bool is_created, LabelContext *label_context) {
+        if (!is_created)
+                return 0;
 
         ASSERT_OK(strv_extend(&passed, path));
-        return 0;
+        if (label_path)
+                ASSERT_OK(strv_extend(&labelled, label_path));
+
+        return post_result;
+}
+
+static const LabelOps record_label_ops = {
+        .pre = record_pre,
+        .post = record_post,
+};
+
+static void reset_recorded(void) {
+        created = strv_free(created);
+        passed = strv_free(passed);
+        labelled = strv_free(labelled);
 }
 
 static void assert_created(const char *base, char **expected) {
@@ -629,8 +645,7 @@ static void assert_created(const char *base, char **expected) {
         STRV_FOREACH(i, passed)
                 ASSERT_NULL(strchr(*i, '/'));
 
-        created = strv_free(created);
-        passed = strv_free(passed);
+        reset_recorded();
 }
 
 TEST(mkdirat_parents_label_path) {
@@ -642,21 +657,24 @@ TEST(mkdirat_parents_label_path) {
         ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
         ASSERT_OK(fd_get_path(tfd, &tp));
 
-        ASSERT_OK(mkdirat_parents_internal(tfd, "a/b/c/leaf", 0755, UID_INVALID, GID_INVALID, /* flags= */ 0, mkdirat_record, /* label_context= */ NULL));
+        ASSERT_OK(label_ops_set(&record_label_ops));
+
+        ASSERT_OK(mkdirat_parents_full(tfd, "a/b/c/leaf", 0755, MKDIR_LABEL));
         assert_created(tp, STRV_MAKE("a", "a/b", "a/b/c"));
 
-        ASSERT_OK(mkdirat_parents_internal(tfd, "a/b/d/e/leaf", 0755, UID_INVALID, GID_INVALID, /* flags= */ 0, mkdirat_record, /* label_context= */ NULL));
+        ASSERT_OK(mkdirat_parents_full(tfd, "a/b/d/e/leaf", 0755, MKDIR_LABEL));
         assert_created(tp, STRV_MAKE("a/b/d", "a/b/d/e"));
 
         /* Absolute paths are labelled as they are, so that it doesn't need /proc */
         p = strjoina(tp, "/f/g/leaf");
-        ASSERT_OK(mkdirat_parents_internal(tfd, p, 0755, UID_INVALID, GID_INVALID, /* flags= */ 0, mkdirat_record, /* label_context= */ NULL));
+        ASSERT_OK(mkdirat_parents_full(tfd, p, 0755, MKDIR_LABEL));
+        ASSERT_STRV_EQ(labelled, created);
         assert_created(tp, STRV_MAKE("f", "f/g"));
 
         /* Below a symlink, the label path is the one that was passed in, not the resolved one */
         ASSERT_OK_ERRNO(mkdirat(tfd, "target", 0755));
         ASSERT_OK_ERRNO(symlinkat("target", tfd, "link"));
-        ASSERT_OK(mkdirat_parents_internal(tfd, "link/h/i/leaf", 0755, UID_INVALID, GID_INVALID, /* flags= */ 0, mkdirat_record, /* label_context= */ NULL));
+        ASSERT_OK(mkdirat_parents_full(tfd, "link/h/i/leaf", 0755, MKDIR_LABEL));
         assert_created(tp, STRV_MAKE("link", "link/h", "link/h/i"));
         ASSERT_OK_POSITIVE(is_dir_at(tfd, "target/h/i", /* follow= */ false));
 
@@ -664,18 +682,67 @@ TEST(mkdirat_parents_label_path) {
         ASSERT_OK_ERRNO(mkdirat(tfd, "target/real", 0755));
         ASSERT_OK_ERRNO(symlinkat("real", tfd, "target/inner"));
         p = strjoina(tp, "/link/inner/o/leaf");
-        ASSERT_OK(mkdirat_parents_internal(tfd, p, 0755, UID_INVALID, GID_INVALID, /* flags= */ 0, mkdirat_record, /* label_context= */ NULL));
+        ASSERT_OK(mkdirat_parents_full(tfd, p, 0755, MKDIR_LABEL));
         assert_created(tp, STRV_MAKE("link", "link/inner", "link/inner/o"));
         ASSERT_OK_POSITIVE(is_dir_at(tfd, "target/real/o", /* follow= */ false));
 
         /* The target of a dangling symlink is labelled under its resolved path */
         ASSERT_OK_ERRNO(symlinkat("made", tfd, "dangling"));
-        ASSERT_OK(mkdirat_parents_internal(tfd, "dangling/j/leaf", 0755, UID_INVALID, GID_INVALID, MKDIR_FOLLOW_SYMLINK, mkdirat_record, /* label_context= */ NULL));
+        ASSERT_OK(mkdirat_parents_full(tfd, "dangling/j/leaf", 0755, MKDIR_FOLLOW_SYMLINK|MKDIR_LABEL));
         assert_created(tp, STRV_MAKE("dangling", "made", "dangling/j"));
 
         /* Paths that aren't normalized are passed on as they are */
-        ASSERT_OK(mkdirat_parents_internal(tfd, "k//l/./m/leaf", 0755, UID_INVALID, GID_INVALID, /* flags= */ 0, mkdirat_record, /* label_context= */ NULL));
+        ASSERT_OK(mkdirat_parents_full(tfd, "k//l/./m/leaf", 0755, MKDIR_LABEL));
         assert_created(tp, STRV_MAKE("k", "k//l", "k//l/./m"));
+
+        /* Without the flag nothing is labelled */
+        ASSERT_OK(mkdirat_parents(tfd, "n/o/leaf", 0755));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "n/o", /* follow= */ false));
+        ASSERT_NULL(created);
+        ASSERT_NULL(passed);
+
+        label_ops_reset(&record_label_ops);
+}
+
+TEST(mkdir_label) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *a = NULL, *b = NULL, *c = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_NOT_NULL(a = path_join(t, "a"));
+        ASSERT_NOT_NULL(b = path_join(t, "a/b"));
+        ASSERT_NOT_NULL(c = path_join(t, "c"));
+
+        ASSERT_OK(label_ops_set(&record_label_ops));
+
+        /* Both the parents and the directory itself are labelled */
+        ASSERT_OK(mkdir_p_full(b, 0755, MKDIR_LABEL));
+        ASSERT_OK_POSITIVE(is_dir(b, /* follow= */ false));
+        ASSERT_STRV_EQ(created, STRV_MAKE(a, b));
+        ASSERT_STRV_EQ(labelled, STRV_MAKE(a, b));
+        reset_recorded();
+
+        ASSERT_OK(mkdir_safe(c, 0755, UID_INVALID, GID_INVALID, MKDIR_LABEL));
+        ASSERT_OK_POSITIVE(is_dir(c, /* follow= */ false));
+        ASSERT_STRV_EQ(created, STRV_MAKE(c));
+        ASSERT_STRV_EQ(labelled, STRV_MAKE(c));
+        reset_recorded();
+
+        /* If labelling fails the error is propagated, and the directory is removed again */
+        post_result = -EPERM;
+        ASSERT_ERROR(mkdirat_full(tfd, "d", 0755, MKDIR_LABEL), EPERM);
+        ASSERT_ERROR(is_dir_at(tfd, "d", /* follow= */ false), ENOENT);
+        ASSERT_ERROR(mkdirat_parents_full(tfd, "d/e/leaf", 0755, MKDIR_LABEL), EPERM);
+        ASSERT_ERROR(is_dir_at(tfd, "d", /* follow= */ false), ENOENT);
+
+        /* A directory that already exists is left alone */
+        ASSERT_ERROR(mkdirat_full(tfd, "a", 0755, MKDIR_LABEL), EEXIST);
+        ASSERT_OK_POSITIVE(is_dir(a, /* follow= */ false));
+        post_result = 0;
+        reset_recorded();
+
+        label_ops_reset(&record_label_ops);
 }
 
 TEST(mkdir_p_deep) {

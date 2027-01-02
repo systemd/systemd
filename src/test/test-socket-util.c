@@ -907,7 +907,7 @@ static int record_label_pre(int dir_fd, const char *path, mode_t mode, LabelCont
         return 0;
 }
 
-static int record_label_post(int dir_fd, const char *path, bool created, LabelContext *label_context) {
+static int record_label_post(int dir_fd, const char *path, const char *label_path, bool created, LabelContext *label_context) {
         if (!created)
                 return 0;
 

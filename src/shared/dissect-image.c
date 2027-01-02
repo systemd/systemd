@@ -5608,7 +5608,7 @@ int verity_dissect_and_mount(
         }
 
         if (dest) {
-                r = mkdir_p_label(dest, 0755);
+                r = mkdir_p_full(dest, 0755, MKDIR_LABEL);
                 if (r < 0)
                         return log_debug_errno(r, "Failed to create destination directory %s: %m", dest);
                 r = umount_recursive(dest, /* flags= */ 0);
