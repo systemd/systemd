@@ -8,7 +8,6 @@
 #include "alloc-util.h"
 #include "compress.h"
 #include "fd-util.h"
-#include "format-util.h"
 #include "import-common.h"
 #include "import-tar.h"
 #include "install-file.h"
@@ -19,11 +18,9 @@
 #include "pidref.h"
 #include "pretty-print.h"
 #include "process-util.h"
-#include "ratelimit.h"
 #include "rm-rf.h"
 #include "string-util.h"
 #include "terminal-util.h"
-#include "time-util.h"
 #include "tmpfile-util.h"
 
 typedef struct TarImport {
@@ -63,8 +60,6 @@ typedef struct TarImport {
         PidRef tar_pid;
         int tar_commit_fd;
 
-        unsigned last_percent;
-        RateLimit progress_ratelimit;
         ImportProgress progress;
 } TarImport;
 
@@ -125,10 +120,9 @@ int tar_import_new(
                 .userns_fd = -EBADF,
                 .on_finished = on_finished,
                 .userdata = userdata,
-                .last_percent = UINT_MAX,
                 .image_root = TAKE_PTR(root),
                 .compression = _COMPRESSION_INVALID,
-                .progress_ratelimit = { 100 * USEC_PER_MSEC, 1 },
+                .progress = IMPORT_PROGRESS_INIT,
                 .tar_pid = PIDREF_NULL,
                 .tar_commit_fd = -EBADF,
         };
@@ -147,41 +141,13 @@ int tar_import_new(
 }
 
 static void tar_import_report_progress(TarImport *i) {
-        unsigned percent;
         assert(i);
 
         /* We have no size information, unless the source is a regular file */
         if (!S_ISREG(i->input_stat.st_mode))
                 return;
 
-        if (i->written_compressed >= (uint64_t) i->input_stat.st_size)
-                percent = 100;
-        else
-                percent = (unsigned) ((i->written_compressed * UINT64_C(100)) / (uint64_t) i->input_stat.st_size);
-
-        if (percent == i->last_percent)
-                return;
-
-        if (!ratelimit_below(&i->progress_ratelimit))
-                return;
-
-        import_progress_update(&i->progress, percent, i->written_compressed, (uint64_t) i->input_stat.st_size, i->written_compressed, (uint64_t) i->input_stat.st_size);
-        import_progress_notify(&i->progress);
-
-        _cleanup_free_ char *suffix = import_progress_format(&i->progress);
-
-        if (isatty_safe(STDERR_FILENO))
-                (void) draw_progress_barf(
-                                percent,
-                                "%s %s/%s%s",
-                                glyph(GLYPH_ARROW_RIGHT),
-                                FORMAT_BYTES(i->written_compressed),
-                                FORMAT_BYTES(i->input_stat.st_size),
-                                strempty(suffix));
-        else
-                log_info("Imported %u%%%s.", percent, strempty(suffix));
-
-        i->last_percent = percent;
+        import_progress_report(&i->progress, "Imported", i->written_compressed, i->input_stat.st_size);
 }
 
 static int tar_import_finish(TarImport *i) {

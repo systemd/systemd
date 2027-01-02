@@ -142,6 +142,7 @@ int raw_pull_new(
                 .image_root = TAKE_PTR(root),
                 .event = TAKE_PTR(e),
                 .offset = UINT64_MAX,
+                .progress = IMPORT_PROGRESS_INIT,
         };
 
         *ret = TAKE_PTR(p);
