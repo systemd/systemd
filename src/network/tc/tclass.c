@@ -13,7 +13,6 @@
 #include "networkd-manager.h"
 #include "networkd-network.h"
 #include "networkd-queue.h"
-#include "ordered-set.h"
 #include "qfq.h"
 #include "set.h"
 #include "siphash24.h"
@@ -220,7 +219,7 @@ static int tclass_get_request(Link *link, const TClass *tclass, Request **ret) {
         assert(link->manager);
         assert(tclass);
 
-        req = ordered_set_get(
+        req = set_get(
                         link->manager->request_queue,
                         &(Request) {
                                 .link = link,

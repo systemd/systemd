@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #pragma once
 
+#include "list.h"
 #include "networkd-forward.h"
 #include "networkd-network.h"
 #include "tlv-util.h"
@@ -124,8 +125,12 @@ typedef struct Manager {
         usec_t speed_meter_usec_new;
         usec_t speed_meter_usec_old;
 
-        bool request_queued;
-        OrderedSet *request_queue;
+        bool request_queue_changed;
+        Set *request_queue;
+        LIST_HEAD(Request, pending_requests);
+        Request *pending_requests_tail;
+        Request **request_cursor;
+        sd_event_source *request_retry_event_source;
         OrderedSet *remove_request_queue;
 
         Hashmap *tuntap_fds_by_name;

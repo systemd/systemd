@@ -127,7 +127,7 @@ static bool address_pool_prefix_is_taken(
                                 return true;
 
         /* Also check queued addresses. */
-        ORDERED_SET_FOREACH(req, p->manager->request_queue) {
+        SET_FOREACH(req, p->manager->request_queue) {
                 if (req->type != REQUEST_TYPE_ADDRESS)
                         continue;
 

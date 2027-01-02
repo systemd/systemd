@@ -12,6 +12,7 @@
 #include "conf-parser.h"
 #include "errno-util.h"
 #include "extract-word.h"
+#include "list.h"
 #include "netlink-util.h"
 #include "networkd-link.h"
 #include "networkd-manager.h"
@@ -20,7 +21,6 @@
 #include "networkd-queue.h"
 #include "networkd-route.h"
 #include "networkd-route-util.h"
-#include "ordered-set.h"
 #include "parse-util.h"
 #include "set.h"
 #include "siphash24.h"
@@ -356,7 +356,7 @@ int nexthop_get_request_by_id(Manager *manager, uint32_t id, Request **ret) {
         if (id == 0)
                 return -EINVAL;
 
-        req = ordered_set_get(
+        req = set_get(
                         manager->request_queue,
                         &(Request) {
                                 .type = REQUEST_TYPE_NEXTHOP,
@@ -372,10 +372,35 @@ int nexthop_get_request_by_id(Manager *manager, uint32_t id, Request **ret) {
         return 0;
 }
 
-static int nexthop_get_request(Link *link, const NextHop *in, Request **ret) {
-        Request *req;
-        int ifindex;
+static bool nexthop_request_matches(
+                const Link *link,
+                const NextHop *in,
+                int ifindex,
+                const Request *req) {
 
+        assert(link);
+        assert(link->manager);
+        assert(in);
+        assert(req);
+
+        if (req->type != REQUEST_TYPE_NEXTHOP)
+                return false;
+
+        const NextHop *nexthop = ASSERT_PTR(req->userdata);
+        if (nexthop->ifindex != ifindex)
+                return false;
+        if (nexthop_compare_full(nexthop, in) != 0)
+                return false;
+
+        /* Even if the configuration matches, it may be requested by another [NextHop] section
+         * that has an explicit ID. If so, the request is not the one we are looking for. */
+        if (set_contains(link->manager->nexthop_ids, UINT32_TO_PTR(nexthop->id)))
+                return false;
+
+        return true;
+}
+
+static int nexthop_get_request(Link *link, const NextHop *in, Request **ret) {
         assert(link);
         assert(link->manager);
         assert(in);
@@ -387,26 +412,21 @@ static int nexthop_get_request(Link *link, const NextHop *in, Request **ret) {
          * nexthop_section_verify(). */
         assert(link->manager->manage_foreign_nexthops);
 
-        ifindex = nexthop_bound_to_link(in) ? link->ifindex : 0;
-
-        ORDERED_SET_FOREACH(req, link->manager->request_queue) {
-                if (req->type != REQUEST_TYPE_NEXTHOP)
-                        continue;
-
-                NextHop *nexthop = ASSERT_PTR(req->userdata);
-                if (nexthop->ifindex != ifindex)
-                        continue;
-                if (nexthop_compare_full(nexthop, in) != 0)
-                        continue;
-
-                /* Even if the configuration matches, it may be requested by another [NextHop] section
-                 * that has an explicit ID. If so, the request is not the one we are looking for. */
-                if (set_contains(link->manager->nexthop_ids, UINT32_TO_PTR(nexthop->id)))
-                        continue;
-
-                if (ret)
-                        *ret = req;
-                return 0;
+        if (nexthop_bound_to_link(in)) {
+                LIST_FOREACH(requests_by_link, req, link->requests)
+                        if (nexthop_request_matches(link, in, link->ifindex, req)) {
+                                if (ret)
+                                        *ret = req;
+                                return 0;
+                        }
+        } else {
+                Request *req;
+                SET_FOREACH(req, link->manager->request_queue)
+                        if (nexthop_request_matches(link, in, /* ifindex= */ 0, req)) {
+                                if (ret)
+                                        *ret = req;
+                                return 0;
+                        }
         }
 
         return -ENOENT;
