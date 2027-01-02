@@ -1481,9 +1481,19 @@ static void link_enter_unmanaged(Link *link) {
 
         bool notify = link_has_local_lease_domain(link);
 
-        log_link_full(link, link->state == LINK_STATE_INITIALIZED ? LOG_DEBUG : LOG_INFO,
+        log_link_full(link, IN_SET(link->state, LINK_STATE_PENDING, LINK_STATE_INITIALIZED) ? LOG_DEBUG : LOG_INFO,
                       "Unmanaging interface.");
 
+        link->carrier_lost_timer = sd_event_source_disable_unref(link->carrier_lost_timer);
+        if (!link_has_carrier(link)) {
+                link->previous_ssid = mfree(link->previous_ssid);
+                (void) link_handle_bound_by_list(link);
+        }
+
+        link->ipv6_mtu_wait_synced_event_source = sd_event_source_disable_unref(link->ipv6_mtu_wait_synced_event_source);
+
+        if (link->network)
+                (void) link_clear_sysctl_shadows(link);
         (void) link_stop_engines(link, /* may_keep_dynamic= */ false);
         (void) link_drop_requests(link, _NETWORK_CONFIG_SOURCE_INVALID);
         (void) link_drop_static_config(link);
@@ -1495,8 +1505,10 @@ static void link_enter_unmanaged(Link *link) {
         link_free_bound_to_list(link);
         link_free_engines(link);
 
+        link->activated = false;
         link->network = network_unref(link->network);
         link_set_state(link, LINK_STATE_UNMANAGED);
+        link_update_operstate(link, /* also_update_master= */ true);
 
         if (notify)
                 manager_notify_hook_filters(link->manager);
@@ -1523,8 +1535,8 @@ static int link_managed_by_us(Link *link) {
         if (link->state == LINK_STATE_UNMANAGED)
                 return false; /* Already in unmanaged state */
 
-        log_link_debug(link, "Interface is requested to be managed by '%s', unmanaging the interface.", s);
-        link_set_state(link, LINK_STATE_UNMANAGED);
+        log_link_debug(link, "Interface is requested to be managed by '%s'.", s);
+        link_enter_unmanaged(link);
         return false;
 }
 

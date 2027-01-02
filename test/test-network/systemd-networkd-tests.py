@@ -4142,6 +4142,82 @@ class NetworkdNetworkTests(unittest.TestCase, Utilities):
         check_output('ip link set dev test1 down')
         self.wait_online('test1:off', setup_state='unmanaged')
 
+    def test_ID_NET_MANAGED_BY_transition(self):
+        copy_network_unit(
+            '11-dummy.netdev',
+            '11-dummy.network',
+            '25-veth.netdev',
+            '25-dhcp-server-veth-peer.network',
+            '25-dhcp-client.network',
+        )
+        with open(os.path.join(network_unit_dir, '25-dhcp-client.network'), mode='a', encoding='utf-8') as f:
+            f.write('\nAddress=192.0.2.10/24\n')
+
+        start_networkd()
+        self.wait_online('test1:degraded', 'veth-peer:carrier')
+        start_dnsmasq()
+        self.wait_online('veth99:routable', 'veth-peer:routable')
+        self.wait_address('veth99', r'inet 192\.0\.2\.10/24', ipv='-4')
+        self.wait_address('veth99', r'inet 192\.168\.5\.', ipv='-4')
+        self.wait_address('veth99', r'inet6 2600::[0-9a-f:]*/128', ipv='-6')
+
+        description = get_link_description('test1')
+        self.assertIn('NetworkFile', description)
+        self.assertEqual(description['OnlineState'], 'online')
+
+        description = get_link_description('veth99')
+        self.assertIn('NetworkFile', description)
+        self.assertIn('DHCPv4Client', description)
+        self.assertIn('DHCPv6Client', description)
+        self.assertEqual(description['OnlineState'], 'online')
+        self.assertEqual(read_ipv4_sysctl_attr('veth99', 'promote_secondaries'), '1')
+
+        # Hand managed interfaces over to another manager via ID_NET_MANAGED_BY.
+        # test1 has no static or dynamic addresses to remove (no RTM_DELADDR), so it directly covers
+        # OnlineState clearing in link_enter_unmanaged().
+        copy_network_unit('11-dummy-unmanaged.link', '10-veth99-unmanaged.link')
+        udevadm_trigger('/sys/class/net/test1', '/sys/class/net/veth99')
+
+        self.wait_operstate('test1', 'degraded', setup_state='unmanaged', setup_timeout=20)
+        description = get_link_description('test1')
+        self.assertNotIn('NetworkFile', description)
+        self.assertIsNone(description['OnlineState'])
+
+        self.wait_operstate('veth99', 'degraded', setup_state='unmanaged', setup_timeout=20)
+        self.wait_address_dropped('veth99', r'inet 192\.0\.2\.10/24', ipv='-4', timeout_sec=20)
+        self.wait_address_dropped('veth99', r'inet 192\.168\.5\.', ipv='-4', timeout_sec=20)
+        self.wait_address_dropped('veth99', r'inet6 2600::', ipv='-6', timeout_sec=20)
+
+        description = get_link_description('veth99')
+        self.assertNotIn('NetworkFile', description)
+        self.assertNotIn('DHCPv4Client', description)
+        self.assertNotIn('DHCPv6Client', description)
+        self.assertIsNone(description['OnlineState'])
+
+        # Modifying a previously managed sysctl while unmanaged must not trigger a BPF monitor warning.
+        since = datetime.datetime.now()
+        check_output('sysctl -w net.ipv4.conf.veth99.promote_secondaries=0')
+        if compare_kernel_version('6.12') and networkd_has_sysctl_monitor_bpf():
+            check_output('sysctl -w net.ipv4.conf.veth-peer.promote_secondaries=0')
+            self.check_networkd_log(
+                "changed sysctl '/proc/sys/net/ipv4/conf/veth-peer/promote_secondaries' "
+                "from '1' to '0', conflicting with our setting to '1'",
+                since=since,
+            )
+            self.assertNotIn(
+                "changed sysctl '/proc/sys/net/ipv4/conf/veth99/promote_secondaries'",
+                read_networkd_log(since=since),
+            )
+
+        # Removing ID_NET_MANAGED_BY returns the interface to networkd cleanly.
+        remove_network_unit('10-veth99-unmanaged.link')
+        udevadm_trigger('/sys/class/net/veth99')
+        self.wait_online('veth99:routable')
+        self.wait_address('veth99', r'inet 192\.0\.2\.10/24', ipv='-4')
+        self.wait_address('veth99', r'inet 192\.168\.5\.', ipv='-4')
+        self.wait_address('veth99', r'inet6 2600::[0-9a-f:]*/128', ipv='-6')
+        self.assertEqual(read_ipv4_sysctl_attr('veth99', 'promote_secondaries'), '1')
+
     def verify_address_static(
         self,
         label1: str,
