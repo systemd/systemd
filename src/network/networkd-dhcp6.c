@@ -20,9 +20,11 @@
 #include "networkd-dhcp6-bus.h"
 #include "networkd-link.h"
 #include "networkd-manager.h"
+#include "networkd-ndisc.h"
 #include "networkd-ntp.h"
 #include "networkd-queue.h"
 #include "networkd-route.h"
+#include "networkd-route-util.h"
 #include "networkd-state-file.h"
 #include "networkd-wwan.h"
 #include "set.h"
@@ -68,8 +70,16 @@ static int dhcp6_remove(Link *link, bool only_marked) {
         SET_FOREACH(route, link->manager->routes) {
                 if (route->source != NETWORK_CONFIG_SOURCE_DHCP6)
                         continue;
-                if (!route_is_bound_to_link(route, link))
-                        continue;
+                if (!route_is_bound_to_link(route, link)) {
+                        /* Unowned link-less DHCPv6-PD reject routes (e.g. deserialized across a restart
+                         * before PD was disabled) can only be dropped here when no other uplink may own
+                         * them. */
+                        if (only_marked ||
+                            route->nexthop.ifindex != 0 ||
+                            !route_type_is_reject(route->type) ||
+                            manager_has_other_dhcp6_pd_uplink(link->manager, link))
+                                continue;
+                }
                 if (only_marked && !route_is_marked(route))
                         continue;
 
@@ -337,9 +347,12 @@ static int dhcp6_request_timezone(Link *link) {
 }
 
 static int dhcp6_lease_ip_acquired(sd_dhcp6_client *client, Link *link) {
-        _cleanup_(sd_dhcp6_lease_unrefp) sd_dhcp6_lease *lease_old = NULL;
         sd_dhcp6_lease *lease;
         int r;
+
+        assert(client);
+        assert(link);
+        assert(link->network);
 
         link_mark_addresses(link, NETWORK_CONFIG_SOURCE_DHCP6);
 
@@ -347,8 +360,16 @@ static int dhcp6_lease_ip_acquired(sd_dhcp6_client *client, Link *link) {
         if (r < 0)
                 return log_link_error_errno(link, r, "Failed to get DHCPv6 lease: %m");
 
-        lease_old = TAKE_PTR(link->dhcp6_lease);
-        link->dhcp6_lease = sd_dhcp6_lease_ref(lease);
+        bool has_pd = link->network->dhcp6_use_pd_prefix && sd_dhcp6_lease_has_pd_prefix(lease);
+        if (!has_pd && (sd_dhcp6_lease_has_pd_prefix(link->dhcp6_lease) || !set_isempty(link->dhcp6_pd_prefixes))) {
+                /* When we had PD prefixes but not now (or PD is disabled), remove them before replacing
+                 * link->dhcp6_lease so any prefixes only tracked in the old lease are still visible. */
+                r = dhcp6_pd_prefix_lost(link);
+                if (r < 0)
+                        return r;
+        }
+
+        unref_and_replace_new_ref(link->dhcp6_lease, lease, sd_dhcp6_lease_ref, sd_dhcp6_lease_unref);
 
         r = dhcp6_request_hostname(link);
         if (r < 0)
@@ -362,13 +383,11 @@ static int dhcp6_lease_ip_acquired(sd_dhcp6_client *client, Link *link) {
         if (r < 0)
                 return r;
 
-        if (sd_dhcp6_lease_has_pd_prefix(lease)) {
+        if (has_pd) {
                 r = dhcp6_pd_prefix_acquired(link);
                 if (r < 0)
                         return r;
-        } else if (sd_dhcp6_lease_has_pd_prefix(lease_old))
-                /* When we had PD prefixes but not now, we need to remove them. */
-                dhcp6_pd_prefix_lost(link);
+        }
 
         if (link->dhcp6_messages == 0) {
                 link->dhcp6_configured = true;
@@ -397,6 +416,12 @@ static int dhcp6_lease_information_acquired(sd_dhcp6_client *client, Link *link)
         if (r < 0)
                 return log_link_error_errno(link, r, "Failed to get DHCPv6 lease: %m");
 
+        if (sd_dhcp6_lease_has_pd_prefix(link->dhcp6_lease) || !set_isempty(link->dhcp6_pd_prefixes)) {
+                r = dhcp6_pd_prefix_lost(link);
+                if (r < 0)
+                        return r;
+        }
+
         unref_and_replace_new_ref(link->dhcp6_lease, lease, sd_dhcp6_lease_ref, sd_dhcp6_lease_unref);
 
         r = dhcp6_request_timezone(link);
@@ -408,26 +433,38 @@ static int dhcp6_lease_information_acquired(sd_dhcp6_client *client, Link *link)
 }
 
 static int dhcp6_lease_lost(Link *link) {
-        int r;
+        int ret = 0;
 
         assert(link);
         assert(link->manager);
 
-        if (!link->dhcp6_lease)
+        if (!link->dhcp6_lease && set_isempty(link->dhcp6_pd_prefixes))
                 return 0;
 
-        log_link_info(link, "DHCPv6 lease lost");
+        if (link->dhcp6_lease)
+                log_link_info(link, "DHCPv6 lease lost");
 
-        if (sd_dhcp6_lease_has_pd_prefix(link->dhcp6_lease))
-                dhcp6_pd_prefix_lost(link);
+        if (sd_dhcp6_lease_has_pd_prefix(link->dhcp6_lease) || !set_isempty(link->dhcp6_pd_prefixes))
+                RET_GATHER(ret, dhcp6_pd_prefix_lost(link));
 
+        /* dhcp6_pd_prefix_lost() saves any remaining prefixes into link->dhcp6_pd_prefixes on error, so
+         * the expired lease can always be released immediately. */
         link->dhcp6_lease = sd_dhcp6_lease_unref(link->dhcp6_lease);
 
-        r = dhcp6_remove(link, /* only_marked= */ false);
-        if (r < 0)
-                return r;
+        RET_GATHER(ret, dhcp6_remove(link, /* only_marked= */ false));
+        return ret;
+}
 
-        return 0;
+int dhcp6_stop(Link *link) {
+        int ret;
+
+        assert(link);
+
+        ret = sd_dhcp6_client_stop(link->dhcp6_client);
+        /* sd_dhcp6_client_stop() is a no-op when the client is NULL, already stopped, or the link is in
+         * LINK_STATE_FAILED; ensure any retained lease or delegated prefixes are dropped as well. */
+        RET_GATHER(ret, dhcp6_lease_lost(link));
+        return ret;
 }
 
 static void dhcp6_handler(sd_dhcp6_client *client, int event, void *userdata) {
@@ -982,6 +1019,24 @@ static int dhcp6_process_request(Request *req, Link *link, void *userdata) {
         return 1;
 }
 
+bool link_dhcp6_pd_can_acquire(Link *link) {
+        assert(link);
+
+        if (!link->network || !link->network->dhcp6_use_pd_prefix)
+                return false;
+
+        DHCP6ClientStartMode start_mode = link_get_dhcp6_client_start_mode(link);
+        if (start_mode == DHCP6_CLIENT_START_MODE_INFORMATION_REQUEST)
+                return false;
+
+        if (link_dhcp6_enabled(link) && start_mode == DHCP6_CLIENT_START_MODE_SOLICIT)
+                return true;
+
+        return link_ndisc_enabled(link) &&
+                link->network->ndisc_start_dhcp6_client != IPV6_ACCEPT_RA_START_DHCP6_CLIENT_NO &&
+                start_mode == DHCP6_CLIENT_START_MODE_NO;
+}
+
 int link_request_dhcp6_client(Link *link) {
         int r;
 
@@ -1012,10 +1067,19 @@ int link_drop_dhcp6_config(Link *link, Network *network) {
 
         if (!link_dhcp6_enabled(link)) {
                 /* DHCPv6 client is disabled. Stop the client if it is running and drop the lease. */
-                ret = sd_dhcp6_client_stop(link->dhcp6_client);
+                ret = dhcp6_stop(link);
 
                 /* Also explicitly drop DHCPv6 addresses and routes. See also link_drop_dhcp4_config(). */
                 RET_GATHER(ret, dhcp6_remove(link, /* only_marked= */ false));
+        } else if (!link_dhcp6_pd_can_acquire(link) &&
+                   (sd_dhcp6_lease_has_pd_prefix(link->dhcp6_lease) || !set_isempty(link->dhcp6_pd_prefixes))) {
+                if (link_get_dhcp6_client_start_mode(link) == DHCP6_CLIENT_START_MODE_INFORMATION_REQUEST)
+                        RET_GATHER(ret, dhcp6_stop(link));
+                else {
+                        RET_GATHER(ret, dhcp6_pd_prefix_lost(link));
+                        link->dhcp6_lease = sd_dhcp6_lease_unref(link->dhcp6_lease);
+                        link_dirty(link);
+                }
         }
 
         /* Even if the client is currently enabled and also enabled in the new .network file, detailed

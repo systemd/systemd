@@ -8,8 +8,10 @@
 #include "sd-netlink.h"
 #include "sd-radv.h"
 
+#include "alloc-util.h"
 #include "dhcp6-lease-internal.h"
 #include "errno-util.h"
+#include "hash-funcs.h"
 #include "hashmap.h"
 #include "in-addr-prefix-util.h"
 #include "networkd-address.h"
@@ -24,8 +26,10 @@
 #include "networkd-route.h"
 #include "networkd-route-util.h"
 #include "networkd-setlink.h"
+#include "ordered-set.h"
 #include "parse-util.h"
 #include "set.h"
+#include "siphash24.h"
 #include "string-util.h"
 #include "strv.h"
 #include "tunnel.h"
@@ -817,6 +821,8 @@ static void dhcp_pd_prefix_lost(Link *uplink, NetworkConfigSource source) {
         assert(uplink->manager);
 
         HASHMAP_FOREACH(link, uplink->manager->links_by_index) {
+                if (link->state == LINK_STATE_LINGER)
+                        continue;
                 if (!dhcp_pd_is_uplink(link, uplink, /* accept_auto= */ true))
                         continue;
 
@@ -839,12 +845,1056 @@ void dhcp4_pd_prefix_lost(Link *uplink) {
         dhcp_pd_prefix_lost(uplink, NETWORK_CONFIG_SOURCE_DHCP4);
 
         if (uplink->dhcp4_6rd_tunnel_name &&
-            link_get_by_name(uplink->manager, uplink->dhcp4_6rd_tunnel_name, &tunnel) >= 0)
+            link_get_by_name(uplink->manager, uplink->dhcp4_6rd_tunnel_name, &tunnel) >= 0 &&
+            tunnel != uplink && tunnel->state != LINK_STATE_LINGER)
                 (void) link_remove(tunnel);
 }
 
-void dhcp6_pd_prefix_lost(Link *uplink) {
-        dhcp_pd_prefix_lost(uplink, NETWORK_CONFIG_SOURCE_DHCP6);
+static bool dhcp4_pd_uplink_is_ready(Link *link);
+static void dhcp4_calculate_pd_prefix(
+                const struct in_addr *ipv4address,
+                uint8_t ipv4masklen,
+                const struct in6_addr *sixrd_prefix,
+                uint8_t sixrd_prefixlen,
+                struct in6_addr *ret_pd_prefix,
+                uint8_t *ret_pd_prefixlen);
+static int dhcp6_request_unreachable_route(
+                Link *link,
+                const struct in6_addr *addr,
+                uint8_t prefixlen,
+                usec_t lifetime_usec,
+                const union in_addr_union *server_address);
+
+static int dhcp6_pd_prefix_set_add(Set **prefixes, const struct in_addr_prefix *prefix) {
+        assert(prefixes);
+        assert(prefix);
+
+        if (prefix->family != AF_INET6 || prefix->prefixlen > 128)
+                return 0;
+
+        return in_addr_prefix_add(prefixes, prefix);
+}
+
+static bool dhcp6_pd_prefix_set_contains(Set *prefixes, const struct in_addr_prefix *prefix) {
+        struct in_addr_prefix normalized;
+
+        assert(prefix);
+
+        if (!prefixes || prefix->family != AF_INET6 || prefix->prefixlen > 128)
+                return false;
+
+        normalized = *prefix;
+        (void) in6_addr_mask(&normalized.address.in6, normalized.prefixlen);
+        return set_contains(prefixes, &normalized);
+}
+
+typedef struct DHCP6PDRejectRouteKey {
+        struct in_addr_prefix prefix;
+        uint32_t table;
+        uint8_t type;
+} DHCP6PDRejectRouteKey;
+
+static void dhcp6_pd_reject_route_key_hash_func(const DHCP6PDRejectRouteKey *k, struct siphash *state) {
+        assert(k);
+
+        siphash24_compress_typesafe(k->prefix.prefixlen, state);
+        siphash24_compress_typesafe(k->prefix.address.in6, state);
+        siphash24_compress_typesafe(k->table, state);
+        siphash24_compress_typesafe(k->type, state);
+}
+
+static int dhcp6_pd_reject_route_key_compare_func(const DHCP6PDRejectRouteKey *a, const DHCP6PDRejectRouteKey *b) {
+        int r;
+
+        assert(a);
+        assert(b);
+
+        r = CMP(a->table, b->table);
+        if (r != 0)
+                return r;
+
+        r = CMP(a->type, b->type);
+        if (r != 0)
+                return r;
+
+        r = CMP(a->prefix.prefixlen, b->prefix.prefixlen);
+        if (r != 0)
+                return r;
+
+        return memcmp(&a->prefix.address.in6, &b->prefix.address.in6, sizeof(struct in6_addr));
+}
+
+DEFINE_PRIVATE_HASH_OPS_WITH_KEY_DESTRUCTOR(
+                dhcp6_pd_reject_route_key_hash_ops_free,
+                DHCP6PDRejectRouteKey,
+                dhcp6_pd_reject_route_key_hash_func,
+                dhcp6_pd_reject_route_key_compare_func,
+                free);
+
+static int dhcp6_pd_reject_route_set_add(
+                Set **keys,
+                const struct in_addr_prefix *prefix,
+                uint32_t table,
+                uint8_t type) {
+
+        _cleanup_free_ DHCP6PDRejectRouteKey *copy = NULL;
+
+        assert(keys);
+        assert(prefix);
+
+        if (prefix->family != AF_INET6 || prefix->prefixlen > 128 || !route_type_is_reject(type))
+                return 0;
+
+        copy = new(DHCP6PDRejectRouteKey, 1);
+        if (!copy)
+                return -ENOMEM;
+
+        *copy = (DHCP6PDRejectRouteKey) {
+                .prefix = *prefix,
+                .table = table,
+                .type = type,
+        };
+        (void) in6_addr_mask(&copy->prefix.address.in6, copy->prefix.prefixlen);
+
+        return set_ensure_consume(keys, &dhcp6_pd_reject_route_key_hash_ops_free, TAKE_PTR(copy));
+}
+
+static bool dhcp6_pd_reject_route_set_contains(Set *keys, const Route *route) {
+        assert(route);
+
+        if (!keys ||
+            route->source != NETWORK_CONFIG_SOURCE_DHCP6 ||
+            route->family != AF_INET6 ||
+            route->nexthop.ifindex != 0 || /* IPv6 unreachable has 0 ifindex. */
+            !route_type_is_reject(route->type) ||
+            route->dst_prefixlen > 128)
+                return false;
+
+        DHCP6PDRejectRouteKey key = {
+                .prefix = {
+                        .family = AF_INET6,
+                        .prefixlen = route->dst_prefixlen,
+                        .address.in6 = route->dst.in6,
+                },
+                .table = route->table,
+                .type = route->type,
+        };
+        (void) in6_addr_mask(&key.prefix.address.in6, key.prefix.prefixlen);
+        return set_contains(keys, &key);
+}
+
+static bool dhcp6_pd_prefix_set_covers(
+                Set *prefixes,
+                const bool prefixlens[65],
+                const struct in6_addr *address) {
+
+        assert(prefixlens);
+        assert(address);
+
+        if (!prefixes)
+                return false;
+
+        /* DHCP_PD addresses and routes are always /64. Prefixes longer than /64 are not assigned. */
+        for (unsigned prefixlen = 0; prefixlen <= 64; prefixlen++) {
+                if (!prefixlens[prefixlen])
+                        continue;
+
+                struct in_addr_prefix prefix = {
+                        .family = AF_INET6,
+                        .prefixlen = prefixlen,
+                        .address.in6 = *address,
+                };
+                (void) in6_addr_mask(&prefix.address.in6, prefix.prefixlen);
+
+                if (set_contains(prefixes, &prefix))
+                        return true;
+        }
+
+        return false;
+}
+
+static int link_add_dhcp6_pd_prefixes_to_set(Link *link, Set **prefixes) {
+        struct in_addr_prefix *p;
+        int r;
+
+        assert(link);
+        assert(prefixes);
+
+        SET_FOREACH(p, link->dhcp6_pd_prefixes) {
+                r = dhcp6_pd_prefix_set_add(prefixes, p);
+                if (r < 0)
+                        return r;
+        }
+
+        FOREACH_DHCP6_PD_PREFIX(link->dhcp6_lease) {
+                struct in_addr_prefix pd_prefix = { .family = AF_INET6 };
+                uint8_t pd_prefix_len;
+
+                r = sd_dhcp6_lease_get_pd_prefix(link->dhcp6_lease, &pd_prefix.address.in6, &pd_prefix_len);
+                if (r < 0)
+                        continue;
+
+                pd_prefix.prefixlen = pd_prefix_len;
+                r = dhcp6_pd_prefix_set_add(prefixes, &pd_prefix);
+                if (r < 0)
+                        return r;
+        }
+
+        return 0;
+}
+
+static bool dhcp6_pd_link_is_active_uplink(Link *link) {
+        assert(link);
+
+        return IN_SET(link->state, LINK_STATE_CONFIGURING, LINK_STATE_CONFIGURED) &&
+                link_dhcp6_pd_can_acquire(link);
+}
+
+static int dhcp6_pd_get_retained_prefixes(Manager *manager, Link *exclude, Set **ret_prefixes, Set **ret_reject) {
+        _cleanup_set_free_ Set *prefixes = NULL, *reject = NULL;
+        Link *other;
+        int r;
+
+        assert(manager);
+
+        HASHMAP_FOREACH(other, manager->links_by_index) {
+                if (other == exclude)
+                        continue;
+
+                if (dhcp6_pd_link_is_active_uplink(other) && !set_isempty(other->dhcp6_pd_prefixes)) {
+                        uint32_t table = link_get_dhcp6_route_table(other);
+                        uint8_t type = other->network->dhcp6_pd_prefix_route_type;
+                        struct in_addr_prefix *p;
+
+                        SET_FOREACH(p, other->dhcp6_pd_prefixes) {
+                                if (ret_prefixes) {
+                                        r = dhcp6_pd_prefix_set_add(&prefixes, p);
+                                        if (r < 0)
+                                                return r;
+                                }
+
+                                if (ret_reject && type != RTN_UNSPEC) {
+                                        r = dhcp6_pd_reject_route_set_add(&reject, p, table, type);
+                                        if (r < 0)
+                                                return r;
+                                }
+                        }
+                }
+
+                if (ret_prefixes && dhcp4_pd_uplink_is_ready(other)) {
+                        uint8_t ipv4masklen, sixrd_prefixlen, pd_prefixlen;
+                        struct in6_addr sixrd_prefix, pd_prefix;
+                        struct in_addr ipv4address;
+
+                        if (sd_dhcp_lease_get_address(other->dhcp_lease, &ipv4address) >= 0 &&
+                            sd_dhcp_lease_get_6rd(other->dhcp_lease, &ipv4masklen, &sixrd_prefixlen,
+                                                  &sixrd_prefix, /* ret_br_addresses= */ NULL,
+                                                  /* ret_n_br_addresses= */ NULL) >= 0) {
+                                dhcp4_calculate_pd_prefix(&ipv4address, ipv4masklen, &sixrd_prefix, sixrd_prefixlen,
+                                                          &pd_prefix, &pd_prefixlen);
+                                if (pd_prefixlen <= 64) {
+                                        r = dhcp6_pd_prefix_set_add(&prefixes, &(const struct in_addr_prefix) {
+                                                .family = AF_INET6,
+                                                .prefixlen = pd_prefixlen,
+                                                .address.in6 = pd_prefix,
+                                        });
+                                        if (r < 0)
+                                                return r;
+                                }
+                        }
+                }
+        }
+
+        if (ret_prefixes)
+                *ret_prefixes = TAKE_PTR(prefixes);
+        if (ret_reject)
+                *ret_reject = TAKE_PTR(reject);
+        return 0;
+}
+
+int dhcp6_pd_find_retaining_reject_uplink(Manager *manager, Link *exclude, const Route *route, Link **ret) {
+        Link *other;
+
+        assert(manager);
+        assert(route);
+
+        if (route->source != NETWORK_CONFIG_SOURCE_DHCP6 ||
+            route->family != AF_INET6 ||
+            route->nexthop.ifindex != 0 ||
+            !route_type_is_reject(route->type) ||
+            route->dst_prefixlen > 128)
+                return -ENOENT;
+
+        struct in_addr_prefix prefix = {
+                .family = AF_INET6,
+                .prefixlen = route->dst_prefixlen,
+                .address.in6 = route->dst.in6,
+        };
+
+        HASHMAP_FOREACH(other, manager->links_by_index) {
+                if (other == exclude)
+                        continue;
+                if (!dhcp6_pd_link_is_active_uplink(other))
+                        continue;
+                if (other->network->dhcp6_pd_prefix_route_type != route->type ||
+                    link_get_dhcp6_route_table(other) != route->table)
+                        continue;
+                if (!dhcp6_pd_prefix_set_contains(other->dhcp6_pd_prefixes, &prefix))
+                        continue;
+
+                if (ret)
+                        *ret = other;
+                return 0;
+        }
+
+        return -ENOENT;
+}
+
+int dhcp6_pd_requeue_reject_route(Link *uplink, const Route *route) {
+        union in_addr_union server_address;
+        usec_t lifetime_valid_usec;
+        int r;
+
+        assert(uplink);
+        assert(route);
+
+        if (!uplink->network || !uplink->dhcp6_lease)
+                return 0;
+
+        r = sd_dhcp6_lease_get_server_address(uplink->dhcp6_lease, &server_address.in6);
+        if (r < 0)
+                return r;
+
+        lifetime_valid_usec = route->lifetime_usec;
+        FOREACH_DHCP6_PD_PREFIX(uplink->dhcp6_lease) {
+                struct in6_addr pd_prefix;
+                uint8_t pd_prefix_len;
+
+                if (sd_dhcp6_lease_get_pd_prefix(uplink->dhcp6_lease, &pd_prefix, &pd_prefix_len) < 0)
+                        continue;
+                if (pd_prefix_len != route->dst_prefixlen)
+                        continue;
+                (void) in6_addr_mask(&pd_prefix, pd_prefix_len);
+                if (!in6_addr_equal(&pd_prefix, &route->dst.in6))
+                        continue;
+
+                (void) sd_dhcp6_lease_get_pd_lifetime_timestamp(
+                                uplink->dhcp6_lease, CLOCK_BOOTTIME,
+                                /* ret_lifetime_preferred= */ NULL, &lifetime_valid_usec);
+                break;
+        }
+
+        return dhcp6_request_unreachable_route(uplink, &route->dst.in6, route->dst_prefixlen,
+                                               lifetime_valid_usec, &server_address);
+}
+
+bool manager_has_other_dhcp6_pd_uplink(Manager *manager, Link *exclude) {
+        Link *other;
+
+        assert(manager);
+
+        HASHMAP_FOREACH(other, manager->links_by_index) {
+                if (other == exclude)
+                        continue;
+                if (dhcp6_pd_link_is_active_uplink(other))
+                        return true;
+        }
+
+        return false;
+}
+
+DEFINE_PRIVATE_HASH_OPS_WITH_KEY_DESTRUCTOR(
+                request_pointer_hash_ops,
+                Request,
+                trivial_hash_func,
+                trivial_compare_func,
+                request_unref);
+
+DEFINE_PRIVATE_HASH_OPS_WITH_KEY_DESTRUCTOR(
+                route_pointer_hash_ops,
+                Route,
+                trivial_hash_func,
+                trivial_compare_func,
+                route_unref);
+
+DEFINE_PRIVATE_HASH_OPS_WITH_KEY_DESTRUCTOR(
+                address_pointer_hash_ops,
+                Address,
+                trivial_hash_func,
+                trivial_compare_func,
+                address_unref);
+
+typedef struct DHCP6PDPrefixDrop {
+        Manager *manager;
+        Link *uplink;
+
+        Set *target_prefixes;
+        Set *previous_prefixes;
+        Set *keep_prefixes;
+        Set *retained_prefixes;
+        Set *retained_reject;
+        bool prefixlens[65];
+        bool keep_prefixlens[65];
+        bool retained_prefixlens[65];
+
+        Set *requests;
+        Set *routes;
+        Set *addresses;
+
+        Set *dhcp6_links;
+        Set *touched_links;
+        Set *radv_links;
+        Set *nft_ifindex_links;
+        Set *remaining_active_links;
+} DHCP6PDPrefixDrop;
+
+static void dhcp6_pd_prefix_drop_done(DHCP6PDPrefixDrop *d) {
+        if (!d)
+                return;
+
+        d->remaining_active_links = set_free(d->remaining_active_links);
+        d->nft_ifindex_links = set_free(d->nft_ifindex_links);
+        d->radv_links = set_free(d->radv_links);
+        d->touched_links = set_free(d->touched_links);
+        d->dhcp6_links = set_free(d->dhcp6_links);
+        d->addresses = set_free(d->addresses);
+        d->routes = set_free(d->routes);
+        d->requests = set_free(d->requests);
+        d->target_prefixes = set_free(d->target_prefixes);
+}
+
+static bool dhcp6_pd_route_is_reject_for_prefixes(Set *prefixes, const Route *route) {
+        assert(route);
+
+        if (route->source != NETWORK_CONFIG_SOURCE_DHCP6 ||
+            route->family != AF_INET6 ||
+            route->nexthop.ifindex != 0 || /* IPv6 unreachable has 0 ifindex. */
+            !route_type_is_reject(route->type))
+                return false;
+
+        return dhcp6_pd_prefix_set_contains(prefixes, &(struct in_addr_prefix) {
+                .family = AF_INET6,
+                .prefixlen = route->dst_prefixlen,
+                .address.in6 = route->dst.in6,
+        });
+}
+
+static bool dhcp6_pd_prefix_object_is_dropped(
+                const DHCP6PDPrefixDrop *d,
+                Link *link,
+                const struct in6_addr *address) {
+
+        assert(d);
+        assert(link);
+        assert(address);
+
+        if (!dhcp6_pd_prefix_set_covers(d->previous_prefixes, d->prefixlens, address))
+                return false;
+
+        if (dhcp6_pd_prefix_set_covers(d->keep_prefixes, d->keep_prefixlens, address))
+                return false;
+
+        /* A link explicitly bound to the uplink that lost the prefix must not keep an old object
+         * merely because another uplink delegates an overlapping prefix. When the uplink is selected
+         * automatically, preserve objects covered by another active uplink's retained prefix. */
+        if (dhcp_pd_is_uplink(link, d->uplink, /* accept_auto= */ false))
+                return true;
+
+        return !dhcp6_pd_prefix_set_covers(d->retained_prefixes, d->retained_prefixlens, address);
+}
+
+static bool dhcp6_pd_link_is_affected(const DHCP6PDPrefixDrop *d, Link *link) {
+        assert(d);
+        assert(d->uplink);
+        assert(link);
+
+        return dhcp_pd_is_uplink(link, d->uplink, /* accept_auto= */ true);
+}
+
+static void dhcp6_pd_prefix_drop_mark_radv_link(DHCP6PDPrefixDrop *d, Link *link) {
+        assert(d);
+        assert(link);
+
+        if (link == d->uplink || !link->network || !link->network->dhcp_pd_announce || !link->radv)
+                return;
+
+        assert_se(set_put(d->radv_links, link) >= 0);
+}
+
+static int dhcp6_pd_prefix_drop_touch_link(DHCP6PDPrefixDrop *d, Link *link) {
+        assert(d);
+        assert(link);
+
+        return set_ensure_put(&d->touched_links, /* hash_ops= */ NULL, link);
+}
+
+static void dhcp6_pd_route_remove_nft_set_element(const Route *route, Link *link, bool only_ifindex) {
+        int r;
+
+        assert(link);
+        assert(link->manager);
+        assert(link->network);
+
+        if (!link->manager->nfnl || link->network->dhcp_pd_assign)
+                return;
+
+        NFTSetContext *nft_set_context = &link->network->dhcp_pd_nft_set_context;
+        FOREACH_ARRAY(nft_set, nft_set_context->sets, nft_set_context->n_sets) {
+                assert(nft_set);
+
+                if (only_ifindex) {
+                        if (nft_set->source != NFT_SET_SOURCE_IFINDEX)
+                                continue;
+
+                        uint32_t ifindex = link->ifindex;
+                        r = nft_set_element_modify_any(link->manager->nfnl, /* add= */ false,
+                                                       nft_set->nfproto, nft_set->table, nft_set->set,
+                                                       &ifindex, sizeof(ifindex));
+                        if (r < 0)
+                                log_warning_errno(r, "Failed to delete NFT set entry: family %s, table %s, set %s, ifindex %i, ignoring: %m",
+                                                  nfproto_to_string(nft_set->nfproto), nft_set->table, nft_set->set, link->ifindex);
+                        else
+                                log_debug("Deleted NFT set entry: family %s, table %s, set %s, ifindex %i",
+                                          nfproto_to_string(nft_set->nfproto), nft_set->table, nft_set->set, link->ifindex);
+                } else {
+                        assert(route);
+
+                        if (nft_set->source != NFT_SET_SOURCE_PREFIX)
+                                continue;
+
+                        r = nft_set_element_modify_iprange(link->manager->nfnl, /* add= */ false,
+                                                           nft_set->nfproto, route->family, nft_set->table, nft_set->set,
+                                                           &route->dst, route->dst_prefixlen);
+                        if (r < 0)
+                                log_warning_errno(r, "Failed to delete NFT set entry: family %s, table %s, set %s, IP prefix %s, ignoring: %m",
+                                                  nfproto_to_string(nft_set->nfproto), nft_set->table, nft_set->set,
+                                                  IN_ADDR_PREFIX_TO_STRING(route->family, &route->dst, route->dst_prefixlen));
+                        else
+                                log_debug("Deleted NFT set entry: family %s, table %s, set %s, IP prefix %s",
+                                          nfproto_to_string(nft_set->nfproto), nft_set->table, nft_set->set,
+                                          IN_ADDR_PREFIX_TO_STRING(route->family, &route->dst, route->dst_prefixlen));
+                }
+        }
+}
+
+static int dhcp6_pd_prefix_drop_stage_request(DHCP6PDPrefixDrop *d, Request *req) {
+        int r;
+
+        assert(d);
+        assert(req);
+
+        if (req->type == REQUEST_TYPE_ROUTE) {
+                Route *route = ASSERT_PTR(req->userdata);
+                Link *link = req->link;
+
+                if (dhcp6_pd_route_is_reject_for_prefixes(d->target_prefixes, route) &&
+                    !dhcp6_pd_reject_route_set_contains(d->retained_reject, route)) {
+                        r = set_ensure_consume(&d->requests, &request_pointer_hash_ops, request_ref(req));
+                        if (r < 0)
+                                return r;
+
+                        if (link && link != d->uplink && req->counter == &link->dhcp6_messages) {
+                                r = set_ensure_put(&d->dhcp6_links, /* hash_ops= */ NULL, link);
+                                if (r < 0)
+                                        return r;
+                        }
+
+                        return 1;
+                }
+
+                if (link &&
+                    route->source == NETWORK_CONFIG_SOURCE_DHCP_PD &&
+                    route->family == AF_INET6 &&
+                    route->dst_prefixlen == 64 &&
+                    dhcp6_pd_link_is_affected(d, link) &&
+                    dhcp6_pd_prefix_object_is_dropped(d, link, &route->dst.in6)) {
+                        r = set_ensure_consume(&d->requests, &request_pointer_hash_ops, request_ref(req));
+                        if (r < 0)
+                                return r;
+
+                        r = dhcp6_pd_prefix_drop_touch_link(d, link);
+                        if (r < 0)
+                                return r;
+
+                        return 1;
+                }
+        } else if (req->type == REQUEST_TYPE_ADDRESS) {
+                Address *address = ASSERT_PTR(req->userdata);
+                Link *link = req->link;
+
+                if (link &&
+                    address->source == NETWORK_CONFIG_SOURCE_DHCP_PD &&
+                    address->family == AF_INET6 &&
+                    dhcp6_pd_link_is_affected(d, link) &&
+                    dhcp6_pd_prefix_object_is_dropped(d, link, &address->in_addr.in6)) {
+                        r = set_ensure_consume(&d->requests, &request_pointer_hash_ops, request_ref(req));
+                        if (r < 0)
+                                return r;
+
+                        r = dhcp6_pd_prefix_drop_touch_link(d, link);
+                        if (r < 0)
+                                return r;
+
+                        return 1;
+                }
+        }
+
+        return 0;
+}
+
+static int dhcp6_pd_prefix_drop_stage_requests(DHCP6PDPrefixDrop *d) {
+        Request *req;
+        int r;
+
+        assert(d);
+
+        ORDERED_SET_FOREACH(req, d->manager->request_queue) {
+                r = dhcp6_pd_prefix_drop_stage_request(d, req);
+                if (r < 0)
+                        return r;
+        }
+
+        return 0;
+}
+
+static int dhcp6_pd_prefix_drop_stage_routes(DHCP6PDPrefixDrop *d) {
+        Route *route;
+        int r;
+
+        assert(d);
+
+        SET_FOREACH(route, d->manager->routes) {
+                if (dhcp6_pd_route_is_reject_for_prefixes(d->target_prefixes, route) &&
+                    !dhcp6_pd_reject_route_set_contains(d->retained_reject, route)) {
+                        Request *req = NULL;
+
+                        if (route_get_request(d->manager, route, &req) >= 0 &&
+                            ((Route*) ASSERT_PTR(req->userdata))->source != NETWORK_CONFIG_SOURCE_DHCP6)
+                                continue;
+
+                        r = set_ensure_consume(&d->routes, &route_pointer_hash_ops, route_ref(route));
+                        if (r < 0)
+                                return r;
+
+                        continue;
+                }
+
+                if (route->source != NETWORK_CONFIG_SOURCE_DHCP_PD ||
+                    route->family != AF_INET6 ||
+                    route->dst_prefixlen != 64)
+                        continue;
+
+                Link *link;
+                if (link_get_by_index(d->manager, route->nexthop.ifindex, &link) < 0)
+                        continue;
+                if (link->state == LINK_STATE_LINGER || !dhcp6_pd_link_is_affected(d, link))
+                        continue;
+                if (!dhcp6_pd_prefix_object_is_dropped(d, link, &route->dst.in6))
+                        continue;
+
+                Request *req = NULL;
+                if (route_get_request(d->manager, route, &req) >= 0 &&
+                    ((Route*) ASSERT_PTR(req->userdata))->source != NETWORK_CONFIG_SOURCE_DHCP_PD)
+                        continue;
+
+                r = set_ensure_consume(&d->routes, &route_pointer_hash_ops, route_ref(route));
+                if (r < 0)
+                        return r;
+
+                r = dhcp6_pd_prefix_drop_touch_link(d, link);
+                if (r < 0)
+                        return r;
+        }
+
+        return 0;
+}
+
+static int dhcp6_pd_prefix_drop_stage_addresses(DHCP6PDPrefixDrop *d) {
+        Link *link;
+        int r;
+
+        assert(d);
+
+        HASHMAP_FOREACH(link, d->manager->links_by_index) {
+                if (link->state == LINK_STATE_LINGER || !dhcp6_pd_link_is_affected(d, link))
+                        continue;
+
+                Address *address;
+                SET_FOREACH(address, link->addresses) {
+                        if (address->source != NETWORK_CONFIG_SOURCE_DHCP_PD || address->family != AF_INET6)
+                                continue;
+                        if (!dhcp6_pd_prefix_object_is_dropped(d, link, &address->in_addr.in6))
+                                continue;
+
+                        Request *req = NULL;
+                        if (address_get_request(link, address, &req) >= 0 &&
+                            ((Address*) ASSERT_PTR(req->userdata))->source != NETWORK_CONFIG_SOURCE_DHCP_PD)
+                                continue;
+
+                        r = set_ensure_consume(&d->addresses, &address_pointer_hash_ops, address_ref(address));
+                        if (r < 0)
+                                return r;
+
+                        r = dhcp6_pd_prefix_drop_touch_link(d, link);
+                        if (r < 0)
+                                return r;
+                }
+        }
+
+        return 0;
+}
+
+static int dhcp6_pd_prefix_drop_remove_existing_routes(DHCP6PDPrefixDrop *d) {
+        Route *route;
+        int ret = 0;
+
+        assert(d);
+
+        SET_FOREACH(route, d->routes) {
+                if (route->source == NETWORK_CONFIG_SOURCE_DHCP_PD) {
+                        Link *link;
+
+                        if (link_get_by_index(d->manager, route->nexthop.ifindex, &link) >= 0 && link->network) {
+                                if (dhcp_pd_withdraw_prefix(
+                                                link, &route->dst.in6, route->lifetime_usec,
+                                                /* deprecate= */ link != d->uplink && link->network->dhcp_pd_announce))
+                                        dhcp6_pd_prefix_drop_mark_radv_link(d, link);
+                                link_remove_dhcp_pd_subnet_prefix(link, &route->dst.in6);
+                                dhcp6_pd_route_remove_nft_set_element(route, link, /* only_ifindex= */ false);
+                                assert_se(set_put(d->nft_ifindex_links, link) >= 0);
+                        }
+                }
+
+                RET_GATHER(ret, route_remove_and_cancel(route, d->manager));
+        }
+
+        return ret;
+}
+
+static int dhcp6_pd_prefix_drop_remove_existing_addresses(DHCP6PDPrefixDrop *d) {
+        Address *address;
+        int ret = 0;
+
+        assert(d);
+
+        SET_FOREACH(address, d->addresses) {
+                Link *link = ASSERT_PTR(address->link);
+
+                if (link->network) {
+                        struct in6_addr subnet_prefix = address->in_addr.in6;
+
+                        (void) in6_addr_mask(&subnet_prefix, 64);
+                        if (dhcp_pd_withdraw_prefix(
+                                        link, &subnet_prefix, address->lifetime_valid_usec,
+                                        /* deprecate= */ link != d->uplink && link->network->dhcp_pd_announce))
+                                dhcp6_pd_prefix_drop_mark_radv_link(d, link);
+                        link_remove_dhcp_pd_subnet_prefix(link, &subnet_prefix);
+                }
+
+                RET_GATHER(ret, address_remove_and_cancel(address, link));
+        }
+
+        return ret;
+}
+
+static int dhcp6_pd_prefix_drop_remove_requests(DHCP6PDPrefixDrop *d) {
+        Request *req;
+        int ret = 0;
+
+        assert(d);
+
+        SET_FOREACH(req, d->requests) {
+                if (!req->manager)
+                        continue; /* Already cancelled while an existing object was removed. */
+
+                bool waiting = req->waiting_reply;
+                Link *link = req->link;
+
+                if (req->type == REQUEST_TYPE_ROUTE) {
+                        Route *route = ASSERT_PTR(req->userdata);
+                        Route *existing = NULL;
+
+                        if (route->source == NETWORK_CONFIG_SOURCE_DHCP_PD && link && link->network) {
+                                if (dhcp_pd_withdraw_prefix(
+                                                link, &route->dst.in6, route->lifetime_usec,
+                                                /* deprecate= */ link != d->uplink && link->network->dhcp_pd_announce))
+                                        dhcp6_pd_prefix_drop_mark_radv_link(d, link);
+                                link_remove_dhcp_pd_subnet_prefix(link, &route->dst.in6);
+                        }
+
+                        request_detach(req);
+
+                        if (route_get(d->manager, route, &existing) >= 0)
+                                route_cancel_requesting(existing);
+                        else if (waiting && (route->nexthop.ifindex == 0 || !link || link->state != LINK_STATE_LINGER))
+                                RET_GATHER(ret, route_remove(route, d->manager));
+                } else if (req->type == REQUEST_TYPE_ADDRESS) {
+                        Address *address = ASSERT_PTR(req->userdata);
+                        Address *existing = NULL;
+
+                        if (link && link->network) {
+                                struct in6_addr subnet_prefix = address->in_addr.in6;
+
+                                (void) in6_addr_mask(&subnet_prefix, 64);
+                                if (dhcp_pd_withdraw_prefix(
+                                                link, &subnet_prefix, address->lifetime_valid_usec,
+                                                /* deprecate= */ link != d->uplink && link->network->dhcp_pd_announce))
+                                        dhcp6_pd_prefix_drop_mark_radv_link(d, link);
+                                link_remove_dhcp_pd_subnet_prefix(link, &subnet_prefix);
+                        }
+
+                        request_detach(req);
+
+                        if (link && address_get(link, address, &existing) >= 0)
+                                address_cancel_requesting(existing);
+                        else if (waiting && link && link->state != LINK_STATE_LINGER)
+                                RET_GATHER(ret, address_remove(address, link));
+                }
+        }
+
+        return ret;
+}
+
+static int dhcp6_pd_drop_prefixes(
+                Manager *manager,
+                Link *uplink,
+                Set *prefixes,
+                Set *keep_prefixes,
+                Set **ret_radv_links) {
+
+        _cleanup_set_free_ Set *retained_prefixes = NULL, *retained_reject = NULL;
+        _cleanup_(dhcp6_pd_prefix_drop_done) DHCP6PDPrefixDrop d = {
+                .manager = manager,
+                .uplink = uplink,
+        };
+        struct in_addr_prefix *prefix;
+        int ret = 0, r;
+
+        assert(manager);
+        assert(uplink);
+
+        if (!prefixes || set_isempty(prefixes))
+                return 0;
+
+        r = dhcp6_pd_get_retained_prefixes(manager, uplink, &retained_prefixes, &retained_reject);
+        if (r < 0)
+                return r;
+
+        bool lost_subnets = false;
+        SET_FOREACH(prefix, prefixes) {
+                if (dhcp6_pd_prefix_set_contains(keep_prefixes, prefix))
+                        continue;
+
+                if (prefix->prefixlen <= 64) {
+                        d.prefixlens[prefix->prefixlen] = true;
+                        lost_subnets = true;
+                }
+
+                r = dhcp6_pd_prefix_set_add(&d.target_prefixes, prefix);
+                if (r < 0)
+                        return r;
+        }
+
+        if (!lost_subnets && set_isempty(d.target_prefixes))
+                return 0;
+
+        d.previous_prefixes = prefixes;
+        d.keep_prefixes = keep_prefixes;
+        d.retained_prefixes = retained_prefixes;
+        d.retained_reject = retained_reject;
+        SET_FOREACH(prefix, keep_prefixes)
+                if (prefix->prefixlen <= 64)
+                        d.keep_prefixlens[prefix->prefixlen] = true;
+        SET_FOREACH(prefix, retained_prefixes)
+                if (prefix->prefixlen <= 64)
+                        d.retained_prefixlens[prefix->prefixlen] = true;
+
+        r = dhcp6_pd_prefix_drop_stage_requests(&d);
+        if (r < 0)
+                return r;
+        r = dhcp6_pd_prefix_drop_stage_routes(&d);
+        if (r < 0)
+                return r;
+        if (lost_subnets) {
+                r = dhcp6_pd_prefix_drop_stage_addresses(&d);
+                if (r < 0)
+                        return r;
+        }
+
+        if (!set_isempty(d.touched_links)) {
+                size_t n = set_size(d.touched_links);
+
+                r = set_ensure_allocated(&d.remaining_active_links, /* hash_ops= */ NULL);
+                if (r < 0)
+                        return r;
+                r = set_reserve(d.remaining_active_links, n);
+                if (r < 0)
+                        return r;
+
+                r = set_ensure_allocated(&d.radv_links, /* hash_ops= */ NULL);
+                if (r < 0)
+                        return r;
+                r = set_reserve(d.radv_links, n);
+                if (r < 0)
+                        return r;
+
+                r = set_ensure_allocated(&d.nft_ifindex_links, /* hash_ops= */ NULL);
+                if (r < 0)
+                        return r;
+                r = set_reserve(d.nft_ifindex_links, n);
+                if (r < 0)
+                        return r;
+        }
+
+        /* No operation below may allocate bookkeeping state that could fail halfway through. */
+        RET_GATHER(ret, dhcp6_pd_prefix_drop_remove_existing_routes(&d));
+        RET_GATHER(ret, dhcp6_pd_prefix_drop_remove_existing_addresses(&d));
+        RET_GATHER(ret, dhcp6_pd_prefix_drop_remove_requests(&d));
+
+        /* Drop the final references to staged requests so their message counters are decremented
+         * before readiness is evaluated. */
+        d.requests = set_free(d.requests);
+
+        if (!set_isempty(d.touched_links)) {
+                Route *route;
+
+                SET_FOREACH(route, manager->routes) {
+                        Link *owner;
+
+                        if (route->source != NETWORK_CONFIG_SOURCE_DHCP_PD ||
+                            route->family != AF_INET6 ||
+                            route->dst_prefixlen != 64 ||
+                            !route_exists(route))
+                                continue;
+                        if (link_get_by_index(manager, route->nexthop.ifindex, &owner) < 0)
+                                continue;
+                        if (!set_contains(d.touched_links, owner))
+                                continue;
+
+                        assert_se(set_put(d.remaining_active_links, owner) >= 0);
+                }
+        }
+
+        Link *link;
+        SET_FOREACH(link, d.touched_links) {
+                if (!link->network || IN_SET(link->state, LINK_STATE_FAILED, LINK_STATE_LINGER)) {
+                        link->dhcp_pd_configured = false;
+                        continue;
+                }
+
+                bool active = false;
+                if (link->network->dhcp_pd_assign) {
+                        Address *address;
+
+                        SET_FOREACH(address, link->addresses)
+                                if (address->source == NETWORK_CONFIG_SOURCE_DHCP_PD && address_exists(address)) {
+                                        active = true;
+                                        break;
+                                }
+                } else
+                        active = set_contains(d.remaining_active_links, link);
+
+                if (!active) {
+                        link->dhcp_pd_configured = false;
+
+                        if (set_contains(d.nft_ifindex_links, link))
+                                dhcp6_pd_route_remove_nft_set_element(/* route= */ NULL, link, /* only_ifindex= */ true);
+
+                        if (set_isempty(keep_prefixes) &&
+                            !link->network->dhcp_pd_uplink_name &&
+                            link->network->dhcp_pd_uplink_index == 0) {
+                                r = dhcp_request_prefix_delegation(link);
+                                if (r < 0)
+                                        link_enter_failed(link);
+                        }
+                } else if (link->dhcp_pd_messages == 0) {
+                        link->dhcp_pd_configured = false;
+                        if (dhcp_pd_check_ready(link) < 0)
+                                link_enter_failed(link);
+                }
+        }
+
+        SET_FOREACH(link, d.dhcp6_links) {
+                if (!link->network || !link->dhcp6_lease || IN_SET(link->state, LINK_STATE_FAILED, LINK_STATE_LINGER)) {
+                        if (!link->network || !link->dhcp6_lease)
+                                link->dhcp6_configured = false;
+                        continue;
+                }
+
+                if (link->dhcp6_messages == 0 && !link->dhcp6_configured && dhcp6_check_ready(link) < 0)
+                        link_enter_failed(link);
+        }
+
+        if (ret_radv_links)
+                *ret_radv_links = TAKE_PTR(d.radv_links);
+        else
+                SET_FOREACH(link, d.radv_links)
+                        if (sd_radv_is_running(link->radv)) {
+                                r = sd_radv_send(link->radv);
+                                if (r < 0)
+                                        log_link_warning_errno(link, r, "Failed to announce deprecated prefixes, ignoring: %m");
+                        }
+
+        return ret;
+}
+
+int dhcp6_pd_prefix_lost(Link *uplink) {
+        _cleanup_set_free_ Set *prefixes = NULL;
+        int r;
+
+        assert(uplink);
+        assert(uplink->manager);
+
+        r = link_add_dhcp6_pd_prefixes_to_set(uplink, &prefixes);
+        if (r < 0)
+                return r;
+
+        /* Clear uplink->dhcp6_pd_prefixes before dropping so dhcp6_pd_uplink_is_ready(uplink) returns
+         * false if an :auto downstream link fails over to another uplink during cleanup. */
+        uplink->dhcp6_pd_prefixes = set_free(uplink->dhcp6_pd_prefixes);
+
+        r = dhcp6_pd_drop_prefixes(uplink->manager, uplink, prefixes, /* keep_prefixes= */ NULL, /* ret_radv_links= */ NULL);
+        if (r < 0) {
+                /* Remember the full set of prefixes, including those that only existed in the lease,
+                 * so that a later retry does not depend on the lease staying around. */
+                set_free_and_replace(uplink->dhcp6_pd_prefixes, prefixes);
+                return r;
+        }
+
+        return 0;
+}
+
+void dhcp_pd_drop_link(Link *link) {
+        struct in6_addr *prefix;
+        Link *l;
+        int r;
+
+        assert(link);
+        assert(link->manager);
+
+        HASHMAP_FOREACH_KEY(l, prefix, link->manager->links_by_dhcp_pd_subnet_prefix)
+                if (l == link) {
+                        hashmap_remove(link->manager->links_by_dhcp_pd_subnet_prefix, prefix);
+                        free(prefix);
+                }
+
+        if (link->dhcp6_client) {
+                (void) sd_dhcp6_client_set_callback(link->dhcp6_client, /* cb= */ NULL, /* userdata= */ NULL);
+                (void) sd_dhcp6_client_stop(link->dhcp6_client);
+        }
+
+        if (sd_dhcp6_lease_has_pd_prefix(link->dhcp6_lease) || !set_isempty(link->dhcp6_pd_prefixes)) {
+                r = dhcp6_pd_prefix_lost(link);
+                if (r < 0)
+                        log_link_warning_errno(link, r, "Failed to drop DHCPv6 delegated prefixes, ignoring: %m");
+        }
+        link->dhcp6_lease = sd_dhcp6_lease_unref(link->dhcp6_lease);
+
+        if (sd_dhcp_lease_has_6rd(link->dhcp_lease)) {
+                dhcp4_pd_prefix_lost(link);
+                if (IN_SET(link->state, LINK_STATE_FAILED, LINK_STATE_LINGER))
+                        link->dhcp_lease = sd_dhcp_lease_unref(link->dhcp_lease);
+        }
 }
 
 static int dhcp4_unreachable_route_handler(sd_netlink *rtnl, sd_netlink_message *m, Request *req, Link *link, Route *route) {
@@ -938,7 +1988,9 @@ static int dhcp_request_unreachable_route(
         if (r < 0)
                 return r;
 
-        if (route_get(link->manager, route, &existing) < 0)
+        if (route_get(link->manager, route, &existing) < 0 ||
+            !route_exists(existing) ||
+            existing->type != route->type)
                 *configured = false;
         else
                 route_unmark(existing);
@@ -985,6 +2037,20 @@ static int dhcp6_request_unreachable_route(
                                               &link->dhcp6_configured);
 }
 
+static void dhcp_pd_prefix_log(Link *link, Set *known_prefixes, const struct in_addr_prefix *prefix) {
+        assert(link);
+        assert(prefix);
+
+        int log_level = set_contains(known_prefixes, prefix) ? LOG_DEBUG :
+                        prefix->prefixlen > 64 || prefix->prefixlen < 48 ? LOG_WARNING : LOG_INFO;
+        log_link_full(link,
+                      log_level,
+                      "DHCP: received delegated prefix %s%s",
+                      IN6_ADDR_PREFIX_TO_STRING(&prefix->address.in6, prefix->prefixlen),
+                      prefix->prefixlen > 64 ? " with prefix length > 64, ignoring." :
+                      prefix->prefixlen < 48 ? " with prefix length < 48, looks unusual.": "");
+}
+
 static int dhcp_pd_prefix_add(Link *link, const struct in6_addr *prefix, uint8_t prefixlen) {
         struct in_addr_prefix *p;
         int r;
@@ -1002,14 +2068,7 @@ static int dhcp_pd_prefix_add(Link *link, const struct in6_addr *prefix, uint8_t
                 .address.in6 = *prefix,
         };
 
-        int log_level = set_contains(link->dhcp_pd_prefixes, p) ? LOG_DEBUG :
-                               prefixlen > 64 || prefixlen < 48 ? LOG_WARNING : LOG_INFO;
-        log_link_full(link,
-                      log_level,
-                      "DHCP: received delegated prefix %s%s",
-                      IN6_ADDR_PREFIX_TO_STRING(prefix, prefixlen),
-                      prefixlen > 64 ? " with prefix length > 64, ignoring." :
-                      prefixlen < 48 ? " with prefix length < 48, looks unusual.": "");
+        dhcp_pd_prefix_log(link, link->dhcp_pd_prefixes, p);
 
         /* Store PD prefix even if prefixlen > 64, not to make logged at warning level so frequently. */
         r = set_ensure_consume(&link->dhcp_pd_prefixes, &in_addr_prefix_hash_ops_free, p);
@@ -1209,6 +2268,8 @@ int dhcp4_pd_prefix_acquired(Link *uplink) {
 
         /* Then, assign subnet prefixes to downstream interfaces. */
         HASHMAP_FOREACH(link, uplink->manager->links_by_index) {
+                if (link->state == LINK_STATE_LINGER)
+                        continue;
                 if (!dhcp_pd_is_uplink(link, uplink, /* accept_auto= */ true))
                         continue;
 
@@ -1271,7 +2332,134 @@ static int dhcp6_pd_assign_subnet_prefixes(Link *link, Link *uplink) {
         return dhcp_pd_finalize(link);
 }
 
+static bool dhcp6_pd_reject_route_is_outdated(
+                Link *uplink,
+                Set *retained_reject,
+                bool has_other_pending_pd_uplink,
+                const Route *route) {
+
+        assert(uplink);
+        assert(uplink->network);
+        assert(route);
+
+        if (route->source != NETWORK_CONFIG_SOURCE_DHCP6 ||
+            route->family != AF_INET6 ||
+            route->nexthop.ifindex != 0 || /* IPv6 unreachable has 0 ifindex. */
+            !route_type_is_reject(route->type))
+                return false;
+
+        if (dhcp6_pd_reject_route_set_contains(retained_reject, route))
+                return false;
+
+        if (dhcp6_pd_route_is_reject_for_prefixes(uplink->dhcp6_pd_prefixes, route))
+                return route->type != uplink->network->dhcp6_pd_prefix_route_type ||
+                        route->table != link_get_dhcp6_route_table(uplink);
+
+        /* Drop unowned reject routes (e.g. deserialized before a restart) only when no other
+         * uplink is still pending or waiting to re-acquire its DHCPv6-PD lease. */
+        return !has_other_pending_pd_uplink;
+}
+
+static int dhcp6_pd_drop_outdated_reject_routes(Link *uplink) {
+        _cleanup_set_free_ Set *retained_reject = NULL, *routes = NULL, *requests = NULL, *dhcp6_links = NULL;
+        bool has_other_pending_pd_uplink = false;
+        Link *other;
+        Route *route;
+        Request *req;
+        int r, ret = 0;
+
+        assert(uplink);
+        assert(uplink->manager);
+        assert(uplink->network);
+
+        /* Drop reject routes and pending reject route requests that do not match the current settings
+         * of the uplink, e.g. when RouteTable= or UnassignedSubnetPolicy= is changed, and any unowned
+         * DHCPv6 reject routes that no active or pending uplink retains. */
+
+        r = dhcp6_pd_get_retained_prefixes(uplink->manager, uplink, /* ret_prefixes= */ NULL, &retained_reject);
+        if (r < 0)
+                return r;
+
+        HASHMAP_FOREACH(other, uplink->manager->links_by_index) {
+                if (other == uplink)
+                        continue;
+                if (other->state == LINK_STATE_PENDING ||
+                    (dhcp6_pd_link_is_active_uplink(other) && set_isempty(other->dhcp6_pd_prefixes))) {
+                        has_other_pending_pd_uplink = true;
+                        break;
+                }
+        }
+
+        ORDERED_SET_FOREACH(req, uplink->manager->request_queue) {
+                if (req->type != REQUEST_TYPE_ROUTE)
+                        continue;
+
+                Route *req_route = ASSERT_PTR(req->userdata);
+                if (!dhcp6_pd_reject_route_is_outdated(uplink, retained_reject, has_other_pending_pd_uplink, req_route))
+                        continue;
+
+                r = set_ensure_consume(&requests, &request_pointer_hash_ops, request_ref(req));
+                if (r < 0)
+                        return r;
+
+                if (req->link && req->link != uplink && req->counter == &req->link->dhcp6_messages) {
+                        r = set_ensure_put(&dhcp6_links, /* hash_ops= */ NULL, req->link);
+                        if (r < 0)
+                                return r;
+                }
+        }
+
+        SET_FOREACH(route, uplink->manager->routes) {
+                if (!dhcp6_pd_reject_route_is_outdated(uplink, retained_reject, has_other_pending_pd_uplink, route))
+                        continue;
+
+                Request *existing_req = NULL;
+                if (route_get_request(uplink->manager, route, &existing_req) >= 0 &&
+                    ((Route*) ASSERT_PTR(existing_req->userdata))->source != NETWORK_CONFIG_SOURCE_DHCP6)
+                        continue;
+
+                r = set_ensure_consume(&routes, &route_pointer_hash_ops, route_ref(route));
+                if (r < 0)
+                        return r;
+        }
+
+        SET_FOREACH(route, routes)
+                RET_GATHER(ret, route_remove_and_cancel(route, uplink->manager));
+
+        SET_FOREACH(req, requests) {
+                if (!req->manager)
+                        continue;
+
+                bool waiting = req->waiting_reply;
+                Route *req_route = ASSERT_PTR(req->userdata);
+                Route *existing = NULL;
+
+                request_detach(req);
+
+                if (route_get(uplink->manager, req_route, &existing) >= 0)
+                        route_cancel_requesting(existing);
+                else if (waiting)
+                        RET_GATHER(ret, route_remove(req_route, uplink->manager));
+        }
+
+        requests = set_free(requests);
+
+        SET_FOREACH(other, dhcp6_links) {
+                if (!other->network || !other->dhcp6_lease || IN_SET(other->state, LINK_STATE_FAILED, LINK_STATE_LINGER)) {
+                        if (!other->network || !other->dhcp6_lease)
+                                other->dhcp6_configured = false;
+                        continue;
+                }
+
+                if (other->dhcp6_messages == 0 && !other->dhcp6_configured && dhcp6_check_ready(other) < 0)
+                        link_enter_failed(other);
+        }
+
+        return ret;
+}
+
 int dhcp6_pd_prefix_acquired(Link *uplink) {
+        _cleanup_set_free_ Set *current_prefixes = NULL, *radv_links = NULL;
         union in_addr_union server_address;
         Link *link;
         int r;
@@ -1280,15 +2468,15 @@ int dhcp6_pd_prefix_acquired(Link *uplink) {
         assert(uplink->dhcp6_lease);
         assert(uplink->manager);
 
+        if (!uplink->network || !uplink->network->dhcp6_use_pd_prefix)
+                return 0;
+
         r = sd_dhcp6_lease_get_server_address(uplink->dhcp6_lease, &server_address.in6);
         if (r < 0)
                 return log_link_warning_errno(uplink, r, "Failed to get server address of DHCPv6 lease: %m");
 
-        dhcp_pd_mark_unreachable_route(uplink->manager, NETWORK_CONFIG_SOURCE_DHCP6);
-
-        /* First, logs acquired prefixes and request unreachable routes. */
+        /* First, collect and log acquired prefixes. */
         FOREACH_DHCP6_PD_PREFIX(uplink->dhcp6_lease) {
-                usec_t lifetime_valid_usec;
                 struct in6_addr pd_prefix;
                 uint8_t pd_prefix_len;
 
@@ -1301,9 +2489,48 @@ int dhcp6_pd_prefix_acquired(Link *uplink) {
                 if (r < 0)
                         return log_link_error_errno(uplink, r, "Failed to mask DHCPv6 delegated prefix: %m");
 
-                r = dhcp_pd_prefix_add(uplink, &pd_prefix, pd_prefix_len);
+                struct in_addr_prefix entry = {
+                        .family = AF_INET6,
+                        .prefixlen = pd_prefix_len,
+                        .address.in6 = pd_prefix,
+                };
+
+                dhcp_pd_prefix_log(uplink, uplink->dhcp6_pd_prefixes, &entry);
+
+                r = dhcp6_pd_prefix_set_add(&current_prefixes, &entry);
+                if (r < 0)
+                        return log_oom();
+        }
+
+        _cleanup_set_free_ Set *old_prefixes = TAKE_PTR(uplink->dhcp6_pd_prefixes);
+
+        r = dhcp6_pd_drop_prefixes(uplink->manager, uplink, old_prefixes, current_prefixes, &radv_links);
+        if (r < 0) {
+                /* Keep the old prefixes tracked, so that a later lease stop or link removal path can
+                 * retry dropping any prefix that could not be removed here. */
+                uplink->dhcp6_pd_prefixes = TAKE_PTR(old_prefixes);
+                return r;
+        }
+
+        uplink->dhcp6_pd_prefixes = TAKE_PTR(current_prefixes);
+
+        /* Prune outdated reject routes and pending requests before queueing new ones, as IPv6
+         * route_compare_func() does not distinguish route->type. */
+        (void) dhcp6_pd_drop_outdated_reject_routes(uplink);
+
+        /* Request reject routes for the current prefixes. */
+        FOREACH_DHCP6_PD_PREFIX(uplink->dhcp6_lease) {
+                usec_t lifetime_valid_usec;
+                struct in6_addr pd_prefix;
+                uint8_t pd_prefix_len;
+
+                r = sd_dhcp6_lease_get_pd_prefix(uplink->dhcp6_lease, &pd_prefix, &pd_prefix_len);
                 if (r < 0)
                         return r;
+
+                r = in6_addr_mask(&pd_prefix, pd_prefix_len);
+                if (r < 0)
+                        return log_link_error_errno(uplink, r, "Failed to mask DHCPv6 delegated prefix: %m");
 
                 r = sd_dhcp6_lease_get_pd_lifetime_timestamp(uplink->dhcp6_lease, CLOCK_BOOTTIME,
                                                              /* ret_lifetime_preferred= */ NULL, &lifetime_valid_usec);
@@ -1316,10 +2543,10 @@ int dhcp6_pd_prefix_acquired(Link *uplink) {
                         return r;
         }
 
-        (void) dhcp_pd_remove_unreachable_route(uplink->manager, NETWORK_CONFIG_SOURCE_DHCP6, /* only_marked= */ true);
-
         /* Then, assign subnet prefixes. */
         HASHMAP_FOREACH(link, uplink->manager->links_by_index) {
+                if (link->state == LINK_STATE_LINGER)
+                        continue;
                 if (!dhcp_pd_is_uplink(link, uplink, /* accept_auto= */ true))
                         continue;
 
@@ -1335,6 +2562,15 @@ int dhcp6_pd_prefix_acquired(Link *uplink) {
                         link_enter_failed(link);
                 }
         }
+
+        /* Send a single RA containing both deprecated old prefixes and newly assigned prefixes. */
+        SET_FOREACH(link, radv_links)
+                if (IN_SET(link->state, LINK_STATE_CONFIGURING, LINK_STATE_CONFIGURED) &&
+                    sd_radv_is_running(link->radv)) {
+                        r = sd_radv_send(link->radv);
+                        if (r < 0)
+                                log_link_warning_errno(link, r, "Failed to announce deprecated prefixes, ignoring: %m");
+                }
 
         return 0;
 }
@@ -1363,19 +2599,16 @@ static bool dhcp4_pd_uplink_is_ready(Link *link) {
 static bool dhcp6_pd_uplink_is_ready(Link *link) {
         assert(link);
 
-        if (!link->network)
-                return false;
-
-        if (!link->network->dhcp6_use_pd_prefix)
-                return false;
-
-        if (!IN_SET(link->state, LINK_STATE_CONFIGURING, LINK_STATE_CONFIGURED))
+        if (!dhcp6_pd_link_is_active_uplink(link))
                 return false;
 
         if (!link->dhcp6_client)
                 return false;
 
         if (sd_dhcp6_client_is_running(link->dhcp6_client) <= 0)
+                return false;
+
+        if (set_isempty(link->dhcp6_pd_prefixes))
                 return false;
 
         return sd_dhcp6_lease_has_pd_prefix(link->dhcp6_lease);

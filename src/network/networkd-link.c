@@ -277,6 +277,7 @@ static Link* link_free(Link *link) {
         link->tclasses = set_free(link->tclasses);
 
         link->dhcp_pd_prefixes = set_free(link->dhcp_pd_prefixes);
+        link->dhcp6_pd_prefixes = set_free(link->dhcp6_pd_prefixes);
 
         link_free_engines(link);
 
@@ -409,13 +410,15 @@ int link_stop_engines(Link *link, bool may_keep_dynamic) {
                 if (r < 0)
                         RET_GATHER(ret, log_link_warning_errno(link, r, "Could not stop IPv4 link-local: %m"));
 
-                r = sd_dhcp6_client_stop(link->dhcp6_client);
+                r = dhcp6_stop(link);
                 if (r < 0)
                         RET_GATHER(ret, log_link_warning_errno(link, r, "Could not stop DHCPv6 client: %m"));
 
                 r = dhcp_pd_remove(link, /* only_marked= */ false);
                 if (r < 0)
                         RET_GATHER(ret, log_link_warning_errno(link, r, "Could not remove DHCPv6 PD addresses and routes: %m"));
+
+                dhcp_pd_drop_link(link);
 
                 r = ndisc_stop(link);
                 if (r < 0)
@@ -1104,6 +1107,7 @@ static void link_drop_from_master(Link *link) {
 }
 
 int link_drop_requests(Link *link, NetworkConfigSource source) {
+        _cleanup_set_free_ Set *requeue_reject_routes = NULL;
         Request *req;
         int ret = 0;
 
@@ -1164,7 +1168,20 @@ int link_drop_requests(Link *link, NetworkConfigSource source) {
                         if (source >= 0 && route->source != source)
                                 continue;
 
-                        if (remove && route_get(link->manager, route, /* ret= */ NULL) < 0)
+                        if (route->source == NETWORK_CONFIG_SOURCE_DHCP6 &&
+                            route->nexthop.ifindex == 0 &&
+                            route_type_is_reject(route->type) &&
+                            dhcp6_pd_find_retaining_reject_uplink(link->manager, link, route, /* ret= */ NULL) >= 0) {
+                                /* Another active uplink still retains this shared reject route; detach our
+                                 * request without removing the route from the kernel, and re-queue it on the
+                                 * retaining uplink if it has not been sent yet. */
+                                if (!req->waiting_reply)
+                                        RET_GATHER(ret, set_ensure_consume(&requeue_reject_routes, &route_hash_ops_unref, route_ref(route)));
+                                break;
+                        }
+
+                        if ((remove || (req->waiting_reply && route->nexthop.ifindex == 0)) &&
+                            route_get(link->manager, route, /* ret= */ NULL) < 0)
                                 RET_GATHER(ret, route_remove(route, link->manager));
                         break;
                 }
@@ -1175,6 +1192,14 @@ int link_drop_requests(Link *link, NetworkConfigSource source) {
                 }
 
                 request_detach(req);
+        }
+
+        Route *route;
+        SET_FOREACH(route, requeue_reject_routes) {
+                Link *retaining = NULL;
+
+                if (dhcp6_pd_find_retaining_reject_uplink(link->manager, link, route, &retaining) >= 0)
+                        RET_GATHER(ret, dhcp6_pd_requeue_reject_route(retaining, route));
         }
 
         return ret;
@@ -1193,6 +1218,7 @@ static Link *link_drop(Link *link) {
         /* Drop all references from other links and manager. Note that async netlink calls may have
          * references to the link, and they will be dropped when we receive replies. */
 
+        dhcp_pd_drop_link(link);
         (void) link_drop_requests(link, _NETWORK_CONFIG_SOURCE_INVALID);
 
         link_free_bound_to_list(link);
