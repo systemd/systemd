@@ -46,7 +46,7 @@ int dev_setup(const char *prefix, uid_t uid, gid_t gid) {
                 } else
                         n = k;
 
-                r = symlink_label(j, n, /* label_context= */ NULL);
+                r = symlinkat_full(j, AT_FDCWD, n, SYMLINK_LABEL);
                 if (r < 0)
                         log_debug_errno(r, "Failed to symlink %s to %s: %m", j, n);
 

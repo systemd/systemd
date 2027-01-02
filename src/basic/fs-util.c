@@ -583,6 +583,57 @@ int symlinkat_idempotent(const char *target, int atfd, const char *linkpath, boo
         return 0;
 }
 
+static int symlinkat_internal(
+                const char *target,
+                int atfd,
+                const char *linkpath,
+                const char *label_path, /* path relative to atfd to look up the label for */
+                SymlinkFlags flags,
+                LabelContext *label_context) {
+
+        int r, q;
+
+        assert(target);
+        assert(linkpath);
+        assert(label_path);
+
+        if (!FLAGS_SET(flags, SYMLINK_LABEL))
+                return RET_NERRNO(symlinkat(target, atfd, linkpath));
+
+        r = label_ops_pre(atfd, label_path, S_IFLNK, label_context);
+        if (r < 0)
+                return r;
+
+        r = RET_NERRNO(symlinkat(target, atfd, linkpath));
+        q = label_ops_post(atfd, linkpath, /* created= */ r >= 0, label_context);
+        if (r < 0)
+                return r;
+        if (q < 0) {
+                (void) unlinkat(atfd, linkpath, /* flags= */ 0);
+                return q;
+        }
+
+        return 0;
+}
+
+int symlinkat_full_label(const char *target, int atfd, const char *linkpath, SymlinkFlags flags, LabelContext *label_context) {
+        int r;
+
+        assert(target);
+        assert(linkpath);
+
+        _cleanup_free_ char *relpath = NULL;
+        if (FLAGS_SET(flags, SYMLINK_MAKE_RELATIVE)) {
+                r = path_make_relative_parent(linkpath, target, &relpath);
+                if (r < 0)
+                        return r;
+
+                target = relpath;
+        }
+
+        return symlinkat_internal(target, atfd, linkpath, /* label_path= */ linkpath, flags, label_context);
+}
+
 int symlinkat_atomic_full_label(const char *target, int atfd, const char *linkpath, SymlinkFlags flags, LabelContext *label_context) {
         int r;
 
@@ -603,18 +654,7 @@ int symlinkat_atomic_full_label(const char *target, int atfd, const char *linkpa
         if (r < 0)
                 return r;
 
-        bool call_label_ops_post = false;
-        if (FLAGS_SET(flags, SYMLINK_LABEL)) {
-                r = label_ops_pre(atfd, linkpath, S_IFLNK, label_context);
-                if (r < 0)
-                        return r;
-
-                call_label_ops_post = true;
-        }
-
-        r = RET_NERRNO(symlinkat(target, atfd, t));
-        if (call_label_ops_post)
-                RET_GATHER(r, label_ops_post(atfd, t, /* created= */ r >= 0, label_context));
+        r = symlinkat_internal(target, atfd, t, /* label_path= */ linkpath, flags, label_context);
         if (r < 0)
                 return r;
 

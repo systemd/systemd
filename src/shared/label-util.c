@@ -42,25 +42,6 @@ int label_fix_full(
         return 0;
 }
 
-int symlink_label(const char *old_path, const char *new_path, LabelContext *label_context) {
-        int r;
-
-        assert(old_path);
-        assert(new_path);
-
-        r = mac_selinux_create_file_prepare(new_path, S_IFLNK, label_context);
-        if (r < 0)
-                return r;
-
-        r = RET_NERRNO(symlink(old_path, new_path));
-        mac_selinux_create_file_clear();
-
-        if (r < 0)
-                return r;
-
-        return mac_smack_fix(new_path, /* flags= */ 0);
-}
-
 int mknodat_label(int dirfd, const char *pathname, mode_t mode, dev_t dev, LabelContext *label_context) {
         int r;
 
