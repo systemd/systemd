@@ -29,6 +29,7 @@
 #include "fs-util.h"
 #include "hashmap.h"
 #include "json-util.h"
+#include "lock-util.h"
 #include "login-util.h"
 #include "logind.h"
 #include "logind-dbus.h"
@@ -1497,11 +1498,25 @@ static int session_open_vt(Session *s, bool reopen) {
 static int session_prepare_vt(Session *s) {
         int vt, r;
         struct vt_mode mode = {};
+        _cleanup_close_ int lock_fd = -EBADF;
 
         assert(s);
 
         if (s->vtnr < 1)
                 return 0;
+
+        /* Not lock_dev_console(), since it waits forever and would stall logind
+         * instead of letting logind stall use a 4s time limit. */
+        lock_fd = open_terminal("/dev/console", O_RDONLY|O_NOCTTY|O_CLOEXEC);
+        if (ERRNO_IS_NEG_PRIVILEGE(lock_fd) || ERRNO_IS_NEG_DEVICE_ABSENT(lock_fd))
+                log_debug_errno(lock_fd, "Failed to open /dev/console, either no permission or no such device: %m");
+        else if (lock_fd < 0)
+                log_warning_errno(lock_fd, "Failed to open /dev/console, proceeding without lock: %m");
+        else {
+                r = lock_generic_with_timeout(lock_fd, LOCK_BSD, LOCK_EX, 4 * USEC_PER_SEC);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to lock /dev/console, proceeding without lock: %m");
+        }
 
         vt = session_open_vt(s, /* reopen= */ false);
         if (vt < 0)

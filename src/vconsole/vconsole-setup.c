@@ -64,6 +64,12 @@ typedef struct Context {
                 .font_scale = -1,               \
         }
 
+enum {
+        VC_SETUP_HUNG_UP,         /* retry with a freshly opened fd. */
+        VC_SETUP_DONE,            /* success. */
+        VC_SETUP_BUSY,            /* keyboard is turned off because something is using it. */
+};
+
 static void context_done(Context *c) {
         assert(c);
 
@@ -794,13 +800,13 @@ static int open_source_vc(const char *src_vc, char **ret_path, unsigned *ret_idx
 
 static int setup_vcs(int fd, const char *vc, unsigned idx, Context *c, bool utf8) {
         _cleanup_close_ int lock_fd = -EBADF;
+        int r;
 
         assert(fd >= 0);
         assert(vc);
         assert(c);
 
-        /* Returns 1 on success, negative errno (already logged) on failure, or 0 if the source VC got hung up
-         * while we were at it, in which case the caller should retry with a freshly opened fd. */
+        /* Returns negative errno (already logged) on failure, otherwise one of the VC_SETUP_* values. */
 
         /* Take lock around the remaining operation to avoid being interrupted by a tty reset operation
          * performed for services with TTYVHangup=yes. */
@@ -809,6 +815,17 @@ static int setup_vcs(int fd, const char *vc, unsigned idx, Context *c, bool utf8
                 log_debug_errno(lock_fd, "Device /dev/console does not exist, proceeding without lock: %m");
         else if (lock_fd < 0)
                 log_warning_errno(lock_fd, "Failed to lock /dev/console, proceeding without lock: %m");
+
+        r = verify_vc_kbmode(fd);
+
+        /* -EBUSY: the keyboard was turned off. -EIO: the VC was hung up. Both while we waited for the lock,
+         * so let the caller retry with a new fd but not in the case for -EBUSY with a console named.  */
+        if (r == -EBUSY)
+                return VC_SETUP_BUSY;
+        if (r == -EIO)
+                return VC_SETUP_HUNG_UP;
+        if (r < 0)
+                return log_error_errno(r, "Failed to check keyboard mode of %s: %m", vc);
 
         (void) toggle_utf8_vc(vc, fd, utf8);
 
@@ -822,7 +839,7 @@ static int setup_vcs(int fd, const char *vc, unsigned idx, Context *c, bool utf8
          * settings. Retrying on the hung up fd can never succeed, hence let the caller start over with a
          * fresh one, without copying the settings of the source VC to the remaining ones. */
         if (vc_is_hung_up(fd))
-                return 0;
+                return VC_SETUP_HUNG_UP;
 
         if (idx > 0) {
                 if (setfont_status == 0)
@@ -835,7 +852,7 @@ static int setup_vcs(int fd, const char *vc, unsigned idx, Context *c, bool utf8
                         /* setup_remaining_vcs() reads the font and unicode map from the source VC, which
                          * might have been hung up in the meantime too. */
                         if (vc_is_hung_up(fd))
-                                return 0;
+                                return VC_SETUP_HUNG_UP;
                 }
         }
 
@@ -844,7 +861,7 @@ static int setup_vcs(int fd, const char *vc, unsigned idx, Context *c, bool utf8
         if (loadkeys_status < 0)
                 return loadkeys_status;
 
-        return 1;
+        return VC_SETUP_DONE;
 }
 
 static int run(int argc, char **argv) {
@@ -883,15 +900,21 @@ static int run(int argc, char **argv) {
 
         for (unsigned attempt = 1;; attempt++) {
                 r = setup_vcs(fd, vc, idx, &c, utf8);
-                if (r != 0)
+
+                /* The requested VC is busy so no need to retry it. */
+                if (r == VC_SETUP_BUSY && args[0]) {
+                        log_notice("Virtual console %s is busy, leaving it alone.", vc);
+                        return 0;
+                }
+                if (r != VC_SETUP_HUNG_UP && r != VC_SETUP_BUSY)
                         return r;
 
                 if (attempt >= VC_SETUP_ATTEMPTS_MAX)
                         return log_error_errno(SYNTHETIC_ERRNO(EIO),
-                                               "Virtual console %s was hung up while being configured, giving up after %u attempts.",
+                                               "Virtual console %s was hung up or became busy while being configured, giving up after %u attempts.",
                                                vc, attempt);
 
-                log_notice("Virtual console %s was hung up while being configured, retrying (attempt %u/%u).",
+                log_notice("Virtual console %s was hung up or became busy while being configured, retrying (attempt %u/%u).",
                            vc, attempt + 1, VC_SETUP_ATTEMPTS_MAX);
 
                 fd = safe_close(fd);
