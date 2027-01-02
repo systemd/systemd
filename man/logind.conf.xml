@@ -397,6 +397,27 @@
       </varlistentry>
 
       <varlistentry>
+        <term><varname>RemoveKeyring=</varname></term>
+
+        <listitem><para>Controls whether the kernel keyrings of the user shall be cleared when the user fully
+        logs out. Takes a boolean argument. This covers the user keyring, the user session keyring and the
+        persistent keyring, see <citerefentry
+        project='man-pages'><refentrytitle>user-keyring</refentrytitle><manvolnum>7</manvolnum></citerefentry>,
+        <citerefentry
+        project='man-pages'><refentrytitle>user-session-keyring</refentrytitle><manvolnum>7</manvolnum></citerefentry>
+        and <citerefentry
+        project='man-pages'><refentrytitle>persistent-keyring</refentrytitle><manvolnum>7</manvolnum></citerefentry>.
+        If keys shall remain available to background jobs of the user after logout, enable lingering for the user,
+        see <command>enable-linger</command> in
+        <citerefentry><refentrytitle>loginctl</refentrytitle><manvolnum>1</manvolnum></citerefentry>. Note that
+        the keyrings of the root user and other system users are excluded from the effect of this setting.
+        Defaults to
+        <literal>yes</literal>.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
         <term><varname>StopIdleSessionSec=</varname></term>
 
         <listitem><para>Specifies a timeout in seconds, or a time span value after which

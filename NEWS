@@ -83,6 +83,17 @@ CHANGES WITH 264 in spe:
           and hence inherit the mount flags used there, nor to generic options
           such as TemporaryFileSystem=, whose defaults are unchanged.
 
+        * systemd-logind now also clears the kernel keyrings of regular users
+          (i.e. the user keyring, the user session keyring and the persistent
+          keyring) when they fully log out, similar to how it already removes
+          their IPC objects. This may be turned off via the new
+          RemoveKeyring= setting in logind.conf. Setups that rely on the
+          persistent keyring to provide secrets (e.g. Kerberos tickets) to
+          cronjobs after logout should enable lingering for the relevant
+          users instead. Alternatively, set the environment variable
+          $SYSTEMD_LOGIND_CLEAR_PERSISTENT_KEYRING=0 for systemd-logind to
+          exclude only the persistent keyring from the clean-up.
+
         * The meson option -Dgcrypt= has been deprecated and is ignored. It
           will be removed in a future release. libgcrypt has only been used by
           a unit test since v262, and is now not used at all.
