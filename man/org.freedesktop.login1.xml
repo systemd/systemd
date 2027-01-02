@@ -271,6 +271,8 @@ node /org/freedesktop/login1 {
       @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
       readonly b RemoveIPC = ...;
       @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
+      readonly b RemoveKeyring = ...;
+      @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
       readonly t RuntimeDirectorySize = ...;
       @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
       readonly t RuntimeDirectoryInodesMax = ...;
@@ -546,6 +548,8 @@ node /org/freedesktop/login1 {
 
     <variablelist class="dbus-property" generated="True" extra-ref="RemoveIPC"/>
 
+    <variablelist class="dbus-property" generated="True" extra-ref="RemoveKeyring"/>
+
     <variablelist class="dbus-property" generated="True" extra-ref="RuntimeDirectorySize"/>
 
     <variablelist class="dbus-property" generated="True" extra-ref="RuntimeDirectoryInodesMax"/>
@@ -813,7 +817,8 @@ node /org/freedesktop/login1 {
       <varname>HandleHibernateKey</varname>, <varname>HandleLidSwitch</varname>,
       <varname>HandleLidSwitchExternalPower</varname>, <varname>HandleLidSwitchDocked</varname>,
       <varname>IdleActionUSec</varname>, <varname>HoldoffTimeoutUSec</varname>,
-      <varname>RemoveIPC</varname>, <varname>RuntimeDirectorySize</varname>,
+      <varname>RemoveIPC</varname>, <varname>RemoveKeyring</varname>,
+      <varname>RuntimeDirectorySize</varname>,
       <varname>RuntimeDirectoryInodesMax</varname>, <varname>InhibitorsMax</varname>, and
       <varname>SessionsMax</varname>.
       </para>
@@ -1691,6 +1696,7 @@ node /org/freedesktop/login1/session/1 {
       <varname>PreparingForShutdownWithMetadata</varname>, <varname>DesignatedMaintenanceTime</varname>,
       <varname>CanIdle</varname>, <varname>CanLock</varname>,
       and <varname>BlockWeakInhibited</varname> were added in version 257.</para>
+      <para><varname>RemoveKeyring</varname> was added in version 264.</para>
     </refsect2>
     <refsect2>
       <title>Session Objects</title>

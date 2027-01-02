@@ -42,6 +42,7 @@ shared_sources = files(
         'cgroup-show.c',
         'chown-recursive.c',
         'clean-ipc.c',
+        'clean-keyring.c',
         'clock-util.c',
         'color-util.c',
         'common-signal.c',

@@ -299,6 +299,11 @@ All tools:
   seconds. The usual other units are understood, too (us, ms, s, min, h, d, w,
   month, y). If it is not set, the built-in default of 30 seconds is used.
 
+* `$SYSTEMD_LOGIND_CLEAR_PERSISTENT_KEYRING` — takes a boolean. If false,
+  `systemd-logind` leaves the persistent keyring of a user alone when clearing
+  the user's kernel keyrings at logout (see `RemoveKeyring=` in `logind.conf`).
+  Defaults to true.
+
 `systemd-udevd` and sd-device library:
 
 * `$NET_NAMING_SCHEME=` — if set, takes a network naming scheme (i.e. one of

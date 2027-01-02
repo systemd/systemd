@@ -48,6 +48,7 @@
 #RuntimeDirectorySize=10%
 #RuntimeDirectoryInodesMax=
 #RemoveIPC=yes
+#RemoveKeyring=yes
 #InhibitorsMax=8192
 #SessionsMax=8192
 #StopIdleSessionSec=infinity
