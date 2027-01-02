@@ -107,7 +107,8 @@
             in the <literal>journal</literal>, <literal>truncated</literal> is the
             same as one of the previous two, but the core was too large and was not
             stored in its entirety, <literal>error</literal> means that the core file
-            cannot be accessed, most likely because of insufficient permissions, and
+            cannot be accessed, most likely because of insufficient permissions, or because the recorded path is
+            not located in <filename>/var/lib/systemd/coredump/</filename>, and
             <literal>missing</literal> means that the core was stored in a file, but
             this file has since been removed.</para>
 

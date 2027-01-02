@@ -52,8 +52,8 @@ static int print_field(FILE *file, sd_journal *j) {
         return 0;
 }
 
-static void analyze_coredump_file(
-                const char *path,
+static int resolve_and_analyze_coredump_file(
+                char **path,
                 const char **ret_state,
                 const char **ret_color,
                 uint64_t *ret_size) {
@@ -63,17 +63,27 @@ static void analyze_coredump_file(
         int r;
 
         assert(path);
+        assert(*path);
         assert(ret_state);
         assert(ret_color);
         assert(ret_size);
 
-        fd = xopenat(AT_FDCWD, path, O_PATH);
+        /* Validate the path before we resolve it, i.e. before we follow any symlinks. Don't fail if it is not
+         * valid, so that a single bad entry doesn't keep us from showing the others. */
+        if (!coredump_path_is_valid(*path))
+                goto error;
+
+        r = resolve_filename(arg_root, path);
+        if (r < 0)
+                return r;
+
+        fd = xopenat(AT_FDCWD, *path, O_PATH);
         if (fd < 0) {
                 if (fd == -ENOENT) {
                         *ret_state = "missing";
                         *ret_color = ansi_grey();
                         *ret_size = UINT64_MAX;
-                        return;
+                        return 0;
                 }
 
                 r = fd;
@@ -84,7 +94,7 @@ static void analyze_coredump_file(
                         *ret_state = "inaccessible";
                         *ret_color = ansi_highlight_yellow();
                         *ret_size = UINT64_MAX;
-                        return;
+                        return 0;
                 }
                 goto error;
         }
@@ -98,12 +108,13 @@ static void analyze_coredump_file(
         *ret_state = "present";
         *ret_color = NULL;
         *ret_size = st.st_size;
-        return;
+        return 0;
 
 error:
         *ret_state = "error";
         *ret_color = ansi_highlight_red();
         *ret_size = UINT64_MAX;
+        return 0;
 }
 
 #define RETRIEVE(d, l, name, arg)                    \
@@ -172,11 +183,9 @@ static int print_list(FILE *file, sd_journal *j, Table *t) {
         normal_coredump = streq_ptr(mid, SD_MESSAGE_COREDUMP_STR);
 
         if (filename) {
-                r = resolve_filename(arg_root, &filename);
+                r = resolve_and_analyze_coredump_file(&filename, &present, &color, &size);
                 if (r < 0)
                         return r;
-
-                analyze_coredump_file(filename, &present, &color, &size);
         } else if (has_inline_coredump)
                 present = "journal";
         else if (normal_coredump) {
@@ -319,11 +328,13 @@ static int coredump_fields_load(sd_journal *j, CoredumpFields *f) {
         }
 
         if (f->fields[COREDUMP_FIELD_FILENAME]) {
-                r = resolve_filename(arg_root, &f->fields[COREDUMP_FIELD_FILENAME]);
+                r = resolve_and_analyze_coredump_file(
+                                &f->fields[COREDUMP_FIELD_FILENAME],
+                                &f->storage_state,
+                                &f->storage_color,
+                                &f->disk_size);
                 if (r < 0)
                         return r;
-
-                analyze_coredump_file(f->fields[COREDUMP_FIELD_FILENAME], &f->storage_state, &f->storage_color, &f->disk_size);
 
                 if (STRPTR_IN_SET(f->storage_state, "present", "journal") &&
                     f->fields[COREDUMP_FIELD_TRUNCATED] &&

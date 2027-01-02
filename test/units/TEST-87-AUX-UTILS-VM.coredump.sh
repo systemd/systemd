@@ -292,6 +292,39 @@ test -s /tmp/core.output
 rm -f /tmp/core.{output,redirected}
 (! "${UNPRIV_CMD[@]}" coredumpctl dump "$CORE_TEST_BIN" >/dev/null)
 
+# Entries referencing files outside of /var/lib/systemd/coredump/ must still be listed, but not be operated on
+echo "not a core file" >/tmp/outside-core
+ln -s /tmp/outside-core /tmp/outside-core-symlink
+i=0
+for path in \
+    /tmp/outside-core \
+    /tmp/outside-core-symlink \
+    /var/lib/systemd/coredump/../../../../tmp/outside-core \
+    /var/lib/systemd/coredump/ \
+    var/lib/systemd/coredump/core.foo; do
+
+    i=$((i + 1))
+    "${UNPRIV_CMD[@]}" logger --journald <<EOF
+MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1
+MESSAGE=Process 4711 (test-path-$i) dumped core.
+COREDUMP_PID=4711
+COREDUMP_UID=$(id -u testuser)
+COREDUMP_GID=$(id -g testuser)
+COREDUMP_SIGNAL=11
+COREDUMP_COMM=test-path-$i
+COREDUMP_EXE=/tmp/test-dump
+COREDUMP_FILENAME=$path
+EOF
+    timeout 30 bash -c "until coredumpctl list -q --no-legend COREDUMP_COMM=test-path-$i; do sleep .5; done"
+    coredumpctl list --json=short "COREDUMP_COMM=test-path-$i" | jq -e '.[0].corefile == "error"'
+    coredumpctl info --json=short "COREDUMP_COMM=test-path-$i" | jq -e '.Storage == "error" and (has("DiskSize") | not)'
+    coredumpctl info "COREDUMP_COMM=test-path-$i"
+    (! coredumpctl dump "COREDUMP_COMM=test-path-$i" >/tmp/core.redirected)
+    (! grep "not a core file" /tmp/core.redirected)
+    (! coredumpctl debug --debugger=/bin/true "COREDUMP_COMM=test-path-$i")
+done
+rm -f /tmp/outside-core /tmp/outside-core-symlink /tmp/core.redirected
+
 # A root process that only changes its real UID to an unprivileged user remains dumpable, but its core dump
 # must not be made accessible to that user, neither via the core file nor via the journal.
 TESTUSER_UID="$(id -u testuser)"
