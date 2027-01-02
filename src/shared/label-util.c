@@ -42,25 +42,6 @@ int label_fix_full(
         return 0;
 }
 
-int mknodat_label(int dirfd, const char *pathname, mode_t mode, dev_t dev, LabelContext *label_context) {
-        int r;
-
-        assert(dirfd >= 0 || dirfd == AT_FDCWD);
-        assert(pathname);
-
-        r = mac_selinux_create_file_prepare_at(dirfd, pathname, mode, label_context);
-        if (r < 0)
-                return r;
-
-        r = RET_NERRNO(mknodat(dirfd, pathname, mode, dev));
-        mac_selinux_create_file_clear();
-
-        if (r < 0)
-                return r;
-
-        return mac_smack_fix_full(dirfd, pathname, /* label_path= */ NULL, /* flags= */ 0);
-}
-
 int btrfs_subvol_make_label(const char *path, LabelContext *label_context) {
         int r;
 
