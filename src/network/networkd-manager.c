@@ -85,8 +85,11 @@ static int match_prepare_for_sleep(sd_bus_message *message, void *userdata, sd_b
 
         log_debug("Coming back from suspend, reconfiguring all connections...");
 
+        /* The modem may have stayed connected during suspend, and may even have woken up the system due to an
+         * incoming call. Hence, do not disconnect it here. If the connection was lost, then ModemManager
+         * notifies us about that, and we will reconnect. */
         HASHMAP_FOREACH(link, m->links_by_index)
-                (void) link_reconfigure(link, LINK_RECONFIGURE_UNCONDITIONALLY);
+                (void) link_reconfigure(link, LINK_RECONFIGURE_UNCONDITIONALLY | LINK_RECONFIGURE_KEEP_MODEM);
 
         return 0;
 }
