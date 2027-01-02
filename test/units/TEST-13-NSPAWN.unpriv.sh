@@ -19,6 +19,7 @@ at_exit() {
     rm -rf /home/testuser/.local/state/machines/kurps ||:
     rm -rf /home/testuser/.local/state/machines/wumms ||:
     rm -rf /home/testuser/.local/state/machines/wamms ||:
+    rm -rf /home/testuser/.local/state/machines/metadata ||:
     rm -rf /home/testuser/.local/state/machines/inodetest ||:
     rm -rf /home/testuser/.local/state/machines/inodetest2 ||:
     rm -rf /home/testuser/.local/state/machines/unreadable ||:
@@ -31,6 +32,7 @@ at_exit() {
     systemctl --user --machine testuser@ stop systemd-nspawn@zurps.service ||:
     machinectl terminate exfiltrate ||:
     systemctl --user --machine testuser@ stop exfiltrate.service ||:
+    systemctl --user --machine testuser@ stop systemd-nspawn@metadata.service ||:
     systemctl --user --machine testuser@ stop nsresourced-bind.service ||:
     systemctl --user --machine testuser@ stop systemd-nspawn@fdstore.service ||:
     rm -f /etc/polkit-1/rules.d/registermachinetest.rules
@@ -373,6 +375,52 @@ run0 -u testuser machinectl --user remove wamms
 assert_not_in 'zurps' "$(run0 --pipe -u testuser machinectl --user list-images)"
 assert_not_in 'nurps' "$(run0 --pipe -u testuser machinectl --user list-images)"
 assert_not_in 'kurps' "$(run0 --pipe -u testuser machinectl --user list-images)"
+
+# Test that the per-user machined can query a container whose root directory testuser cannot access.
+create_dummy_container /home/testuser/.local/state/machines/metadata
+cat >/home/testuser/.local/state/machines/metadata/sbin/init <<'EOF'
+#!/usr/bin/env bash
+exec sleep infinity
+EOF
+chmod +x /home/testuser/.local/state/machines/metadata/sbin/init
+rm -f /home/testuser/.local/state/machines/metadata/{etc,usr/lib}/os-release
+echo "ID=metadatatest" >/home/testuser/.local/state/machines/metadata/usr/lib/os-release
+systemd-dissect --shift /home/testuser/.local/state/machines/metadata foreign
+chmod 0700 /home/testuser/.local/state/machines/metadata
+
+run0 -u testuser -i "echo -e \"[Exec]\nKillSignal=SIGKILL\n\" >.config/systemd/nspawn/metadata.nspawn"
+run0 -u testuser systemctl start --user systemd-nspawn@metadata.service
+
+leader="$(run0 --pipe -u testuser machinectl --user show -P Leader metadata)"
+assert_gt "$leader" 0
+nsenter --target "$leader" --net ip address add 192.0.2.1/24 dev host0
+
+user_machined_call() {
+    run0 --pipe -u testuser \
+        busctl --user call \
+            org.freedesktop.machine1 \
+            /org/freedesktop/machine1 \
+            org.freedesktop.machine1.Manager \
+            "$1" s metadata
+}
+
+user_machined_call GetMachineAddresses | grep -F " 2 4 192 0 2 1" >/dev/null
+busctl call \
+    org.freedesktop.machine1 \
+    /org/freedesktop/machine1 \
+    org.freedesktop.machine1.Manager \
+    GetMachineAddresses s metadata | grep -F " 2 4 192 0 2 1" >/dev/null
+user_machined_call GetMachineOSRelease | grep -F '"ID" "metadatatest"' >/dev/null
+user_machined_call OpenMachineRootDirectory | grep "^h " >/dev/null
+run0 --pipe -u testuser \
+    varlinkctl call \
+        "/run/user/$(id -u testuser)/systemd/machine/io.systemd.Machine" \
+        io.systemd.Machine.List \
+        '{"name":"metadata","acquireMetadata":"yes"}' |
+    jq -e '(.addresses | any(.address == [192, 0, 2, 1])) and (.OSRelease | any(. == "ID=metadatatest"))' >/dev/null
+
+run0 -u testuser systemctl stop --user systemd-nspawn@metadata.service
+run0 -u testuser machinectl --user remove metadata
 
 mkdir /home/testuser/.local/state/machines/inodetest
 echo hallo >/home/testuser/.local/state/machines/inodetest/testfile
