@@ -11399,6 +11399,153 @@ class NetworkdDHCPPDTests(unittest.TestCase, Utilities):
         self.assertIn('default', output)
         self.assertRegex(output, rf'via ::{border_router} dev {tunnel_name}')
 
+    def test_dhcp4_6rd_auto_subnet_after_restart(self):
+        copy_network_unit(
+            '25-veth.netdev',
+            '25-dhcp4-6rd-server.network',
+            '25-dhcp4-6rd-upstream.network',
+            '11-dummy.netdev',
+            '12-dummy.netdev',
+            '13-dummy.netdev',
+            '14-dummy.netdev',
+        )
+        # Mask the default 80-6rd-tunnel.network (SubnetId=auto) so the asynchronously created
+        # 6rd tunnel cannot race with the downstream links under test.
+        os.symlink('/dev/null', os.path.join(network_unit_dir, '80-6rd-tunnel.network'))
+
+        def write_downstream_network(name, *, subnet_id='auto', assign=True):
+            body = (
+                f'[Match]\nName={name}\n\n'
+                '[Network]\nIPv6AcceptRA=no\nDHCP=no\nDHCPPrefixDelegation=yes\n\n'
+                f'[DHCPPrefixDelegation]\nUplinkInterface=veth99\nSubnetId={subnet_id}\n'
+                f'Assign={"yes" if assign else "no"}\nAnnounce=no\n'
+            )
+            if assign:
+                body += 'Token=::1a:2b:3c:4d\n'
+            with open(
+                os.path.join(network_unit_dir, f'25-dhcp-pd-downstream-{name}-test.network'),
+                mode='w',
+                encoding='utf-8',
+            ) as f:
+                f.write(body)
+
+        write_downstream_network('test1', subnet_id='auto', assign=True)
+        write_downstream_network('dummy99', subnet_id='auto', assign=False)
+
+        start_networkd()
+        self.wait_online('veth-peer:routable')
+        start_dnsmasq(
+            '--dhcp-option=212,08:20:20:01:0d:b8:00:00:00:00:00:00:00:00:00:00:00:00:0a:00:00:01',
+            ipv4_range='10.100.100.100,10.100.100.200',
+            ipv4_router='10.0.0.1',
+        )
+        self.wait_online('veth99:routable', 'test1:routable', 'dummy99:degraded')
+        self.wait_address('test1', r'inet6 2001:db8:6464:[0-9a-f]+:1a:2b:3c:4d/64', ipv='-6')
+        self.wait_route('dummy99', r'2001:db8:6464:[0-9a-f]+::/64 proto dhcp', ipv='-6')
+        test1_prefix = re.search(
+            r'2001:db8:6464:[0-9a-f]+:', check_output('ip -6 address show dev test1 scope global')
+        ).group()
+        dummy99_prefix = re.search(
+            r'2001:db8:6464:[0-9a-f]+:', check_output('ip -6 route show dev dummy99 proto dhcp')
+        ).group()
+        self.assertNotEqual(test1_prefix, dummy99_prefix)
+
+        # Configure dummy98 (no pre-restart subnet) BEFORE restart so it competes with test1 and
+        # dummy99 during restart regardless of link iteration order.
+        write_downstream_network('dummy98', subnet_id='auto', assign=True)
+        restart_networkd()
+        self.wait_online('veth99:routable', 'test1:routable', 'dummy99:degraded', 'dummy98:routable')
+        self.wait_address('test1', rf'inet6 {re.escape(test1_prefix)}1a:2b:3c:4d/64', ipv='-6')
+        self.wait_route('dummy99', rf'{re.escape(dummy99_prefix)}:/64 proto dhcp', ipv='-6')
+        self.wait_address('dummy98', r'inet6 2001:db8:6464:[0-9a-f]+:1a:2b:3c:4d/64', ipv='-6')
+        dummy98_prefix = re.search(
+            r'2001:db8:6464:[0-9a-f]+:', check_output('ip -6 address show dev dummy98 scope global')
+        ).group()
+        self.assertNotIn(dummy98_prefix, {test1_prefix, dummy99_prefix})
+
+        # A link added after restart via reload must also avoid all previously assigned subnets.
+        write_downstream_network('dummy97', subnet_id='auto', assign=True)
+        networkctl_reload()
+        self.wait_online('dummy97:routable')
+        self.wait_address('dummy97', r'inet6 2001:db8:6464:[0-9a-f]+:1a:2b:3c:4d/64', ipv='-6')
+        dummy97_prefix = re.search(
+            r'2001:db8:6464:[0-9a-f]+:', check_output('ip -6 address show dev dummy97 scope global')
+        ).group()
+        self.assertEqual(len({test1_prefix, dummy99_prefix, dummy98_prefix, dummy97_prefix}), 4)
+
+    def test_dhcp4_6rd_shared_subnet_to_auto_after_restart(self):
+        copy_network_unit(
+            '25-veth.netdev',
+            '25-dhcp4-6rd-server.network',
+            '25-dhcp4-6rd-upstream.network',
+            '11-dummy.netdev',
+            '12-dummy.netdev',
+        )
+        os.symlink('/dev/null', os.path.join(network_unit_dir, '80-6rd-tunnel.network'))
+
+        def write_downstream_network(name, subnet_id):
+            with open(
+                os.path.join(network_unit_dir, f'25-dhcp-pd-downstream-{name}-test.network'),
+                mode='w',
+                encoding='utf-8',
+            ) as f:
+                f.write(
+                    f'[Match]\nName={name}\n\n'
+                    '[Network]\nIPv6AcceptRA=no\nDHCP=no\nDHCPPrefixDelegation=yes\n\n'
+                    f'[DHCPPrefixDelegation]\nUplinkInterface=veth99\nSubnetId={subnet_id}\n'
+                    'Announce=no\nToken=::1a:2b:3c:4d\n'
+                )
+
+        # Both links initially share explicit SubnetId=0.
+        write_downstream_network('test1', '0')
+        write_downstream_network('dummy98', '0')
+
+        start_networkd()
+        self.wait_online('veth-peer:routable')
+        start_dnsmasq(
+            '--dhcp-option=212,08:20:20:01:0d:b8:00:00:00:00:00:00:00:00:00:00:00:00:0a:00:00:01',
+            ipv4_range='10.100.100.100,10.100.100.200',
+            ipv4_router='10.0.0.1',
+        )
+        self.wait_online('veth99:routable', 'test1:routable', 'dummy98:routable')
+        self.wait_address('test1', r'inet6 2001:db8:6464:[0-9a-f]+:1a:2b:3c:4d/64', ipv='-6')
+        self.wait_address('dummy98', r'inet6 2001:db8:6464:[0-9a-f]+:1a:2b:3c:4d/64', ipv='-6')
+        shared_prefix = re.search(
+            r'2001:db8:6464:[0-9a-f]+:', check_output('ip -6 address show dev test1 scope global')
+        ).group()
+        self.assertEqual(
+            shared_prefix,
+            re.search(
+                r'2001:db8:6464:[0-9a-f]+:', check_output('ip -6 address show dev dummy98 scope global')
+            ).group(),
+        )
+
+        # Switch both to SubnetId=auto before restart. The second link hitting -EEXIST on the shared
+        # prefix must fall back to allocating a new free /64 instead of entering failed state.
+        write_downstream_network('test1', 'auto')
+        write_downstream_network('dummy98', 'auto')
+        restart_networkd()
+        self.wait_online('veth99:routable', 'test1:routable', 'dummy98:routable')
+
+        for _ in range(40):
+            test1_prefixes = re.findall(
+                r'2001:db8:6464:[0-9a-f]+:', check_output('ip -6 address show dev test1 scope global')
+            )
+            dummy98_prefixes = re.findall(
+                r'2001:db8:6464:[0-9a-f]+:', check_output('ip -6 address show dev dummy98 scope global')
+            )
+            if (
+                len(test1_prefixes) == 1
+                and len(dummy98_prefixes) == 1
+                and test1_prefixes[0] != dummy98_prefixes[0]
+            ):
+                break
+            time.sleep(0.25)
+        self.assertEqual(len(test1_prefixes), 1)
+        self.assertEqual(len(dummy98_prefixes), 1)
+        self.assertNotEqual(test1_prefixes[0], dummy98_prefixes[0])
+        self.assertIn(shared_prefix, {test1_prefixes[0], dummy98_prefixes[0]})
+
     def test_dhcp4_6rd(self):
         def get_dhcp_6rd_prefix(link):
             description = get_link_description(link)
