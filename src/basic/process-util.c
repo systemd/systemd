@@ -1946,6 +1946,7 @@ int pidref_safe_fork_full(
 int namespace_fork_full(
                 const char *outer_name,
                 const char *inner_name,
+                const int stdio_fds[3],
                 int except_fds[],
                 size_t n_except_fds,
                 ForkFlags flags,
@@ -1981,7 +1982,7 @@ int namespace_fork_full(
 
         r = pidref_safe_fork_full(
                         outer_name,
-                        /* stdio_fds= */ NULL, /* except_fds= */ NULL, /* n_except_fds= */ 0,
+                        stdio_fds, /* except_fds= */ NULL, /* n_except_fds= */ 0,
                         (flags|FORK_DEATHSIG_SIGKILL) & ~(FORK_DEATHSIG_SIGTERM|FORK_DEATHSIG_SIGINT|FORK_REOPEN_LOG|FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE|FORK_NEW_USERNS|FORK_NEW_NETNS|FORK_NEW_PIDNS|FORK_CLOSE_ALL_FDS|FORK_PACK_FDS|FORK_CLOEXEC_OFF|FORK_RLIMIT_NOFILE_SAFE),
                         &pidref_outer);
         if (r == -EPROTO && FLAGS_SET(flags, FORK_WAIT)) {
@@ -2071,7 +2072,7 @@ int namespace_fork(
                 int root_fd,
                 PidRef *ret) {
 
-        return namespace_fork_full(outer_name, inner_name, /* except_fds= */ NULL, /* n_except_fds= */ 0, flags,
+        return namespace_fork_full(outer_name, inner_name, /* stdio_fds= */ NULL, /* except_fds= */ NULL, /* n_except_fds= */ 0, flags,
                                    pidns_fd, mntns_fd, netns_fd, userns_fd, root_fd,
                                    /* namespace_flags= */ 0, ret);
 }

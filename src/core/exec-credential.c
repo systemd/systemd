@@ -1299,6 +1299,7 @@ int unit_refresh_credentials(Unit *u) {
                         /* User units with PrivateUsers=self only map the user manager's own identity. Keep it
                          * in that case, but still become root when a managed UID/GID range is mapped. */
                         r = namespace_fork_full("(sd-creds-ns)", "(sd-creds-ns-inner)",
+                                                /* stdio_fds= */ NULL,
                                                 (int[]) { tunnel_fds[1] }, 1,
                                                 FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|FORK_CLOSE_ALL_FDS|FORK_REOPEN_LOG,
                                                 pidns_fd, mntns_fd, /* netns_fd = */ -EBADF, userns_fd, root_fd,

@@ -161,6 +161,7 @@ TEST(namespace_enter_mapped) {
 
                 r = namespace_fork_full(
                                 "test-ns-mapped", "test-ns-mapped-inner",
+                                /* stdio_fds= */ NULL,
                                 /* except_fds= */ NULL, /* n_except_fds= */ 0,
                                 FORK_LOG|FORK_WAIT|FORK_DEATHSIG_SIGKILL,
                                 /* pidns_fd= */ -EBADF, /* mntns_fd= */ -EBADF, /* netns_fd= */ -EBADF,
