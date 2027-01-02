@@ -24,6 +24,7 @@
 #include "bus-error.h"
 #include "bus-internal.h"
 #include "bus-locator.h"
+#include "bus-unit-util.h"
 #include "bus-util.h"
 #include "capability-util.h"
 #include "chattr-util.h"
@@ -4556,9 +4557,16 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         if (r < 0)
                 return log_error_errno(r, "Failed to run event loop: %m");
 
-        /* Kill if it is not dead yet anyway */
-        if (scope_allocated)
-                terminate_scope(runtime_bus, arg_machine);
+        if (scope_allocated) {
+                /* Terminating the scope SIGKILLs everything left in it. Hence, first ask QEMU and then our
+                 * helpers to exit cleanly, and wait for them, so that they can flush their state. */
+                pidref_done_sigterm_wait(&child_pidref);
+                fork_notify_terminate_many(TAKE_PTR(children), n_children);
+                n_children = 0;
+
+                /* Kill whatever is not dead yet anyway */
+                bus_terminate_scope(runtime_bus, unit);
+        }
 
         unregister_machine_with_fallback_and_log(&machine_ctx, arg_machine);
 

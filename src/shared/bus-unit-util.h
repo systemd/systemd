@@ -37,6 +37,9 @@ int bus_append_unit_property_assignment_many(sd_bus_message *m, UnitType t, char
 int bus_append_log_extra_fields_strv(sd_bus_message *m, char * const *fields);
 
 int bus_append_scope_pidref(sd_bus_message *m, const PidRef *pidref, bool allow_pidfd);
+int bus_append_scope_controller(sd_bus *bus, sd_bus_message *m);
+
+void bus_terminate_scope(sd_bus *bus, const char *scope);
 
 int bus_deserialize_unit_file_changes(sd_bus_message *m, InstallChange **ret_changes, size_t *ret_n_changes);
 int bus_deserialize_and_dump_unit_file_changes(sd_bus_message *m, bool quiet);
