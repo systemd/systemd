@@ -36,6 +36,7 @@
 #include "main-func.h"
 #include "mountpoint-util.h"
 #include "namespace-util.h"
+#include "netif-util.h"
 #include "netlink-util.h"
 #include "nsresource.h"
 #include "pidref.h"
@@ -2338,9 +2339,6 @@ static int create_tap(
         assert(ifname_host);
         assert(mac_host);
 
-        if (!ifname_valid(ifname_host))
-                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Invalid interface name: %s", ifname_host);
-
         log_debug("Creating tap link on host %s (%s) with address %s",
                   ifname_host, strna(altifname_host ? altifname_host[0] : NULL), ETHER_ADDR_TO_STR(mac_host));
 
@@ -2356,23 +2354,9 @@ static int create_tap(
         if (r < 0)
                 return log_error_errno(r, "Failed to get namespace base UID/GID: %m");
 
-        struct ifreq ifr = {
-                .ifr_flags = IFF_TAP | IFF_NO_PI | IFF_VNET_HDR,
-        };
-
-        assert(strlen(ifname_host) < sizeof(ifr.ifr_name));
-        strcpy(ifr.ifr_name, ifname_host);
-
-        _cleanup_close_ int fd = xopenat(AT_FDCWD, "/dev/net/tun", O_RDWR);
-        if (fd < 0) {
-                if (fd == -ENOENT) /* Turn ENOENT → EOPNOTSUPP */
-                        return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "Network tap device node /dev/net/tun not found, cannot create network interface.");
-
-                return log_error_errno(fd, "Failed to open %s: %m", "/dev/net/tun");
-        }
-
-        if (ioctl(fd, TUNSETIFF, &ifr) < 0)
-                return log_error_errno(errno, "TUNSETIFF failed: %m");
+        _cleanup_close_ int fd = net_open_tap(ifname_host);
+        if (fd < 0)
+                return log_error_errno(fd, "Failed to create tap device '%s': %m", ifname_host);
 
         if (ioctl(fd, TUNSETOWNER, uid) < 0)
                 return log_error_errno(errno, "TUNSETOWNER failed: %m");
