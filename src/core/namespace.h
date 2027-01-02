@@ -319,6 +319,7 @@ DECLARE_STRING_TABLE_LOOKUP(private_pids, PrivatePIDs);
 void bind_mount_free_many(BindMount *b, size_t n);
 void access_mount_free_many(AccessMount *a, size_t n);
 int bind_mount_add(BindMount **b, size_t *n, const BindMount *item);
+int bind_mount_path_normalize(char *path);
 
 void mount_image_free_array(MountImage *array, size_t n);
 int mount_image_add(MountImage **m, size_t *n, const MountImage *item);
