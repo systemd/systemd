@@ -592,14 +592,11 @@ static int fd_copy_symlink(
         if (r < 0)
                 return r;
 
-        if (copy_flags & COPY_MAC_CREATE) {
-                r = mac_selinux_create_file_prepare_at(dt, to, S_IFLNK, /* label_context= */ NULL);
-                if (r < 0)
-                        return r;
-        }
-        r = RET_NERRNO(symlinkat(target, dt, to));
-        if (copy_flags & COPY_MAC_CREATE)
-                mac_selinux_create_file_clear();
+        r = symlinkat_full(
+                        target,
+                        dt,
+                        to,
+                        FLAGS_SET(copy_flags, COPY_MAC_CREATE) ? SYMLINK_LABEL : 0);
         if (r < 0) {
                 if (FLAGS_SET(copy_flags, COPY_GRACEFUL_WARN) && (ERRNO_IS_PRIVILEGE(r) || ERRNO_IS_NOT_SUPPORTED(r))) {
                         log_notice_errno(r, "Failed to copy symlink%s%s%s, ignoring: %m",
