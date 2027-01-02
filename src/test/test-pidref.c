@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <poll.h>
+
 #include "fd-util.h"
 #include "format-util.h"
+#include "io-util.h"
 #include "pidref.h"
 #include "process-util.h"
 #include "stdio-util.h"
@@ -263,6 +266,16 @@ TEST(pidref_wait_for_terminate_timeout) {
         /* Test timeout when process doesn't terminate */
         ASSERT_OK(pidref_safe_fork("(test-pidref-wait-timeout-expired)", FORK_DEATHSIG_SIGKILL|FORK_FREEZE, &pidref));
         ASSERT_ERROR(pidref_wait_for_terminate_full(&pidref, 100 * USEC_PER_MSEC, /* ret_si= */ NULL), ETIMEDOUT);
+
+        /* A zero timeout checks the state of the process without blocking */
+        ASSERT_ERROR(pidref_wait_for_terminate_full(&pidref, /* timeout= */ 0, /* ret_si= */ NULL), ETIMEDOUT);
+
+        ASSERT_OK(pidref_kill(&pidref, SIGKILL));
+        ASSERT_OK_POSITIVE(fd_wait_for_event(pidref.fd, POLLIN, 5 * USEC_PER_SEC));
+        ASSERT_OK(pidref_wait_for_terminate_full(&pidref, /* timeout= */ 0, &si));
+        ASSERT_EQ(si.si_signo, SIGCHLD);
+
+        pidref_done(&pidref);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);

@@ -336,7 +336,7 @@ static bool async_pool_worker_wait(AsyncPoolWorker *w, usec_t until) {
 
         r = pidref_wait_for_terminate_full(
                         &w->pidref,
-                        MAX(usec_sub_unsigned(until, now(CLOCK_MONOTONIC)), (usec_t) 1),
+                        usec_sub_unsigned(until, now(CLOCK_MONOTONIC)),
                         /* ret_si= */ NULL);
 
         /* ECHILD is fine: a SIGCHLD handler of our process might have reaped the worker already. */
