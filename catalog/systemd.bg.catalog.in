@@ -376,65 +376,65 @@ Defined-By: systemd
 Support: %SUPPORT_URL%
 
 -- 7d4958e842da4a758f6c1cdc7b36dcc5
-Subject: Модул @UNIT@ се стартира
+Subject: Модул @UNIT:USER_UNIT@ се стартира
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Модулът „@UNIT@“ се стартира в момента.
+Модулът „@UNIT:USER_UNIT@“ се стартира в момента.
 
 Идентификаторът на задача е @JOB_ID@.
 
 -- 39f53479d3a045ac8e11786248231fbf
-Subject: Модул @UNIT@ вече е стартиран
+Subject: Модул @UNIT:USER_UNIT@ вече е стартиран
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Стартирането на модул „@UNIT@“ завърши.
+Стартирането на модул „@UNIT:USER_UNIT@“ завърши.
 
 Идентификаторът на задача е @JOB_ID@.
 
 -- be02cf6855d2428ba40df7e9d022f03d
-Subject: Модул @UNIT@ не успя да стартира
+Subject: Модул @UNIT:USER_UNIT@ не успя да стартира
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Модулът „@UNIT@“ не успя да стартира.
+Модулът „@UNIT:USER_UNIT@“ не успя да стартира.
 
 Идентификаторът на задача е @JOB_ID@, а резултатът от нея е @JOB_RESULT@.
 
 -- de5b426a63be47a7b6ac3eaac82e2f6f
-Subject: Модул @UNIT@ се спира
+Subject: Модул @UNIT:USER_UNIT@ се спира
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Модулът „@UNIT@“ се спира в момента.
+Модулът „@UNIT:USER_UNIT@“ се спира в момента.
 
 Идентификаторът на задача е @JOB_ID@.
 
 -- 9d1aaa27d60140bd96365438aad20286
-Subject: Модул @UNIT@ вече е спрян
+Subject: Модул @UNIT:USER_UNIT@ вече е спрян
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Спирането на модул „@UNIT@“ завърши.
+Спирането на модул „@UNIT:USER_UNIT@“ завърши.
 
 Идентификаторът на задача е @JOB_ID@, а резултатът от нея е @JOB_RESULT@.
 
 -- d34d037fff1847e6ae669a370e694725
-Subject: Модул @UNIT@ започна презареждане
+Subject: Модул @UNIT:USER_UNIT@ започна презареждане
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Модулът „@UNIT@“ започна презареждане.
+Модулът „@UNIT:USER_UNIT@“ започна презареждане.
 
 Идентификаторът на задача е @JOB_ID@.
 
 -- 7b05ebc668384222baa8881179cfda54
-Subject: Модулът @UNIT@ завърши презареждането
+Subject: Модулът @UNIT:USER_UNIT@ завърши презареждането
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Модулът „@UNIT@“ завърши презареждането.
+Модулът „@UNIT:USER_UNIT@“ завърши презареждането.
 
 Идентификаторът на задача е @JOB_ID@, а резултатът e: @JOB_RESULT@.
 
@@ -527,7 +527,7 @@ Subject: Насрочено е автоматично рестартиране �
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Насрочено е автоматично рестартиране на модула „@UNIT@“
+Насрочено е автоматично рестартиране на модула „@UNIT:USER_UNIT@“
 в следствие на директивата „Restart=“.
 
 -- ae8f7b866b0347b9af31fe1c80b127c0
@@ -535,21 +535,21 @@ Subject: Модулът консумира ресурсите
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Модулът „@UNIT@“ завърши работа и изконсумира указаните ресурси.
+Модулът „@UNIT:USER_UNIT@“ завърши работа и изконсумира указаните ресурси.
 
 -- 7ad2d189f7e94e70a38c781354912448
 Subject: Успешен модул
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Модулът „@UNIT@“ успешно премина в „мъртво“ състояние (dead).
+Модулът „@UNIT:USER_UNIT@“ успешно премина в „мъртво“ състояние (dead).
 
 -- 0e4284a0caca4bfc81c0bb6786972673
 Subject: Прескочен модул
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Модулът „@UNIT@“ е прескочен поради неуспешно изпълнение на командата в
+Модулът „@UNIT:USER_UNIT@“ е прескочен поради неуспешно изпълнение на командата в
 директивата „ExecCondition=“ и премина в „мъртво“ състояние (dead) с резултат
 „@UNIT_RESULT@“.
 
@@ -558,14 +558,14 @@ Subject: Неуспешен модул
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Модулът „@UNIT@“ премина в състояние за неуспех „failed“ с резултат „@UNIT_RESULT@“.
+Модулът „@UNIT:USER_UNIT@“ премина в състояние за неуспех „failed“ с резултат „@UNIT_RESULT@“.
 
 -- 98e322203f7a4ed290d09fe03c09fe15
 Subject: Завършил модул
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Процесът, настроен за „@COMMAND@=“ към модула „@UNIT@“ завърши работа.
+Процесът, настроен за „@COMMAND@=“ към модула „@UNIT:USER_UNIT@“ завърши работа.
 
 Изходният код е „@EXIT_CODE@“, а изходното състояние — „@EXIT_STATUS@“.
 
@@ -598,17 +598,17 @@ Support: %SUPPORT_URL%
 Текущо системата е отбелязана като „@TAINT@“.
 
 -- fe6faa94e7774663a0da52717891d8ef
-Subject: Процес от модула „@UNIT@“ е убит поради липса на памет
+Subject: Процес от модула „@UNIT:USER_UNIT@“ е убит поради липса на памет
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Процес от модула „@UNIT@“ е убит от подсистемата на Linux за
+Процес от модула „@UNIT:USER_UNIT@“ е убит от подсистемата на Linux за
 работа при недостиг на памет (OOM killer). Това обикновено означава, че
 системата е имала  малко памет и се е наложило аварийното ѝ освобождаване.
-Някой процес от модула „@UNIT@“ е бил набелязан като най-добрия
+Някой процес от модула „@UNIT:USER_UNIT@“ е бил набелязан като най-добрия
 кандидат и е бил убит от ядрото.
 
-Изчерпването на паметта не е задължително да е причинено от „@UNIT@“.
+Изчерпването на паметта не е задължително да е причинено от „@UNIT:USER_UNIT@“.
 
 -- b61fdac612e94b9182285b998843061f
 Subject: Позволено име на потребител/група @USER_GROUP_NAME@ не съответства на строгите правила за именуване

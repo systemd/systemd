@@ -7,10 +7,13 @@
 /*
  * Generic infrastructure for replacing @FOO@ style variables in
  * strings. Will call a callback for each replacement.
+ *
+ * A variable may also be a list of names separated by single colons, as in @FOO:BAR@. The list is passed to
+ * the callback unmodified, and it's up to the callback to pick one of the names.
  */
 
 static int get_variable(const char *b, char **r) {
-        size_t k;
+        size_t k = 0;
         char *t;
 
         assert(b);
@@ -19,11 +22,18 @@ static int get_variable(const char *b, char **r) {
         if (*b != '@')
                 return 0;
 
-        k = strspn(b + 1, UPPERCASE_LETTERS "_");
-        if (k <= 0 || b[k+1] != '@')
+        do {
+                size_t n = strspn(b + k + 1, UPPERCASE_LETTERS "_");
+                if (n == 0) /* Lists with empty names are not variables */
+                        return 0;
+
+                k += n + 1;
+        } while (b[k] == ':');
+
+        if (b[k] != '@')
                 return 0;
 
-        t = strndup(b + 1, k);
+        t = strndup(b + 1, k - 1);
         if (!t)
                 return -ENOMEM;
 

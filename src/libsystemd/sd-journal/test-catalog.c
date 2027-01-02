@@ -1,17 +1,29 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
 #include <locale.h>
+#include <stdlib.h>
 #include <unistd.h>
 
+#include "sd-journal.h"
 #include "sd-messages.h"
 
 #include "alloc-util.h"
 #include "catalog.h"
 #include "fd-util.h"
+#include "fileio.h"
 #include "hashmap.h"
+#include "iovec-util.h"
+#include "journal-file-util.h"
+#include "journal-file.h"
 #include "log.h"
 #include "memstream-util.h"
+#include "mmap-cache.h"
+#include "path-util.h"
+#include "rm-rf.h"
+#include "strv.h"
 #include "tests.h"
+#include "time-util.h"
 #include "tmpfile-util.h"
 #include "unaligned.h"
 
@@ -309,6 +321,68 @@ TEST(catalog_database) {
 
         test_catalog_file(database);
         test_catalog_fallback_language(database);
+}
+
+static void test_catalog_fields_one(const char *dir, const char *entry_fields, const char *expected) {
+        _cleanup_(mmap_cache_unrefp) MMapCache *m = NULL;
+        _cleanup_(sd_journal_closep) sd_journal *j = NULL;
+        _cleanup_strv_free_ char **fields = NULL;
+        _cleanup_free_ struct iovec *iovec = NULL;
+        _cleanup_free_ char *path = NULL, *text = NULL;
+        triple_timestamp ts;
+        JournalFile *f;
+        size_t n = 0;
+
+        ASSERT_NOT_NULL(path = path_join(dir, "test.journal"));
+        ASSERT_NOT_NULL(fields = strv_split(entry_fields, " "));
+        ASSERT_OK(strv_extend(&fields, "MESSAGE_ID=" SD_MESSAGE_UNIT_FAILURE_RESULT_STR));
+
+        ASSERT_NOT_NULL(iovec = new(struct iovec, strv_length(fields)));
+        STRV_FOREACH(i, fields)
+                iovec[n++] = IOVEC_MAKE_STRING(*i);
+
+        ASSERT_NOT_NULL(m = mmap_cache_new());
+        ASSERT_OK(journal_file_open(-EBADF, path, O_RDWR|O_CREAT, /* file_flags= */ 0, 0666, UINT64_MAX, /* metrics= */ NULL, m, /* template= */ NULL, &f));
+        ASSERT_NOT_NULL(triple_timestamp_now(&ts));
+        ASSERT_OK(journal_file_append_entry(f, &ts, /* boot_id= */ NULL, iovec, n, /* seqnum= */ NULL, /* seqnum_id= */ NULL, /* ret_object= */ NULL, /* ret_offset= */ NULL));
+        f = journal_file_offline_close(f);
+
+        ASSERT_OK(sd_journal_open_files(&j, (const char**) STRV_MAKE(path), /* flags= */ 0));
+        ASSERT_OK_POSITIVE(sd_journal_next(j));
+        ASSERT_OK(sd_journal_get_catalog(j, &text));
+        ASSERT_STREQ(text, expected);
+
+        ASSERT_OK_ERRNO(unlink(path));
+}
+
+TEST(catalog_fields) {
+        _cleanup_(rm_rf_physical_and_freep) char *dir = NULL;
+        _cleanup_free_ char *source = NULL, *database = NULL;
+
+        ASSERT_OK(mkdtemp_malloc("/var/tmp/test-catalog-XXXXXX", &dir));
+        ASSERT_NOT_NULL(source = path_join(dir, "test.catalog"));
+        ASSERT_NOT_NULL(database = path_join(dir, "database"));
+
+        ASSERT_OK(write_string_file(
+                        source,
+                        "-- " SD_MESSAGE_UNIT_FAILURE_RESULT_STR "\n"
+                        "Subject: @A@\n"
+                        "\n"
+                        "@A:B@ @B:A@ @C:B:A@\n",
+                        WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(catalog_update(database, /* root= */ NULL, STRV_MAKE_CONST(dir)));
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_CATALOG", database, /* overwrite= */ true));
+
+        /* Only the first field, only the second, both, none */
+        test_catalog_fields_one(dir, "A=1", "Subject: 1\n\n1 1 1\n");
+        test_catalog_fields_one(dir, "B=2", "Subject: A\n\n2 2 2\n");
+        test_catalog_fields_one(dir, "A=1 B=2", "Subject: 1\n\n1 2 2\n");
+        test_catalog_fields_one(dir, "D=4", "Subject: A\n\nA B C\n");
+
+        /* A field that is set to the empty string is available, too */
+        test_catalog_fields_one(dir, "A= B=2", "Subject: \n\n 2 2\n");
+
+        ASSERT_OK_ERRNO(unsetenv("SYSTEMD_CATALOG"));
 }
 
 static int intro(void) {
