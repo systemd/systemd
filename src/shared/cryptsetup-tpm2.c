@@ -638,6 +638,10 @@ int find_tpm2_auto_data(
                         continue;
                 }
 
+                if (FLAGS_SET(flags, TPM2_FLAGS_USE_ARGON2ID) &&
+                    tpm2_argon2id_check_memory(&ap, MAX(log_level, LOG_WARNING)) < 0)
+                        continue;
+
                 if (search_pcr_mask == UINT32_MAX ||
                     search_pcr_mask == hash_pcr_mask) {
 

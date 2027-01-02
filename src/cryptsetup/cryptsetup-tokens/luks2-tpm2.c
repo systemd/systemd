@@ -135,6 +135,15 @@ int acquire_luks2_key(
         assert(iovec_is_valid(salt));
         assert(ret_decrypted_key);
 
+        if (argon2id) {
+                assert(argon2id_params);
+
+                /* Check before looking up hardware or asking for a PIN, so we skip this token early and let
+                 * libcryptsetup move on to other tokens or fall back to passphrase unlocking. */
+                if (tpm2_argon2id_check_memory(argon2id_params, LOG_WARNING) < 0)
+                        return -EPERM;
+        }
+
         if (!device) {
                 r = tpm2_find_device_auto(&auto_device);
                 if (r == -ENODEV)
