@@ -1088,6 +1088,32 @@ static int open_tree_try_drop_idmap_harder(sd_varlink *link, int directory_fd, c
         return TAKE_FD(mount_fd);
 }
 
+static int peer_in_group(sd_varlink *link, gid_t peer_gid, gid_t gid) {
+        _cleanup_free_ gid_t *groups = NULL;
+
+        assert(link);
+
+        if (!gid_is_valid(gid) || gid == GID_NOBODY)
+                return false;
+
+        if (gid == peer_gid)
+                return true;
+
+        int fd = sd_varlink_get_fd(link);
+        if (fd < 0)
+                return log_debug_errno(fd, "Failed to get file descriptor of client connection: %m");
+
+        int n_groups = getpeergroups(fd, &groups);
+        if (n_groups < 0)
+                return log_debug_errno(n_groups, "Failed to get supplementary groups of client: %m");
+
+        FOREACH_ARRAY(g, groups, n_groups)
+                if (*g == gid)
+                        return true;
+
+        return false;
+}
+
 static int vl_method_mount_directory(
                 sd_varlink *link,
                 sd_json_variant *parameters,
@@ -1134,6 +1160,11 @@ static int vl_method_mount_directory(
         r = sd_varlink_get_peer_uid(link, &peer_uid);
         if (r < 0)
                 return log_debug_errno(r, "Failed to get client UID: %m");
+
+        gid_t peer_gid;
+        r = sd_varlink_get_peer_gid(link, &peer_gid);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to get client GID: %m");
 
         /* Get path of the fd, to improve logging */
         _cleanup_free_ char *directory_path = NULL;
@@ -1222,6 +1253,28 @@ static int vl_method_mount_directory(
         if (unmapped_st.st_uid != current_owner_uid)
                 return log_debug_errno(SYNTHETIC_ERRNO(EPERM), "Owner UID of mount after clearing ID mapping not the same anymore, refusing.");
 
+        /* Map the directory's group to root if the peer is a member, otherwise map the peer's primary group
+         * to root. */
+        gid_t root_source_gid = GID_INVALID;
+        if (p.mode == MOUNT_MAP_ROOT) {
+                struct stat st;
+
+                if (fstat(directory_fd, &st) < 0)
+                        return log_debug_errno(errno, "Failed to stat directory fd: %m");
+
+                /* Same check as for the UID above. */
+                if (unmapped_st.st_gid != st.st_gid)
+                        return log_debug_errno(SYNTHETIC_ERRNO(EPERM), "Owner GID of mount after clearing ID mapping not the same anymore, refusing.");
+
+                r = peer_in_group(link, peer_gid, unmapped_st.st_gid);
+                if (r < 0)
+                        return r;
+
+                root_source_gid = r > 0 ? unmapped_st.st_gid : peer_gid;
+
+                log_debug("Mapping GID " GID_FMT " to root for directory '%s'.", root_source_gid, strna(directory_path));
+        }
+
         if (p.read_only > 0 && mount_setattr(
                             mount_fd, "", AT_EMPTY_PATH,
                             &(struct mount_attr) {
@@ -1291,11 +1344,16 @@ static int vl_method_mount_directory(
                 } else
                         start = 0;
 
-                _cleanup_free_ char *new_uid_map = NULL;
+                _cleanup_free_ char *new_uid_map = NULL, *new_gid_map = NULL;
                 switch (p.mode) {
                 case MOUNT_MAP_ROOT:
                         r = strextendf(&new_uid_map, UID_FMT " " UID_FMT " " UID_FMT,
                                        peer_uid, start, (uid_t) 1);
+                        if (r < 0)
+                                return r;
+
+                        r = strextendf(&new_gid_map, GID_FMT " " GID_FMT " " GID_FMT,
+                                       root_source_gid, (gid_t) start, (gid_t) 1);
                         break;
                 case MOUNT_MAP_FOREIGN:
                         r = strextendf(&new_uid_map, UID_FMT " " UID_FMT " " UID_FMT,
@@ -1307,7 +1365,7 @@ static int vl_method_mount_directory(
                 if (r < 0)
                         return r;
 
-                _cleanup_close_ int idmap_userns_fd = userns_acquire(new_uid_map, new_uid_map, /* setgroups_deny= */ true);
+                _cleanup_close_ int idmap_userns_fd = userns_acquire(new_uid_map, new_gid_map ?: new_uid_map, /* setgroups_deny= */ true);
                 if (idmap_userns_fd < 0)
                         return log_debug_errno(idmap_userns_fd, "Failed to acquire user namespace for id mapping: %m");
 
