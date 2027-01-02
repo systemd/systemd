@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <string.h>
+
 #include "alloc-util.h"
 #include "dns-domain.h"
 #include "extract-word.h"
@@ -45,6 +47,32 @@ bool link_get_use_ntp(Link *link, NetworkConfigSource proto) {
         return true;
 }
 
+int ntp_server_normalize(char **server) {
+        _cleanup_free_ char *normalized = NULL;
+        int r;
+
+        assert(server);
+
+        r = dns_name_is_valid_or_address(*server);
+        if (r <= 0)
+                return r < 0 ? r : -EINVAL;
+
+        /* Only normalize names with state file delimiters. Leave IP addresses and other names alone. */
+        if (!strpbrk(*server, " '\""))
+                return 0;
+
+        r = dns_name_normalize(*server, /* flags= */ 0, &normalized);
+        if (r < 0)
+                return r;
+
+        /* Preserve the trailing dot of an absolute name. */
+        if (dns_name_dot_suffixed(*server) > 0 && !strextend(&normalized, "."))
+                return -ENOMEM;
+
+        free_and_replace(*server, normalized);
+        return 0;
+}
+
 int config_parse_ntp(
                 const char *unit,
                 const char *filename,
@@ -83,8 +111,10 @@ int config_parse_ntp(
                 if (r == 0)
                         return 0;
 
-                r = dns_name_is_valid_or_address(w);
-                if (r <= 0) {
+                r = ntp_server_normalize(&w);
+                if (r == -ENOMEM)
+                        return log_oom();
+                if (r < 0) {
                         log_syntax(unit, LOG_WARNING, filename, line, r,
                                    "%s is not a valid domain name or IP address, ignoring.", w);
                         continue;

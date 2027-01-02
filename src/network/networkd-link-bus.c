@@ -14,10 +14,12 @@
 #include "dns-domain.h"
 #include "networkd-dhcp4.h"
 #include "networkd-dhcp6.h"
+#include "networkd-dns.h"
 #include "networkd-json.h"
 #include "networkd-link.h"
 #include "networkd-link-bus.h"
 #include "networkd-manager.h"
+#include "networkd-ntp.h"
 #include "networkd-speed-meter.h"
 #include "networkd-state-file.h"
 #include "ordered-set.h"
@@ -79,11 +81,11 @@ int bus_link_method_set_ntp_servers(sd_bus_message *message, void *userdata, sd_
                 return r;
 
         STRV_FOREACH(i, ntp) {
-                r = dns_name_is_valid_or_address(*i);
+                r = ntp_server_normalize(i);
+                if (r == -EINVAL)
+                        return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "Invalid NTP server: %s", *i);
                 if (r < 0)
                         return r;
-                if (r == 0)
-                        return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "Invalid NTP server: %s", *i);
         }
 
         r = bus_verify_polkit_async(
@@ -477,14 +479,6 @@ int bus_link_method_set_dnssec_negative_trust_anchors(sd_bus_message *message, v
         if (r < 0)
                 return r;
 
-        STRV_FOREACH(i, ntas) {
-                r = dns_name_is_valid(*i);
-                if (r < 0)
-                        return r;
-                if (r == 0)
-                        return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "Invalid negative trust anchor domain: %s", *i);
-        }
-
         /* The method accepts an empty strv, to override the negative trust anchors set in .network.
          * Hence, we need to explicitly allocate an empty set here. */
         ns = set_new(&dns_name_hash_ops_free);
@@ -492,7 +486,9 @@ int bus_link_method_set_dnssec_negative_trust_anchors(sd_bus_message *message, v
                 return -ENOMEM;
 
         STRV_FOREACH(i, ntas) {
-                r = set_put_strdup_full(&ns, &dns_name_hash_ops_free, *i);
+                r = dnssec_negative_trust_anchor_add(&ns, *i);
+                if (r == -EINVAL)
+                        return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "Invalid negative trust anchor domain: %s", *i);
                 if (r < 0)
                         return r;
         }

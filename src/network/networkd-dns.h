@@ -16,6 +16,8 @@ UseDomains link_get_use_domains(Link *link, NetworkConfigSource proto);
 bool link_get_use_dns(Link *link, NetworkConfigSource proto);
 bool link_get_use_dnr(Link *link, NetworkConfigSource proto);
 
+int dnssec_negative_trust_anchor_add(Set **anchors, const char *name);
+
 DECLARE_STRING_TABLE_LOOKUP(use_domains, UseDomains);
 
 CONFIG_PARSER_PROTOTYPE(config_parse_domains);
