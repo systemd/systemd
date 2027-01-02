@@ -295,7 +295,9 @@ static int execute(
                                 return log_error_errno(r, "No valid 'resume=' option found, refusing to hibernate.");
                         if (r < 0)
                                 return r;
+                }
 
+                if (!hibernation_device.in_kernel) {
                         r = write_resume_config(hibernation_device.devno, hibernation_device.offset, hibernation_device.path);
                         if (r < 0)
                                 goto fail;
