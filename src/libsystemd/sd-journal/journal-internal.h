@@ -8,6 +8,12 @@
 
 #define JOURNAL_FILES_MAX 7168u
 
+/* Start with an exact set. If either limit is exceeded, seed a bounded Bloom filter
+ * with the existing keys. Possible matches still require a cross-file lookup. */
+#define JOURNAL_UNIQUE_SET_MAX 4096U
+#define JOURNAL_UNIQUE_SET_BYTES_MAX (256U * 1024U)
+#define JOURNAL_UNIQUE_BLOOM_BYTES (2U * 1024U * 1024U)
+
 #define JOURNAL_LOG_RATELIMIT ((const RateLimit) { .interval = 60 * USEC_PER_SEC, .burst = 3 })
 
 typedef struct Match Match;
@@ -101,6 +107,9 @@ typedef struct sd_journal {
         char *unique_field;
         JournalFile *unique_file;
         uint64_t unique_offset;
+        Set *unique_keys;
+        size_t unique_key_bytes;
+        uint8_t *unique_bloom;
 
         /* Iterating through known fields */
         JournalFile *fields_file;

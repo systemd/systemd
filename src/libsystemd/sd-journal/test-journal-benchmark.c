@@ -166,6 +166,7 @@ static char *arg_input = NULL;
 static char *arg_output = NULL;
 static char **arg_formats = NULL;
 static uint64_t arg_entries = 100000;
+static uint64_t arg_session_units = 0;
 static uint64_t arg_max_size = 128 * U64_MB;
 static usec_t arg_writeback_usec = 30 * USEC_PER_SEC;
 static usec_t arg_sync_usec = 5 * USEC_PER_MINUTE;
@@ -397,9 +398,17 @@ static void workload_generate(Workload *w) {
                 workload_add_fieldf(w, "_CMDLINE=/usr/lib/services/service%zu --worker --instance=%zu", unit, unit);
                 workload_add_fieldf(w, "_CAP_EFFECTIVE=%s", unit % 5 == 0 ? "0" : "1ffffffffff");
                 workload_add_fieldf(w, "_SELINUX_CONTEXT=unconfined");
-                workload_add_fieldf(w, "_SYSTEMD_CGROUP=/system.slice/service%zu.service", unit);
-                workload_add_fieldf(w, "_SYSTEMD_UNIT=service%zu.service", unit);
-                workload_add_fieldf(w, "_SYSTEMD_SLICE=system.slice");
+                if (arg_session_units > 0) {
+                        uint64_t id = n % arg_session_units + 1;
+
+                        workload_add_fieldf(w, "_SYSTEMD_CGROUP=/user.slice/user-1000.slice/session-%" PRIu64 ".scope", id);
+                        workload_add_fieldf(w, "_SYSTEMD_UNIT=session-%" PRIu64 ".scope", id);
+                        workload_add_fieldf(w, "_SYSTEMD_SLICE=user-1000.slice");
+                } else {
+                        workload_add_fieldf(w, "_SYSTEMD_CGROUP=/system.slice/service%zu.service", unit);
+                        workload_add_fieldf(w, "_SYSTEMD_UNIT=service%zu.service", unit);
+                        workload_add_fieldf(w, "_SYSTEMD_SLICE=system.slice");
+                }
                 workload_add_fieldf(w, "_SYSTEMD_INVOCATION_ID=%016" PRIx64 "%016" PRIx64, invocations[unit], invocations[unit] * 31);
                 workload_add_fieldf(w, "_SOURCE_REALTIME_TIMESTAMP=%" PRIu64, realtime - 17);
                 workload_add_fieldf(w, "_BOOT_ID=" SD_ID128_FORMAT_STR, SD_ID128_FORMAT_VAL(boot_id));
@@ -1107,8 +1116,13 @@ static int read_unique(ReadContext *c, sd_journal *j) {
                 r = sd_journal_enumerate_unique(j, &data, &size);
                 if (r < 0)
                         return r;
-                if (r == 0)
+                if (r == 0) {
+                        if (arg_session_units > 0 && c->n_results != MIN(arg_entries, arg_session_units))
+                                return log_error_errno(SYNTHETIC_ERRNO(EBADMSG),
+                                                       "Expected %" PRIu64 " distinct session units, got %" PRIu64 ".",
+                                                       MIN(arg_entries, arg_session_units), c->n_results);
                         return 0;
+                }
 
                 c->digest += siphash24(data, size, digest_key);
                 c->n_results++;
@@ -1785,6 +1799,15 @@ static int run(int argc, char *argv[]) {
                                 return log_error_errno(r, "Failed to parse --entries=%s: %m", opts.arg);
                         break;
 
+                OPTION_LONG("session-units", "N",
+                            "Cycle through N synthetic session units instead of the default services"):
+                        r = safe_atou64(opts.arg, &arg_session_units);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to parse --session-units=%s: %m", opts.arg);
+                        if (arg_session_units == 0)
+                                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Invalid session unit count: %s", opts.arg);
+                        break;
+
                 OPTION_LONG("formats", "LIST",
                             "Comma-separated formats to compare: classic, compact (default: all)"):
                         r = strv_split_and_extend(&arg_formats, opts.arg, ",", /* filter_duplicates= */ true);
@@ -1870,6 +1893,9 @@ static int run(int argc, char *argv[]) {
                                 return r;
                         break;
                 }
+
+        if (arg_input && arg_session_units > 0)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "--session-units= cannot be combined with --input=.");
 
         /* journal_file_open() requires a valid machine id */
         if (sd_id128_get_machine(/* ret= */ NULL) < 0)

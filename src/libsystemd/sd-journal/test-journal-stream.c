@@ -11,9 +11,11 @@
 #include "journal-file-util.h"
 #include "journal-internal.h"
 #include "parse-util.h"
+#include "path-util.h"
 #include "rm-rf.h"
 #include "tests.h"
 #include "time-util.h"
+#include "tmpfile-util.h"
 
 #define N_ENTRIES 200u
 
@@ -200,6 +202,120 @@ TEST(journal_stream_not_compact) {
 TEST(journal_stream_compact) {
         ASSERT_OK_ERRNO(setenv("SYSTEMD_JOURNAL_COMPACT", "1", 1));
         run_test();
+}
+
+TEST(unique_across_files) {
+        /* Exercise the entry and byte limits independently, and keep a small field in the exact set. */
+        enum {
+                IDS_PER_FILE = JOURNAL_UNIQUE_SET_MAX + 4,
+                N_VALUES = 2 * IDS_PER_FILE,
+                SMALL_PER_FILE = 16,
+                N_SMALL = 2 * SMALL_PER_FILE,
+                LONG_SIZE = JOURNAL_UNIQUE_SET_BYTES_MAX / 2,
+        };
+        _cleanup_free_ uint8_t *large = NULL;
+        _cleanup_(rm_rf_physical_and_freep) char *dir = NULL;
+        _cleanup_(mmap_cache_unrefp) MMapCache *m = NULL;
+        _cleanup_(sd_journal_closep) sd_journal *j = NULL;
+        const void *data;
+        size_t size;
+
+        ASSERT_NOT_NULL(large = new0(uint8_t, LONG_SIZE));
+        memcpy(large, "LONG=", STRLEN("LONG="));
+
+        ASSERT_OK(mkdtemp_malloc("/var/tmp/journal-unique-XXXXXX", &dir));
+        ASSERT_NOT_NULL(m = mmap_cache_new());
+
+        unsigned file_index = 0;
+        FOREACH_STRING(name, "a.journal", "b.journal", "c.journal") {
+                _cleanup_(journal_file_offline_closep) JournalFile *f = NULL;
+                _cleanup_free_ char *path = NULL;
+
+                ASSERT_NOT_NULL(path = path_join(dir, name));
+                ASSERT_OK(journal_file_open(-EBADF, path, O_RDWR|O_CREAT, JOURNAL_COMPRESS, 0600, UINT64_MAX,
+                                            /* metrics= */ NULL, m, /* template= */ NULL, &f));
+
+                /* Adjacent files share half their values, both before and after migration. */
+                for (uint32_t i = 0; i < IDS_PER_FILE; i++) {
+                        uint32_t id = i + file_index * (IDS_PER_FILE / 2);
+                        uint8_t field[STRLEN("ID=") + sizeof(id)] = "ID=";
+                        uint8_t small[] = { 'S', '=', i % SMALL_PER_FILE + file_index * (SMALL_PER_FILE / 2) };
+                        struct iovec iov[] = {
+                                IOVEC_MAKE(field, sizeof(field)),
+                                IOVEC_MAKE(small, sizeof(small)),
+                                IOVEC_MAKE(large, LONG_SIZE),
+                        };
+
+                        memcpy(field + STRLEN("ID="), &id, sizeof(id));
+                        /* Only the first three entries carry large values. */
+                        large[LONG_SIZE - 1] = (uint8_t) i;
+                        ASSERT_OK(journal_file_append_entry(f, /* ts= */ NULL, /* boot_id= */ NULL,
+                                                            iov, i < 3 ? 3 : 2, /* seqnum= */ NULL,
+                                                            /* seqnum_id= */ NULL, /* ret_object= */ NULL,
+                                                            /* ret_offset= */ NULL));
+                }
+                file_index++;
+        }
+
+        ASSERT_OK(sd_journal_open_directory(&j, dir, SD_JOURNAL_ASSUME_IMMUTABLE));
+        ASSERT_OK(sd_journal_query_unique(j, "ID"));
+
+        /* Restart once with a partial set and once after migration to the filter. */
+        const unsigned limits[] = { JOURNAL_UNIQUE_SET_MAX, JOURNAL_UNIQUE_SET_MAX + 1, N_VALUES };
+        FOREACH_ELEMENT(limit, limits) {
+                bool seen[N_VALUES] = {};
+
+                sd_journal_restart_unique(j);
+                for (unsigned i = 0; i < *limit; i++) {
+                        uint32_t id;
+
+                        ASSERT_OK_POSITIVE(sd_journal_enumerate_unique(j, &data, &size));
+                        ASSERT_EQ(size, STRLEN("ID=") + sizeof(id));
+                        ASSERT_MEMEQ(data, "ID=", STRLEN("ID="));
+                        memcpy(&id, (const uint8_t*) data + STRLEN("ID="), sizeof(id));
+                        ASSERT_LT(id, (uint32_t) N_VALUES);
+                        ASSERT_FALSE(seen[id]);
+                        seen[id] = true;
+
+                        /* Force a Bloom hit for every remaining ID. New IDs must still be returned. */
+                        if (i + 1 == IDS_PER_FILE) {
+                                ASSERT_NOT_NULL(j->unique_bloom);
+                                memset(j->unique_bloom, 0xff, JOURNAL_UNIQUE_BLOOM_BYTES);
+                        }
+                }
+                ASSERT_EQ(!!j->unique_bloom, *limit > JOURNAL_UNIQUE_SET_MAX);
+        }
+        ASSERT_OK_ZERO(sd_journal_enumerate_unique(j, &data, &size));
+
+        /* Duplicates in the second and third files must be suppressed by the exact set. */
+        bool small_seen[N_SMALL] = {};
+        ASSERT_OK(sd_journal_query_unique(j, "S"));
+        for (unsigned i = 0; i < N_SMALL; i++) {
+                ASSERT_OK_POSITIVE(sd_journal_enumerate_unique(j, &data, &size));
+                ASSERT_EQ(size, 3U);
+                ASSERT_MEMEQ(data, "S=", STRLEN("S="));
+                uint8_t id = ((const uint8_t*) data)[2];
+                ASSERT_LT(id, (unsigned) N_SMALL);
+                ASSERT_FALSE(small_seen[id]);
+                small_seen[id] = true;
+        }
+        ASSERT_NOT_NULL(j->unique_keys);
+        ASSERT_OK_ZERO(sd_journal_enumerate_unique(j, &data, &size));
+
+        /* Two long keys fit exactly. Only the third should trigger migration. */
+        bool long_seen[3] = {};
+        ASSERT_OK(sd_journal_query_unique(j, "LONG"));
+        for (unsigned i = 0; i < ELEMENTSOF(long_seen); i++) {
+                ASSERT_OK_POSITIVE(sd_journal_enumerate_unique(j, &data, &size));
+                ASSERT_EQ(size, (size_t) LONG_SIZE);
+                ASSERT_MEMEQ(data, large, LONG_SIZE - 1);
+                uint8_t id = ((const uint8_t*) data)[LONG_SIZE - 1];
+                ASSERT_LT(id, ELEMENTSOF(long_seen));
+                ASSERT_FALSE(long_seen[id]);
+                long_seen[id] = true;
+                ASSERT_EQ(!!j->unique_bloom, (i + 1) * LONG_SIZE > JOURNAL_UNIQUE_SET_BYTES_MAX);
+        }
+        ASSERT_OK_ZERO(sd_journal_enumerate_unique(j, &data, &size));
 }
 
 static int intro(void) {
