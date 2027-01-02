@@ -1,0 +1,8 @@
+{
+    "type": "devicetree",
+    "name": "Device 6",
+    "compatible": "test,device-6-soc-b",
+    "hwids": [
+        "853e222d-d082-5a04-af39-b04cba9e9d2a"
+    ]
+}

@@ -9,7 +9,7 @@
 #  include <uchar.h>
 #endif
 
-#define CHID_TYPES_MAX 18
+#define CHID_TYPES_MAX 23
 /* Any chids starting from EXTRA_CHID_BASE are non-standard and are subject to change and renumeration at any time */
 #define EXTRA_CHID_BASE 15
 
@@ -25,6 +25,7 @@ typedef enum ChidSmbiosFields {
         CHID_SMBIOS_BIOS_MAJOR,
         CHID_SMBIOS_BIOS_MINOR,
         CHID_SMBIOS_ENCLOSURE_TYPE,
+        CHID_SMBIOS_PROCESSOR_PART_NUMBER,
         CHID_EDID_PANEL,
         _CHID_SMBIOS_FIELDS_MAX,
 } ChidSmbiosFields;
