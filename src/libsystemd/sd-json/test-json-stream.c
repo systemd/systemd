@@ -7,6 +7,7 @@
 #include "sd-event.h"
 #include "sd-json.h"
 
+#include "alloc-util.h"
 #include "fd-util.h"
 #include "io-util.h"
 #include "json-stream.h"
@@ -363,6 +364,55 @@ TEST(server_read_timeout_event) {
         test_restart(&t);
         json_stream_mark_read_started(&t.stream);
         ASSERT_FALSE(test_wait(&t, 3 * TEST_TIMEOUT_USEC));
+}
+
+static JsonStreamPhase test_phase_server_idle(void *userdata) {
+        return JSON_STREAM_PHASE_SERVER_IDLE;
+}
+
+static int test_dispatch_free(void *userdata) {
+        JsonStream **s = ASSERT_PTR(userdata);
+
+        json_stream_done(*s);
+        *s = mfree(*s);
+
+        return -EINVAL;
+}
+
+static void test_dispatch_free_one(bool timeout) {
+        _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+        _cleanup_close_pair_ int fds[2] = EBADF_PAIR;
+        _cleanup_free_ JsonStream *s = NULL;
+
+        ASSERT_OK(sd_event_new(&e));
+        ASSERT_NOT_NULL(s = new(JsonStream, 1));
+        ASSERT_OK(json_stream_init(
+                        s,
+                        &(const JsonStreamParams) {
+                                .phase = test_phase_server_idle,
+                                .dispatch = test_dispatch_free,
+                                .userdata = &s,
+                        }));
+
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, fds));
+        ASSERT_OK(json_stream_connect_fd_pair(s, fds[0], fds[0]));
+        TAKE_FD(fds[0]);
+        ASSERT_OK(json_stream_attach_event(s, e, /* priority= */ 0));
+
+        if (timeout) {
+                json_stream_set_server_idle_timeout(s, 1);
+                json_stream_mark_activity(s);
+        } else
+                fds[1] = safe_close(fds[1]);
+
+        while (s)
+                ASSERT_OK(sd_event_run(e, UINT64_MAX));
+}
+
+TEST(dispatch_callback_frees_stream) {
+        /* The dispatch callback may free the stream and fail, regardless of which event source invokes it */
+        test_dispatch_free_one(/* timeout= */ false);
+        test_dispatch_free_one(/* timeout= */ true);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);

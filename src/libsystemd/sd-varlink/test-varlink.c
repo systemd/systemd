@@ -3108,6 +3108,31 @@ TEST(method_flags) {
                 test_method_flags_one(flags, ENOTUNIQ);
 }
 
+TEST(invalid_method_call_hangup) {
+        static const char request[] = "{\"method\":\"io.test.Ping\",\"more\":true,\"oneway\":true}";
+        _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = NULL;
+        _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+
+        ASSERT_OK(sd_event_new(&e));
+        ASSERT_OK(sd_varlink_server_new(&s, /* flags= */ 0));
+        ASSERT_OK(sd_varlink_server_attach_event(s, e, /* priority= */ 0));
+
+        /* The server holds the only reference to each connection, hence it is freed when the invalid method
+         * call is processed. Use two connections, so that this happens in the callback of the IO event source
+         * rather than of the deferred event source. */
+        for (unsigned i = 0; i < 2; i++) {
+                _cleanup_close_pair_ int fds[2] = EBADF_PAIR;
+
+                ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, fds));
+                ASSERT_OK(sd_varlink_server_add_connection(s, fds[0], /* ret= */ NULL));
+                TAKE_FD(fds[0]);
+                ASSERT_OK(loop_write(fds[1], request, sizeof(request)));
+        }
+
+        while (sd_varlink_server_current_connections(s) > 0)
+                ASSERT_OK(sd_event_run(e, UINT64_MAX));
+}
+
 static void test_method_reply(sd_varlink_server *s, const char *request, const char *error) {
         _cleanup_(sd_varlink_close_unrefp) sd_varlink *v = NULL;
         _cleanup_close_pair_ int fds[2] = EBADF_PAIR;
