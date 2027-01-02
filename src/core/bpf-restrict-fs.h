@@ -6,7 +6,6 @@
 typedef enum FilesystemParseFlags {
         FILESYSTEM_PARSE_INVERT     = 1 << 0,
         FILESYSTEM_PARSE_ALLOW_LIST = 1 << 1,
-        FILESYSTEM_PARSE_LOG        = 1 << 2,
 } FilesystemParseFlags;
 
 int bpf_restrict_fs_setup(Manager *m);

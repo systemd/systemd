@@ -164,7 +164,6 @@ static int bus_job_get_service_result(BusWaitForJobs *d, char **ret) {
 static int log_job_error_with_service_result(
                 const char* service,
                 const char *result,
-                bool quiet,
                 const char* const* extra_args) {
 
         static const struct {
@@ -202,29 +201,26 @@ static int log_job_error_with_service_result(
         if (!isempty(result))
                 FOREACH_ELEMENT(i, explanations)
                         if (streq(result, i->result)) {
-                                r = log_full_errno(quiet ? LOG_DEBUG : LOG_ERR,
-                                                   SYNTHETIC_ERRNO(i->error),
-                                                   "Job for %s failed because %s.\n"
-                                                   "See \"%s status %s\" and \"%s -xeu %s\" for details.\n",
-                                                   service, i->explanation,
-                                                   systemctl, service_shell_quoted ?: "<service>",
-                                                   journalctl, service_shell_quoted ?: "<service>");
+                                r = log_error_errno(SYNTHETIC_ERRNO(i->error),
+                                                    "Job for %s failed because %s.\n"
+                                                    "See \"%s status %s\" and \"%s -xeu %s\" for details.\n",
+                                                    service, i->explanation,
+                                                    systemctl, service_shell_quoted ?: "<service>",
+                                                    journalctl, service_shell_quoted ?: "<service>");
                                 goto extra;
                         }
 
-        r = log_full_errno(quiet ? LOG_DEBUG : LOG_ERR,
-                           SYNTHETIC_ERRNO(ENOMEDIUM),
-                           "Job for %s failed.\n"
-                           "See \"%s status %s\" and \"%s -xeu %s\" for details.\n",
-                           service,
-                           systemctl, service_shell_quoted ?: "<service>",
-                           journalctl, service_shell_quoted ?: "<service>");
+        r = log_error_errno(SYNTHETIC_ERRNO(ENOMEDIUM),
+                            "Job for %s failed.\n"
+                            "See \"%s status %s\" and \"%s -xeu %s\" for details.\n",
+                            service,
+                            systemctl, service_shell_quoted ?: "<service>",
+                            journalctl, service_shell_quoted ?: "<service>");
 
 extra:
         /* For some results maybe additional explanation is required */
         if (streq_ptr(result, "start-limit-hit"))
-                log_full(quiet ? LOG_DEBUG : LOG_INFO,
-                         "To force a start use \"%1$s reset-failed %2$s\"\n"
+                log_info("To force a start use \"%1$s reset-failed %2$s\"\n"
                          "followed by \"%1$s start %2$s\" again.",
                          systemctl,
                          service_shell_quoted ?: "<service>");
@@ -251,28 +247,28 @@ static int check_wait_response(BusWaitForJobs *d, WaitJobsFlags flags, const cha
                 return 0;
         }
 
-        int priority = FLAGS_SET(flags, BUS_WAIT_JOBS_LOG_ERROR) ? LOG_ERR : LOG_DEBUG;
+        BLOCK_LOG_CLAMP(FLAGS_SET(flags, BUS_WAIT_JOBS_LOG_ERROR) ? LOG_ERR : LOG_DEBUG);
 
         if (streq(d->result, "canceled"))
-                return log_full_errno(priority, SYNTHETIC_ERRNO(ECANCELED), "Job for %s canceled.", d->name);
+                return log_error_errno(SYNTHETIC_ERRNO(ECANCELED), "Job for %s canceled.", d->name);
         if (streq(d->result, "timeout"))
-                return log_full_errno(priority, SYNTHETIC_ERRNO(ETIME), "Job for %s timed out.", d->name);
+                return log_error_errno(SYNTHETIC_ERRNO(ETIME), "Job for %s timed out.", d->name);
         if (streq(d->result, "dependency"))
-                return log_full_errno(priority, SYNTHETIC_ERRNO(EIO), "A dependency job for %s failed. See 'journalctl -xe' for details.", d->name);
+                return log_error_errno(SYNTHETIC_ERRNO(EIO), "A dependency job for %s failed. See 'journalctl -xe' for details.", d->name);
         if (streq(d->result, "invalid"))
-                return log_full_errno(priority, SYNTHETIC_ERRNO(ENOEXEC), "%s is not active, cannot reload.", d->name);
+                return log_error_errno(SYNTHETIC_ERRNO(ENOEXEC), "%s is not active, cannot reload.", d->name);
         if (streq(d->result, "assert"))
-                return log_full_errno(priority, SYNTHETIC_ERRNO(EPROTO), "Assertion failed on job for %s.", d->name);
+                return log_error_errno(SYNTHETIC_ERRNO(EPROTO), "Assertion failed on job for %s.", d->name);
         if (streq(d->result, "unsupported"))
-                return log_full_errno(priority, SYNTHETIC_ERRNO(EOPNOTSUPP), "Operation on or unit type of %s not supported on this system.", d->name);
+                return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "Operation on or unit type of %s not supported on this system.", d->name);
         if (streq(d->result, "collected"))
-                return log_full_errno(priority, SYNTHETIC_ERRNO(ECANCELED), "Queued job for %s was garbage collected.", d->name);
+                return log_error_errno(SYNTHETIC_ERRNO(ECANCELED), "Queued job for %s was garbage collected.", d->name);
         if (streq(d->result, "once"))
-                return log_full_errno(priority, SYNTHETIC_ERRNO(ESTALE), "Unit %s was started already once and can't be started again.", d->name);
+                return log_error_errno(SYNTHETIC_ERRNO(ESTALE), "Unit %s was started already once and can't be started again.", d->name);
         if (streq(d->result, "frozen"))
-                return log_full_errno(priority, SYNTHETIC_ERRNO(EDEADLK), "Cannot perform operation on frozen unit %s.", d->name);
+                return log_error_errno(SYNTHETIC_ERRNO(EDEADLK), "Cannot perform operation on frozen unit %s.", d->name);
         if (streq(d->result, "concurrency"))
-                return log_full_errno(priority, SYNTHETIC_ERRNO(ETOOMANYREFS), "Concurrency limit of a slice unit %s is contained in has been reached.", d->name);
+                return log_error_errno(SYNTHETIC_ERRNO(ETOOMANYREFS), "Concurrency limit of a slice unit %s is contained in has been reached.", d->name);
 
         if (!streq(d->result, "failed"))
                 log_debug("Unexpected job result '%s' for unit '%s', assuming server side newer than us.",
@@ -280,7 +276,7 @@ static int check_wait_response(BusWaitForJobs *d, WaitJobsFlags flags, const cha
 
         /* Job is failed, or result is unknown. For non-service units, just show a generic message. */
         if (!endswith(d->name, ".service"))
-                return log_full_errno(priority, SYNTHETIC_ERRNO(ENOMEDIUM), "Job failed. See \"journalctl -xe\" for details.");
+                return log_error_errno(SYNTHETIC_ERRNO(ENOMEDIUM), "Job failed. See \"journalctl -xe\" for details.");
 
         /* For services, let's also try Result property. */
         _cleanup_free_ char *result = NULL;
@@ -288,10 +284,7 @@ static int check_wait_response(BusWaitForJobs *d, WaitJobsFlags flags, const cha
         if (r < 0)
                 log_debug_errno(r, "Failed to get Result property of unit %s, ignoring: %m", d->name);
 
-        return log_job_error_with_service_result(
-                        d->name, result,
-                        /* quiet= */ !FLAGS_SET(flags, BUS_WAIT_JOBS_LOG_ERROR),
-                        extra_args);
+        return log_job_error_with_service_result(d->name, result, extra_args);
 }
 
 int bus_wait_for_jobs_full(BusWaitForJobs *d, WaitJobsFlags flags, const char* const* extra_args) {

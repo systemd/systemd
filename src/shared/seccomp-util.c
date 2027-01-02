@@ -1329,17 +1329,17 @@ int seccomp_parse_syscall_filter(
                         if (!FLAGS_SET(flags, SECCOMP_PARSE_PERMISSIVE))
                                 return -EINVAL;
 
-                        log_syntax(unit, FLAGS_SET(flags, SECCOMP_PARSE_LOG) ? LOG_WARNING : LOG_DEBUG, filename, line, 0,
+                        log_syntax(unit, LOG_WARNING, filename, line, 0,
                                    "Unknown system call group, ignoring: %s", name);
                         return 0;
                 }
 
                 NULSTR_FOREACH(i, set->value) {
                         /* Call ourselves again, for the group to parse. Note that we downgrade logging here
-                         * (i.e. take away the SECCOMP_PARSE_LOG flag) since any issues in the group table
-                         * are our own problem, not a problem in user configuration data and we shouldn't
-                         * pretend otherwise by complaining about them. */
-                        r = seccomp_parse_syscall_filter(i, errno_num, filter, flags &~ SECCOMP_PARSE_LOG, unit, filename, line);
+                         * since any issues in the group table are our own problem, not a problem in user
+                         * configuration data and we shouldn't pretend otherwise by complaining about them. */
+                        LOG_CLAMP(LOG_DEBUG)
+                                r = seccomp_parse_syscall_filter(i, errno_num, filter, flags, unit, filename, line);
                         if (r < 0)
                                 return r;
                 }
@@ -1351,7 +1351,7 @@ int seccomp_parse_syscall_filter(
                         if (!FLAGS_SET(flags, SECCOMP_PARSE_PERMISSIVE))
                                 return r;
 
-                        log_syntax(unit, FLAGS_SET(flags, SECCOMP_PARSE_LOG) ? LOG_INFO : LOG_DEBUG, filename, line, r,
+                        log_syntax(unit, LOG_INFO, filename, line, r,
                                    "System call %s cannot be resolved as libseccomp is not available, ignoring: %m", name);
                         return 0;
                 }
@@ -1361,7 +1361,7 @@ int seccomp_parse_syscall_filter(
                         if (!FLAGS_SET(flags, SECCOMP_PARSE_PERMISSIVE))
                                 return -EINVAL;
 
-                        log_syntax(unit, FLAGS_SET(flags, SECCOMP_PARSE_LOG) ? LOG_WARNING : LOG_DEBUG, filename, line, 0,
+                        log_syntax(unit, LOG_WARNING, filename, line, 0,
                                    "System call %s is not known, ignoring.", name);
                         return 0;
                 }
@@ -1375,7 +1375,7 @@ int seccomp_parse_syscall_filter(
                         if (r < 0)
                                 switch (r) {
                                 case -ENOMEM:
-                                        return FLAGS_SET(flags, SECCOMP_PARSE_LOG) ? log_oom() : -ENOMEM;
+                                        return log_oom();
                                 case -EEXIST:
                                         assert_se(hashmap_update(filter, INT_TO_PTR(id + 1), INT_TO_PTR(errno_num)) == 0);
                                         break;

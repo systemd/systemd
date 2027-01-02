@@ -61,8 +61,9 @@ char** taint_strv(void) {
         if (clock_is_localtime(/* adjtime_path= */ NULL) > 0)
                 stage[n++] = "local-hwclock";
 
-        if (os_release_support_ended(/* support_end= */ NULL, /* quiet= */ true, /* ret_eol= */ NULL) > 0)
-                stage[n++] = "support-ended";
+        LOG_CLAMP(LOG_DEBUG)
+                if (os_release_support_ended(/* support_end= */ NULL, /* ret_eol= */ NULL) > 0)
+                        stage[n++] = "support-ended";
 
         struct utsname uts;
         assert_se(uname(&uts) >= 0);

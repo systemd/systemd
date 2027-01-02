@@ -466,7 +466,7 @@ int load_extension_release_pairs(const char *root, ImageClass image_class, const
         return load_env_file_pairs_fd(fd, p, ret);
 }
 
-int os_release_support_ended(const char *support_end, bool quiet, usec_t *ret_eol) {
+int os_release_support_ended(const char *support_end, usec_t *ret_eol) {
         _cleanup_free_ char *_support_end_alloc = NULL;
         int r;
 
@@ -477,8 +477,7 @@ int os_release_support_ended(const char *support_end, bool quiet, usec_t *ret_eo
                 r = parse_os_release(NULL,
                                      "SUPPORT_END", &_support_end_alloc);
                 if (r < 0 && r != -ENOENT)
-                        return log_full_errno(quiet ? LOG_DEBUG : LOG_WARNING, r,
-                                              "Failed to read os-release file, ignoring: %m");
+                        return log_warning_errno(r, "Failed to read os-release file, ignoring: %m");
 
                 support_end = _support_end_alloc;
         }
@@ -493,14 +492,13 @@ int os_release_support_ended(const char *support_end, bool quiet, usec_t *ret_eo
         struct tm tm = {};
         const char *k = strptime(support_end, "%Y-%m-%d", &tm);
         if (!k || *k)
-                return log_full_errno(quiet ? LOG_DEBUG : LOG_WARNING, SYNTHETIC_ERRNO(EINVAL),
-                                      "Failed to parse SUPPORT_END= from os-release file, ignoring: %s", support_end);
+                return log_warning_errno(SYNTHETIC_ERRNO(EINVAL),
+                                         "Failed to parse SUPPORT_END= from os-release file, ignoring: %s", support_end);
 
         usec_t eol;
         r = mktime_or_timegm_usec(&tm, /* utc= */ true, &eol);
         if (r < 0)
-                return log_full_errno(quiet ? LOG_DEBUG : LOG_WARNING, r,
-                                      "Failed to convert SUPPORT_END= time from os-release file, ignoring: %m");
+                return log_warning_errno(r, "Failed to convert SUPPORT_END= time from os-release file, ignoring: %m");
 
         if (ret_eol)
                 *ret_eol = eol;

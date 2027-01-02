@@ -223,17 +223,17 @@ int bpf_restrict_fs_parse_filesystem(
 
                 set = filesystem_set_find(name);
                 if (!set) {
-                        log_syntax(unit, flags & FILESYSTEM_PARSE_LOG ? LOG_WARNING : LOG_DEBUG, filename, line, 0,
+                        log_syntax(unit, LOG_WARNING, filename, line, 0,
                                    "bpf-restrict-fs: Unknown filesystem group, ignoring: %s", name);
                         return 0;
                 }
 
                 NULSTR_FOREACH(i, set->value) {
                         /* Call ourselves again, for the group to parse. Note that we downgrade logging here
-                         * (i.e. take away the FILESYSTEM_PARSE_LOG flag) since any issues in the group table
-                         * are our own problem, not a problem in user configuration data and we shouldn't
-                         * pretend otherwise by complaining about them. */
-                        r = bpf_restrict_fs_parse_filesystem(i, filesystems, flags &~ FILESYSTEM_PARSE_LOG, unit, filename, line);
+                         * since any issues in the group table are our own problem, not a problem in user
+                         * configuration data and we shouldn't pretend otherwise by complaining about them. */
+                        LOG_CLAMP(LOG_DEBUG)
+                                r = bpf_restrict_fs_parse_filesystem(i, filesystems, flags, unit, filename, line);
                         if (r < 0)
                                 return r;
                 }
@@ -243,7 +243,7 @@ int bpf_restrict_fs_parse_filesystem(
                 if (!(flags & FILESYSTEM_PARSE_INVERT) == !!(flags & FILESYSTEM_PARSE_ALLOW_LIST)) {
                         r = set_put_strdup(filesystems, name);
                         if (r == -ENOMEM)
-                                return flags & FILESYSTEM_PARSE_LOG ? log_oom() : -ENOMEM;
+                                return log_oom();
                         if (r < 0 && r != -EEXIST)  /* When already in set, ignore */
                                 return r;
                 } else
