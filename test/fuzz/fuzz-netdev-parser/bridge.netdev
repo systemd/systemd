@@ -9,5 +9,6 @@ ForwardDelaySec=9
 AgeingTimeSec=9
 Priority=9
 MulticastQuerier= true
+MulticastQueryUseInterfaceAddress= true
 MulticastSnooping=true
 STP=true
