@@ -34,6 +34,7 @@
 #include "json-util.h"
 #include "log.h"
 #include "mkdir.h"
+#include "mount-util.h"
 #include "namespace-util.h"
 #include "path-util.h"
 #include "process-util.h"
@@ -48,8 +49,6 @@
 /* When checking for available memory and setting lower limits, don't
  * go below 4MB for writing core files to storage. */
 #define PROCESS_SIZE_MIN (4U*1024U*1024U)
-
-#define MOUNT_TREE_ROOT "/run/systemd/mount-rootfs"
 
 static const char* coredump_tmpfile_name(const char *s) {
         return s ?: "(unnamed temporary file)";
@@ -614,7 +613,7 @@ static int attach_mount_tree(const CoredumpConfig *config, CoredumpContext *cont
         if (r < 0)
                 return log_warning_errno(r, "Failed to detach mount namespace: %m");
 
-        r = mkdir_p_label(MOUNT_TREE_ROOT, 0555);
+        r = mkdir_p_label(COMMON_PREPARE_ROOTFS_MOUNT_PATH, 0555);
         if (r < 0)
                 return log_warning_errno(r, "Failed to create directory: %m");
 
@@ -629,7 +628,7 @@ static int attach_mount_tree(const CoredumpConfig *config, CoredumpContext *cont
         if (r < 0)
                 return log_warning_errno(errno, "Failed to change properties of mount tree: %m");
 
-        r = move_mount(context->mount_tree_fd, "", -EBADF, MOUNT_TREE_ROOT, MOVE_MOUNT_F_EMPTY_PATH);
+        r = move_mount(context->mount_tree_fd, "", -EBADF, COMMON_PREPARE_ROOTFS_MOUNT_PATH, MOVE_MOUNT_F_EMPTY_PATH);
         if (r < 0)
                 return log_warning_errno(errno, "Failed to attach mount tree: %m");
 
@@ -740,7 +739,7 @@ int coredump_submit(const CoredumpConfig *config, CoredumpContext *context) {
         }
 
         if (attach_mount_tree(config, context) >= 0)
-                root = MOUNT_TREE_ROOT;
+                root = COMMON_PREPARE_ROOTFS_MOUNT_PATH;
 
         /* Collect the metadata about the crashed process now, while we still have the privileges to read
          * everything from /proc/PID/, as we might drop to a different user than the one owning the crashed

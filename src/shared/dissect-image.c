@@ -5376,13 +5376,13 @@ int mount_image_privately_full(
         if (r < 0)
                 return log_error_errno(r, "Failed to detach mount namespace: %m");
 
-        r = mkdir_p("/run/systemd/mount-rootfs", 0555);
+        r = mkdir_p(COMMON_PREPARE_ROOTFS_MOUNT_PATH, 0555);
         if (r < 0)
                 return log_error_errno(r, "Failed to create mount point: %m");
 
         r = dissected_image_mount_and_warn(
                         dissected_image,
-                        "/run/systemd/mount-rootfs",
+                        COMMON_PREPARE_ROOTFS_MOUNT_PATH,
                         /* uid_shift= */ UID_INVALID,
                         /* uid_range= */ UID_INVALID,
                         /* userns_fd= */ -EBADF,
@@ -5399,7 +5399,7 @@ int mount_image_privately_full(
                 return log_error_errno(r, "Failed to relinquish DM and loopback block devices: %m");
 
         if (ret_directory) {
-                dir = strdup("/run/systemd/mount-rootfs");
+                dir = strdup(COMMON_PREPARE_ROOTFS_MOUNT_PATH);
                 if (!dir)
                         return log_oom();
         }
@@ -5407,7 +5407,7 @@ int mount_image_privately_full(
         if (ret_dir_fd) {
                 _cleanup_close_ int dir_fd = -EBADF;
 
-                dir_fd = xopenat(AT_FDCWD, "/run/systemd/mount-rootfs", O_DIRECTORY);
+                dir_fd = xopenat(AT_FDCWD, COMMON_PREPARE_ROOTFS_MOUNT_PATH, O_DIRECTORY);
                 if (dir_fd < 0)
                         return log_error_errno(dir_fd, "Failed to open mount point directory: %m");
 

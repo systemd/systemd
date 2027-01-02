@@ -58,6 +58,7 @@
 #include "machine-register.h"
 #include "main-func.h"
 #include "mkdir.h"
+#include "mount-util.h"
 #include "namespace-util.h"
 #include "netif-util.h"
 #include "nsresource.h"
@@ -1866,7 +1867,7 @@ static int start_virtiofsd(
         /* QEMU doesn't support submounts so don't announce them */
         _cleanup_strv_free_ char **argv = strv_new(
                         virtiofsd,
-                        "--shared-dir", source_uid == FOREIGN_UID_MIN ? "/run/systemd/mount-rootfs" : directory,
+                        "--shared-dir", source_uid == FOREIGN_UID_MIN ? COMMON_PREPARE_ROOTFS_MOUNT_PATH : directory,
                         "--xattr",
                         "--fd", sockstr,
                         "--no-announce-submounts",
@@ -1940,8 +1941,8 @@ static int start_virtiofsd(
                         _exit(EXIT_FAILURE);
                 }
 
-                if (mapped_fd >= 0 && move_mount(mapped_fd, "", AT_FDCWD, "/run/systemd/mount-rootfs", MOVE_MOUNT_F_EMPTY_PATH) < 0) {
-                        log_error_errno(errno, "Failed to move mount file descriptor to '/run/systemd/mount-rootfs': %m");
+                if (mapped_fd >= 0 && move_mount(mapped_fd, "", AT_FDCWD, COMMON_PREPARE_ROOTFS_MOUNT_PATH, MOVE_MOUNT_F_EMPTY_PATH) < 0) {
+                        log_error_errno(errno, "Failed to move mount file descriptor to '%s': %m", COMMON_PREPARE_ROOTFS_MOUNT_PATH);
                         _exit(EXIT_FAILURE);
                 }
 
