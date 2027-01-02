@@ -1185,7 +1185,14 @@ static int write_root_passwd(const Context *c, int rfd, int etc_fd, const char *
         assert(rfd >= 0);
         assert(etc_fd >= 0);
 
-        r = fopen_temporary_at_label(etc_fd, "passwd", "passwd", &passwd, &passwd_tmp, c->label_context);
+        r = fopen_temporary_at_full_label(
+                        etc_fd,
+                        "passwd",
+                        /* label_path= */ NULL,
+                        FOPEN_TEMPORARY_LABEL,
+                        c->label_context,
+                        &passwd,
+                        &passwd_tmp);
         if (r < 0)
                 return r;
 
@@ -1259,7 +1266,14 @@ static int write_root_shadow(const Context *c, int etc_fd, const char *hashed_pa
         assert(c);
         assert(etc_fd >= 0);
 
-        r = fopen_temporary_at_label(etc_fd, "shadow", "shadow", &shadow, &shadow_tmp, c->label_context);
+        r = fopen_temporary_at_full_label(
+                        etc_fd,
+                        "shadow",
+                        /* label_path= */ NULL,
+                        FOPEN_TEMPORARY_LABEL,
+                        c->label_context,
+                        &shadow,
+                        &shadow_tmp);
         if (r < 0)
                 return r;
 

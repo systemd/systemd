@@ -213,7 +213,13 @@ static int create_edit_temp_file(EditFile *e, const char *contents, size_t conte
         if (r < 0)
                 return log_error_errno(r, "Failed to create parent directories for '%s': %m", e->path);
 
-        r = fopen_temporary_label(e->path, e->path, &f, &temp);
+        r = fopen_temporary_at_full(
+                        AT_FDCWD,
+                        e->path,
+                        /* label_path= */ NULL,
+                        FOPEN_TEMPORARY_LABEL,
+                        &f,
+                        &temp);
         if (r < 0)
                 return log_error_errno(r, "Failed to create temporary file for '%s': %m", e->path);
 

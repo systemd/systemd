@@ -222,7 +222,6 @@ shared_sources = files(
         'switch-root.c',
         'swtpm-util.c',
         'tar-util.c',
-        'tmpfile-util.c',
         'tomoyo-util.c',
         'tpm2-util.c',
         'tpm2-event-log.c',
