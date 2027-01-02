@@ -293,6 +293,10 @@ typedef struct Network {
         char *dhcp_pd_netlabel;
         NFTSetContext dhcp_pd_nft_set_context;
 
+        /* Bond Support */
+        int32_t bond_member_priority;
+        bool bond_member_priority_set;
+
         /* Bridge Support */
         int use_bpdu;
         int hairpin;
@@ -468,6 +472,7 @@ CONFIG_PARSER_PROTOTYPE(config_parse_required_family_for_online);
 CONFIG_PARSER_PROTOTYPE(config_parse_keep_configuration);
 CONFIG_PARSER_PROTOTYPE(config_parse_activation_policy);
 CONFIG_PARSER_PROTOTYPE(config_parse_link_group);
+CONFIG_PARSER_PROTOTYPE(config_parse_bond_member_priority);
 CONFIG_PARSER_PROTOTYPE(config_parse_ignore_carrier_loss);
 
 const struct ConfigPerfItem* network_network_gperf_lookup(const char *str, GPERF_LEN_TYPE length);

@@ -557,6 +557,7 @@ int network_load_one(Manager *manager, OrderedHashmap **networks, const char *fi
                         "DHCPServer\0"
                         "DHCPServerStaticLease\0"
                         "IPv6AcceptRA\0"
+                        "Bond\0"
                         "Bridge\0"
                         "BridgeFDB\0"
                         "BridgeMDB\0"
@@ -1083,6 +1084,38 @@ int config_parse_link_group(
         }
 
         network->group = group;
+        return 0;
+}
+
+int config_parse_bond_member_priority(
+                const char *unit,
+                const char *filename,
+                unsigned line,
+                const char *section,
+                unsigned section_line,
+                const char *lvalue,
+                int ltype,
+                const char *rvalue,
+                void *data,
+                void *userdata) {
+
+        Network *network = ASSERT_PTR(userdata);
+        int r;
+
+        assert(filename);
+        assert(lvalue);
+        assert(rvalue);
+
+        if (isempty(rvalue)) {
+                network->bond_member_priority_set = false;
+                return 0;
+        }
+
+        r = safe_atoi32(rvalue, &network->bond_member_priority);
+        if (r < 0)
+                return log_syntax_parse_error(unit, filename, line, r, lvalue, rvalue);
+
+        network->bond_member_priority_set = true;
         return 0;
 }
 
