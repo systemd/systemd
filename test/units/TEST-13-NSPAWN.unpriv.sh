@@ -26,6 +26,7 @@ at_exit() {
     rm -rf /home/testuser/.local/state/machines/mangletest ||:
     rm -rf /home/testuser/.local/state/machines/devnodetest ||:
     rm -rf /home/testuser/.local/state/machines/fdstore ||:
+    rm -rf /home/testuser/.local/state/machines/inaccessibletest ||:
     # If the system machined loads zurps with the wrong unit after the restart, "machinectl terminate zurps"
     # stops the user manager of testuser. Stop the nspawn service of testuser directly instead.
     systemctl --user --machine testuser@ stop systemd-nspawn@zurps.service ||:
@@ -443,6 +444,23 @@ test ! -e /home/testuser/.local/state/machines/unreadablestack.mstack
 test -e /home/testuser/.local/state/machines/unreadable/sub/file
 run0 -u testuser machinectl --user remove unreadable
 test ! -e /home/testuser/.local/state/machines/unreadable
+
+# Check that --inaccessible= works without privileges, i.e. if the flags of the mount are locked
+create_dummy_container /home/testuser/.local/state/machines/inaccessibletest
+touch /home/testuser/.local/state/machines/inaccessibletest/secret
+mkdir /home/testuser/.local/state/machines/inaccessibletest/secretdir
+systemd-dissect --shift /home/testuser/.local/state/machines/inaccessibletest foreign
+run0 --pipe -u testuser \
+    systemd-nspawn --pipe --register=no \
+        --directory=/home/testuser/.local/state/machines/inaccessibletest \
+        --bind-ro=/usr \
+        --inaccessible=/secret \
+        --inaccessible=/secretdir \
+        bash -xec 'for p in /secret /secretdir; do
+                       [[ "$(stat -c %a "$p")" == 0 ]]
+                       [[ "$(findmnt --mountpoint "$p" --noheadings -o VFS-OPTIONS)" =~ (^|,)ro(,|$) ]]
+                   done'
+run0 -u testuser machinectl --user remove inaccessibletest
 
 # Test tree mangling (i.e. moving the root dir one level up on extract)
 mkdir -p /var/tmp/mangletest/mangletest-0.1/usr/lib
