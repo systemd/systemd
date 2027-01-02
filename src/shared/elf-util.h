@@ -20,3 +20,7 @@ int parse_elf_object(
                 char **ret,
                 sd_json_variant **ret_package_metadata,
                 sd_json_variant **ret_dlopen_metadata);
+
+/* Checks if the executable that dumped core has a different build ID than the specified one. Returns > 0 if
+ * so, 0 if they match, and < 0 if we cannot tell. Forks for the same reason as parse_elf_object(). */
+int elf_core_executable_differs(int core_fd, int exe_fd);

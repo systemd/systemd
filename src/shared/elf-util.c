@@ -28,6 +28,7 @@
 #include "log.h"
 #include "memstream-util.h"
 #include "path-util.h"
+#include "pidref.h"
 #include "process-util.h"
 #include "set.h"
 #include "string-util.h"
@@ -89,6 +90,7 @@ static DLSYM_PROTOTYPE(elf_errmsg) = NULL;
 static DLSYM_PROTOTYPE(elf_errno) = NULL;
 static DLSYM_PROTOTYPE(elf_memory) = NULL;
 static DLSYM_PROTOTYPE(elf_version) = NULL;
+static DLSYM_PROTOTYPE(gelf_getauxv) = NULL;
 static DLSYM_PROTOTYPE(gelf_getphdr) = NULL;
 static DLSYM_PROTOTYPE(gelf_getnote) = NULL;
 
@@ -173,6 +175,7 @@ int dlopen_elf(int log_level) {
                         DLSYM_ARG(elf_errno),
                         DLSYM_ARG(elf_memory),
                         DLSYM_ARG(elf_version),
+                        DLSYM_ARG(gelf_getauxv),
                         DLSYM_ARG(gelf_getehdr),
                         DLSYM_ARG(gelf_getphdr),
                         DLSYM_ARG(gelf_getnote));
@@ -813,6 +816,124 @@ static int parse_elf(
         return 0;
 }
 
+static int core_get_phdr_address(Elf *core, size_t n_program_headers, uint64_t *ret) {
+        assert(core);
+        assert(ret);
+
+        /* The kernel stores the auxiliary vector of the crashed process in the core file. AT_PHDR is the
+         * address at which the program headers of the main executable were mapped. */
+
+        for (size_t i = 0; i < n_program_headers; i++) {
+                GElf_Phdr mem, *program_header;
+                GElf_Nhdr note_header;
+                Elf_Data *notes;
+
+                program_header = sym_gelf_getphdr(core, i, &mem);
+                if (!program_header || program_header->p_type != PT_NOTE)
+                        continue;
+
+                notes = sym_elf_getdata_rawchunk(core, program_header->p_offset, program_header->p_filesz, ELF_T_NHDR);
+                if (!notes)
+                        continue;
+
+                for (size_t note_offset = 0, name_offset, desc_offset;
+                     note_offset < notes->d_size &&
+                     (note_offset = sym_gelf_getnote(notes, note_offset, &note_header, &name_offset, &desc_offset)) > 0;) {
+
+                        if (note_header.n_type != NT_AUXV)
+                                continue;
+
+                        /* Request the data again as ELF_T_AUXV, so that libelf takes care of byte order and
+                         * alignment. */
+                        Elf_Data *auxv = sym_elf_getdata_rawchunk(
+                                        core, program_header->p_offset + desc_offset, note_header.n_descsz, ELF_T_AUXV);
+                        if (!auxv)
+                                continue;
+
+                        GElf_auxv_t entry;
+                        for (int k = 0; sym_gelf_getauxv(auxv, k, &entry); k++)
+                                if (entry.a_type == AT_PHDR) {
+                                        *ret = entry.a_un.a_val;
+                                        return 0;
+                                }
+                }
+        }
+
+        return -ENODATA;
+}
+
+static int core_open_executable(Elf *core, Elf **ret) {
+        size_t n_program_headers;
+        uint64_t phdr_address;
+        int r;
+
+        assert(core);
+        assert(ret);
+
+        if (sym_elf_getphdrnum(core, &n_program_headers) < 0)
+                return -EBADMSG;
+
+        r = core_get_phdr_address(core, n_program_headers, &phdr_address);
+        if (r < 0)
+                return r;
+
+        /* By default the kernel dumps the first page of each mapped ELF file (see core(5)), which generally
+         * includes the ELF header, the program headers and the build ID. */
+        for (size_t i = 0; i < n_program_headers; i++) {
+                GElf_Phdr mem, *program_header;
+                Elf_Data *data;
+                Elf *elf;
+
+                program_header = sym_gelf_getphdr(core, i, &mem);
+                if (!program_header ||
+                    program_header->p_type != PT_LOAD ||
+                    phdr_address < program_header->p_vaddr ||
+                    phdr_address - program_header->p_vaddr >= program_header->p_filesz)
+                        continue;
+
+                data = sym_elf_getdata_rawchunk(core, program_header->p_offset, program_header->p_filesz, ELF_T_BYTE);
+                if (!data)
+                        return -EBADMSG;
+
+                elf = sym_elf_memory(data->d_buf, data->d_size);
+                if (!elf)
+                        return -EBADMSG;
+
+                *ret = elf;
+                return 0;
+        }
+
+        return -ENODATA;
+}
+
+/* Distinct from EXIT_FAILURE, which is what the child exits with if pidref_safe_fork_full() fails to set it up */
+#define EXIT_BUILD_ID_DIFFERS 2
+
+static int build_id_differs(int core_fd, int exe_fd) {
+        _cleanup_(elf_endp) Elf *core = NULL, *crashed = NULL, *exe = NULL;
+        const void *crashed_id, *exe_id;
+        ssize_t n_crashed_id, n_exe_id;
+        int r;
+
+        sym_elf_version(EV_CURRENT);
+
+        core = sym_elf_begin(core_fd, ELF_C_READ_MMAP, NULL);
+        exe = sym_elf_begin(exe_fd, ELF_C_READ_MMAP, NULL);
+        if (!core || !exe)
+                return -EBADMSG;
+
+        r = core_open_executable(core, &crashed);
+        if (r < 0)
+                return r;
+
+        n_crashed_id = sym_dwelf_elf_gnu_build_id(crashed, &crashed_id);
+        n_exe_id = sym_dwelf_elf_gnu_build_id(exe, &exe_id);
+        if (n_crashed_id <= 0 || n_exe_id <= 0)
+                return -ENODATA;
+
+        return memcmp_nn(crashed_id, n_crashed_id, exe_id, n_exe_id) != 0;
+}
+
 #endif
 
 int parse_elf_object(
@@ -1021,5 +1142,52 @@ int parse_elf_object(
         return 0;
 #else
         return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "elfutils disabled, parsing ELF objects not supported");
+#endif
+}
+
+int elf_core_executable_differs(int core_fd, int exe_fd) {
+#if HAVE_ELFUTILS
+        int r;
+
+        assert(core_fd >= 0);
+        assert(exe_fd >= 0);
+
+        r = dlopen_dw(LOG_DEBUG);
+        if (r < 0)
+                return r;
+
+        r = dlopen_elf(LOG_DEBUG);
+        if (r < 0)
+                return r;
+
+        _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+        r = pidref_safe_fork_full(
+                        "(sd-build-id)",
+                        /* stdio_fds= */ NULL,
+                        (int[]) { core_fd, exe_fd },
+                        2,
+                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_DEATHSIG_SIGTERM|FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE|FORK_NEW_USERNS|FORK_REOPEN_LOG,
+                        &pidref);
+        if (r < 0)
+                return r;
+        if (r == 0) {
+                r = build_id_differs(core_fd, exe_fd);
+                if (r < 0) {
+                        log_debug_errno(r, "Failed to compare build IDs: %m");
+                        _exit(EXIT_FAILURE);
+                }
+
+                _exit(r > 0 ? EXIT_BUILD_ID_DIFFERS : EXIT_SUCCESS);
+        }
+
+        r = pidref_wait_for_terminate_and_check("(sd-build-id)", &pidref, /* flags= */ 0);
+        if (r < 0)
+                return r;
+        if (!IN_SET(r, EXIT_SUCCESS, EXIT_BUILD_ID_DIFFERS))
+                return -EPROTO;
+
+        return r == EXIT_BUILD_ID_DIFFERS;
+#else
+        return -EOPNOTSUPP;
 #endif
 }
