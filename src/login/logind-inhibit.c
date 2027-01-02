@@ -27,6 +27,7 @@
 #include "path-util.h"
 #include "string-table.h"
 #include "string-util.h"
+#include "time-util.h"
 #include "tmpfile-util.h"
 #include "user-util.h"
 
@@ -179,6 +180,7 @@ int inhibitor_start(Inhibitor *i) {
 
 void inhibitor_stop(Inhibitor *i) {
         assert(i);
+        assert(i->manager);
 
         if (i->started)
                 log_debug("Inhibitor %s (%s) pid="PID_FMT" uid="UID_FMT" mode=%s stopped.",
@@ -194,6 +196,11 @@ void inhibitor_stop(Inhibitor *i) {
         i->started = false;
 
         bus_manager_send_inhibited_change(i);
+
+        /* Removing an idle inhibitor may make the system idle, hence recheck right away whether the idle
+         * action shall be executed, instead of waiting until the idle action timer elapses next. */
+        if (FLAGS_SET(i->what, INHIBIT_IDLE) && i->manager->idle_action_event_source)
+                (void) manager_schedule_idle_action(i->manager, now(CLOCK_MONOTONIC));
 }
 
 int inhibitor_load(Inhibitor *i) {
