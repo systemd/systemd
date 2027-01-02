@@ -169,57 +169,57 @@ Support: %SUPPORT_URL%
 모든 파일 시스템의 마운트를 해제합니다.
 
 -- 7d4958e842da4a758f6c1cdc7b36dcc5
-Subject: @UNIT@ 유닛 시작
+Subject: @UNIT:USER_UNIT@ 유닛 시작
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-@UNIT@ 유닛을 시작했습니다.
+@UNIT:USER_UNIT@ 유닛을 시작했습니다.
 
 -- 39f53479d3a045ac8e11786248231fbf
-Subject: @UNIT@ 유닛 시동 마침
+Subject: @UNIT:USER_UNIT@ 유닛 시동 마침
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-@UNIT@ 유닛 시동을 마쳤습니다.
+@UNIT:USER_UNIT@ 유닛 시동을 마쳤습니다.
 
 시동 결과는 @JOB_RESULT@ 입니다.
 
 -- de5b426a63be47a7b6ac3eaac82e2f6f
-Subject: @UNIT@ 유닛 끝내기 동작 시작
+Subject: @UNIT:USER_UNIT@ 유닛 끝내기 동작 시작
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-@UNIT@ 유닛 끝내기 동작을 시작했습니다.
+@UNIT:USER_UNIT@ 유닛 끝내기 동작을 시작했습니다.
 
 -- 9d1aaa27d60140bd96365438aad20286
-Subject: @UNIT@ 유닛 끝내기 동작 마침
+Subject: @UNIT:USER_UNIT@ 유닛 끝내기 동작 마침
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-@UNIT@ 유닛 끝내기 동작을 마쳤습니다.
+@UNIT:USER_UNIT@ 유닛 끝내기 동작을 마쳤습니다.
 
 -- be02cf6855d2428ba40df7e9d022f03d
-Subject: @UNIT@ 유닛 동작 실패
+Subject: @UNIT:USER_UNIT@ 유닛 동작 실패
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-@UNIT@ 유닛 동작에 실패했습니다.
+@UNIT:USER_UNIT@ 유닛 동작에 실패했습니다.
 
 결과는 @JOB_RESULT@ 입니다.
 
 -- d34d037fff1847e6ae669a370e694725
-Subject: @UNIT@ 유닛 설정 다시 읽기 시작
+Subject: @UNIT:USER_UNIT@ 유닛 설정 다시 읽기 시작
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-@UNIT@ 유닛의 설정 다시 읽기를 시작했습니다
+@UNIT:USER_UNIT@ 유닛의 설정 다시 읽기를 시작했습니다
 
 -- 7b05ebc668384222baa8881179cfda54
-Subject: @UNIT@ 유닛 설정 다시 읽기 완료
+Subject: @UNIT:USER_UNIT@ 유닛 설정 다시 읽기 완료
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-@UNIT@ 유닛의 설정 다시 읽기 동작을 끝냈습니다.
+@UNIT:USER_UNIT@ 유닛의 설정 다시 읽기 동작을 끝냈습니다.
 
 결과는 @JOB_RESULT@ 입니다.
 

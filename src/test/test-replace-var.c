@@ -19,6 +19,34 @@ TEST(replace_var) {
         free(r);
 }
 
+static void test_replace_var_list_one(const char *text, const char *expected) {
+        _cleanup_free_ char *r = NULL;
+
+        ASSERT_NOT_NULL(r = replace_var(text, lookup, /* userdata= */ NULL));
+        ASSERT_STREQ(r, expected);
+}
+
+TEST(replace_var_list) {
+        /* Lists are passed to the callback as they are */
+        test_replace_var_list_one("@A:B@", "<<<A:B>>>");
+        test_replace_var_list_one("x@A_A:B_B:C_C@y", "x<<<A_A:B_B:C_C>>>y");
+        test_replace_var_list_one("@A@:@B@", "<<<A>>>:<<<B>>>");
+        test_replace_var_list_one("@A:B@C:D@", "<<<A:B>>>C:D@");
+
+        /* Malformed lists are not variables */
+        test_replace_var_list_one("@:@", "@:@");
+        test_replace_var_list_one("@A:@", "@A:@");
+        test_replace_var_list_one("@:A@", "@:A@");
+        test_replace_var_list_one("@A::B@", "@A::B@");
+        test_replace_var_list_one("@A:b@", "@A:b@");
+        test_replace_var_list_one("@A: B@", "@A: B@");
+        test_replace_var_list_one("@A:B", "@A:B");
+        test_replace_var_list_one("@A:", "@A:");
+
+        /* The closing @ of a malformed list may still open a variable */
+        test_replace_var_list_one("@A:@B@", "@A:<<<B>>>");
+}
+
 TEST(strreplace) {
         char *r;
 

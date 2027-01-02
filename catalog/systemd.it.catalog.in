@@ -201,63 +201,63 @@ saranno terminati e tutti i file systems smontati.
 
 # Subject: Unit @UNIT@ has begun with start-up
 -- 7d4958e842da4a758f6c1cdc7b36dcc5
-Subject: L'unità @UNIT@ inizia la fase di avvio
+Subject: L'unità @UNIT:USER_UNIT@ inizia la fase di avvio
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-L'unità @UNIT@ ha iniziato la fase di avvio.
+L'unità @UNIT:USER_UNIT@ ha iniziato la fase di avvio.
 
-# Subject: Unit @UNIT@ has finished start-up
+# Subject: Unit @UNIT:USER_UNIT@ has finished start-up
 -- 39f53479d3a045ac8e11786248231fbf
-Subject: L'unità @UNIT@ ha terminato la fase di avvio
+Subject: L'unità @UNIT:USER_UNIT@ ha terminato la fase di avvio
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-L'unità @UNIT@ ha terminato la fase di avvio.
+L'unità @UNIT:USER_UNIT@ ha terminato la fase di avvio.
 
 La fase di avvio è @JOB_RESULT@.
 
-# Subject: Unit @UNIT@ has begun shutting down
+# Subject: Unit @UNIT:USER_UNIT@ has begun shutting down
 -- de5b426a63be47a7b6ac3eaac82e2f6f
-Subject: L'unità @UNIT@ ha iniziato la fase di spegnimento
+Subject: L'unità @UNIT:USER_UNIT@ ha iniziato la fase di spegnimento
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-L'unità @UNIT@ ha iniziato la fase di spegnimento.
+L'unità @UNIT:USER_UNIT@ ha iniziato la fase di spegnimento.
 
-# Subject Unit @UNIT@ has finished shutting down
+# Subject Unit @UNIT:USER_UNIT@ has finished shutting down
 -- 9d1aaa27d60140bd96365438aad20286
-Subject: L'unità @UNIT@ ha terminato la fase di spegnimento
+Subject: L'unità @UNIT:USER_UNIT@ ha terminato la fase di spegnimento
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-L'unità @UNIT@ ha terminato la fase di spegnimento.
+L'unità @UNIT:USER_UNIT@ ha terminato la fase di spegnimento.
 
-# Subject: Unit @UNIT@ has failed
+# Subject: Unit @UNIT:USER_UNIT@ has failed
 -- be02cf6855d2428ba40df7e9d022f03d
-Subject: L'unità @UNIT@ è fallita
+Subject: L'unità @UNIT:USER_UNIT@ è fallita
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-L'unità @UNIT@ è fallita.
+L'unità @UNIT:USER_UNIT@ è fallita.
 
 Il risultato è @JOB_RESULT@.
 
-# Subject: Unit @UNIT@ has begun with reloading its configuration
+# Subject: Unit @UNIT:USER_UNIT@ has begun with reloading its configuration
 -- d34d037fff1847e6ae669a370e694725
-Subject: L'unità @UNIT@ è iniziata con il ricaricamento della propria configurazione
+Subject: L'unità @UNIT:USER_UNIT@ è iniziata con il ricaricamento della propria configurazione
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-L'unità @UNIT@ è iniziata con il ricaricamento della propria configurazione
+L'unità @UNIT:USER_UNIT@ è iniziata con il ricaricamento della propria configurazione
 
-# Subject: Unit @UNIT@ has finished reloading its configuration
+# Subject: Unit @UNIT:USER_UNIT@ has finished reloading its configuration
 -- 7b05ebc668384222baa8881179cfda54
-Subject: L'unità @UNIT@ è terminata con il ricaricamento della propria configurazione
+Subject: L'unità @UNIT:USER_UNIT@ è terminata con il ricaricamento della propria configurazione
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-L'unità @UNIT@ è terminata con il ricaricamento della propria configurazione
+L'unità @UNIT:USER_UNIT@ è terminata con il ricaricamento della propria configurazione
 
 Il risultato è @JOB_RESULT@.
 
@@ -359,7 +359,7 @@ Subject: Il riavvio automatico di un'unità è stato schedulato
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Il riavvio automatico dell'unità @UNIT@ è stato schedulato, come risultato
+Il riavvio automatico dell'unità @UNIT:USER_UNIT@ è stato schedulato, come risultato
 delle impostazioni configurate in Restart=.
 
 # Subject: Resources consumed by unit runtime
@@ -368,7 +368,7 @@ Subject: Risorse utilizzate dall'unità in esecuzione
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Unità @UNIT@ terminata consumando le indicate risorse.
+Unità @UNIT:USER_UNIT@ terminata consumando le indicate risorse.
 
 # Subject: Unit succeeded
 -- 7ad2d189f7e94e70a38c781354912448
@@ -376,7 +376,7 @@ Subject: Unità terminata
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Unità @UNIT@ entrata con successo nello stato 'dead' (morto).
+Unità @UNIT:USER_UNIT@ entrata con successo nello stato 'dead' (morto).
 
 # Subject: Unit failed
 -- d9b373ed55a64feb8242e02dbe79a49c
@@ -384,7 +384,7 @@ Subject: Unit fallita
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Unità @UNIT@ entrata nello stato 'failed' (fallito) con risultato '@UNIT_RESULT@'.
+Unità @UNIT:USER_UNIT@ entrata nello stato 'failed' (fallito) con risultato '@UNIT_RESULT@'.
 
 # Subject: Unit process exited
 -- 98e322203f7a4ed290d09fe03c09fe15
@@ -392,7 +392,7 @@ Subject: Uscito processo unità
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Un processo @COMMAND@ appartenente all'unità @UNIT@ è uscito.
+Un processo @COMMAND@ appartenente all'unità @UNIT:USER_UNIT@ è uscito.
 
 Il codice di uscita del processo è '@EXIT_CODE@' ed è uscito con @EXIT_STATUS@.
 
@@ -414,13 +414,13 @@ L'attuale sistema è taggato come @TAINT@.
 
 # Subject: A process of @UNIT@ unit has been killed by the OOM killer.
 -- fe6faa94e7774663a0da52717891d8ef
-Subject: Un processo dell'unità @UNIT@ è stato terminato da un OOM killer.
+Subject: Un processo dell'unità @UNIT:USER_UNIT@ è stato terminato da un OOM killer.
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Un processo dell'unità @UNIT@ è stato terminato dalla logica del kernel Linux per
+Un processo dell'unità @UNIT:USER_UNIT@ è stato terminato dalla logica del kernel Linux per
 gestire gli eventi out-of-memory (OOM). In altri termini, il sistema ha
-poca memoria e dovrebbe essere liberata. Un processo associato con @UNIT@ è
+poca memoria e dovrebbe essere liberata. Un processo associato con @UNIT:USER_UNIT@ è
 stato identificato come il processo ideale da terminare e così è stato.
 
-La pressione sulla memoira potrebbe o meno essere causata da @UNIT@.
+La pressione sulla memoira potrebbe o meno essere causata da @UNIT:USER_UNIT@.
