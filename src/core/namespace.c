@@ -43,7 +43,6 @@
 #include "path-util.h"
 #include "pidref.h"
 #include "process-util.h"
-#include "selinux-util.h"
 #include "socket-util.h"
 #include "sort-util.h"
 #include "stat-util.h"
@@ -1172,13 +1171,15 @@ static int clone_device_node(const char *node, const char *temporary_mount, bool
 
         /* First, try to create device node properly */
         if (*make_devnode) {
-                mac_selinux_create_file_prepare(node, st.st_mode, /* label_context= */ NULL);
-                r = mknod(dn, st.st_mode, st.st_rdev);
-                mac_selinux_create_file_clear();
+                /* Look up the label by the path the device node will eventually have, not by the one we create
+                 * it under. */
+                (void) label_ops_pre(AT_FDCWD, node, st.st_mode & S_IFMT, /* label_context= */ NULL);
+                r = RET_NERRNO(mknod(dn, st.st_mode, st.st_rdev));
+                (void) label_ops_post(AT_FDCWD, dn, /* created= */ r >= 0, /* label_context= */ NULL);
                 if (r >= 0)
                         goto add_symlink;
-                if (errno != EPERM)
-                        return log_debug_errno(errno, "Failed to mknod '%s': %m", node);
+                if (r != -EPERM)
+                        return log_debug_errno(r, "Failed to mknod '%s': %m", node);
 
                 /* This didn't work, let's not try this again for the next iterations. */
                 *make_devnode = false;
