@@ -253,7 +253,7 @@ static int ipv4ll_pick_address(sd_ipv4ll *ll) {
 
 #define MAC_HASH_KEY SD_ID128_MAKE(df,04,22,98,3f,ad,14,52,f9,87,2e,d1,9c,70,e2,f2)
 
-static int ipv4ll_start_internal(sd_ipv4ll *ll, bool reset_generation) {
+static int ipv4ll_start_internal(sd_ipv4ll *ll, bool restart) {
         int r;
         bool picked_address = false;
 
@@ -264,10 +264,12 @@ static int ipv4ll_start_internal(sd_ipv4ll *ll, bool reset_generation) {
         if (!ll->seed_set)
                 ll->seed.value = htole64(siphash24(ll->mac.ether_addr_octet, ETH_ALEN, MAC_HASH_KEY.bytes));
 
-        if (reset_generation)
+        /* A restart after a conflict keeps the generation and picks while the conflicting address is
+         * still set, so that ipv4ll_pick_address() skips it. */
+        if (!restart)
                 ll->seed.generation = 0;
 
-        if (ll->address == 0) {
+        if (ll->address == 0 || restart) {
                 r = ipv4ll_pick_address(ll);
                 if (r < 0)
                         return r;
@@ -275,7 +277,7 @@ static int ipv4ll_start_internal(sd_ipv4ll *ll, bool reset_generation) {
                 picked_address = true;
         }
 
-        r = sd_ipv4acd_start(ll->acd, reset_generation);
+        r = sd_ipv4acd_start(ll->acd, !restart);
         if (r < 0) {
 
                 /* We couldn't start? If so, let's forget the picked address again, the user might make a change and
@@ -295,13 +297,11 @@ int sd_ipv4ll_start(sd_ipv4ll *ll) {
         if (sd_ipv4ll_is_running(ll))
                 return 0;
 
-        return ipv4ll_start_internal(ll, /* reset_generation= */ true);
+        return ipv4ll_start_internal(ll, /* restart= */ false);
 }
 
 int sd_ipv4ll_restart(sd_ipv4ll *ll) {
-        ll->address = 0;
-
-        return ipv4ll_start_internal(ll, /* reset_generation= */ false);
+        return ipv4ll_start_internal(ll, /* restart= */ true);
 }
 
 static void ipv4ll_client_notify(sd_ipv4ll *ll, int event) {
