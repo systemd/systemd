@@ -265,19 +265,22 @@ _public_ int sd_bus_track_add_name(sd_bus_track *track, const char *name) {
                 return r;
         }
 
+        /* The hashmap owns the item now. Don't access it anymore: our match callbacks might remove the name
+         * and free the item while we wait for the reply below. */
+        TAKE_PTR(n);
+
         /* Second, check if it is currently existing, or maybe doesn't, or maybe disappeared already. */
         track->n_adding++; /* again, make sure this isn't dispatch while we are working in it */
         r = sd_bus_get_name_creds(track->bus, name, /* mask= */ 0, /* ret= */ NULL);
         track->n_adding--;
         if (r < 0) {
-                hashmap_remove(track->names, name);
+                track_item_free(hashmap_remove(track->names, name));
                 bus_track_add_to_queue(track);
                 return r;
         }
 
-        TAKE_PTR(n);
-
-        bus_track_remove_from_queue(track);
+        /* If the name was removed while we waited and no other is left, the handler still has to run. */
+        bus_track_add_to_queue(track);
         track->modified = true;
 
         return 1;
