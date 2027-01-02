@@ -5,6 +5,16 @@
 #include "runtime-scope.h"
 #include "string-util.h"
 
+/* The first line of the 20-portable.conf drop-in of each attached unit names the image the unit was attached
+ * from, followed by the extension images, separated by colons. */
+#define PORTABLE_DROPIN_MARKER_BEGIN "# Drop-in created for image '"
+#define PORTABLE_DROPIN_MARKER_END "', do not edit."
+
+/* The second line of the drop-in is a JSON object with the parameters of the attach operation: "matches",
+ * "profile", "copyMode", "forceAttach", "forceExtension" and "pinProtection". portable_list_attachments()
+ * reads it, so that an image can be reattached with the same parameters. */
+#define PORTABLE_DROPIN_PARAMETERS_PREFIX "# Attached with parameters: "
+
 typedef struct PortableMetadata {
         int fd;
         char *source;
@@ -61,6 +71,21 @@ typedef struct PortableChange {
         char *source;
 } PortableChange;
 
+typedef struct PortableAttachment {
+        /* The first entry of "images" is the base image. The extension images follow. */
+        char **images;
+
+        /* The parameters of the attach operation are only set if the drop-in contains them. */
+        bool has_parameters;
+        /* The same image can be attached more than once with different unit file matches. The units then
+         * do not all have the same parameters. */
+        bool parameters_differ;
+        char *parameters;
+        char **matches;
+        char *profile;
+        PortableFlags flags;
+} PortableAttachment;
+
 PortableMetadata *portable_metadata_unref(PortableMetadata *i);
 DEFINE_TRIVIAL_CLEANUP_FUNC(PortableMetadata*, portable_metadata_unref);
 
@@ -112,6 +137,12 @@ int portable_get_state(
                 PortableFlags flags,
                 PortableState *ret,
                 sd_bus_error *error);
+
+PortableAttachment* portable_attachment_free(PortableAttachment *a);
+DEFINE_TRIVIAL_CLEANUP_FUNC(PortableAttachment*, portable_attachment_free);
+void portable_attachment_free_many(PortableAttachment **attachments, size_t n);
+
+int portable_list_attachments(RuntimeScope scope, PortableAttachment ***ret, size_t *ret_n);
 
 int portable_get_profiles(RuntimeScope scope, char ***ret);
 int portable_profile_validate(RuntimeScope scope, const char *profile, sd_bus_error *reterr_error);

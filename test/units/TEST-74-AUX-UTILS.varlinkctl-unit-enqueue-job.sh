@@ -9,12 +9,13 @@ set -o pipefail
 . "$(dirname "$0")"/util.sh
 
 at_exit() {
-    systemctl stop varlink-test-enqueue{,-2}.service varlink-test-slow.service varlink-test-re{exec,load}.service 2>/dev/null || true
+    systemctl stop varlink-test-enqueue{,-2}.service varlink-test-slow.service varlink-test-re{exec,load}.service varlink-test-removed.service 2>/dev/null || true
     if [[ -n ${watcher_pid:-} ]]; then
         kill "$watcher_pid" 2>/dev/null || true
         wait "$watcher_pid" 2>/dev/null || true
     fi
     rm -f /run/systemd/system/varlink-test-enqueue{,-2}.service /run/systemd/system/varlink-test-slow.service /run/systemd/system/varlink-test-re{exec,load}.service
+    rm -f /run/systemd/system/varlink-test-removed.service
     rm -f /tmp/enqueue-notifications.json /run/varlink-test-reload.go /run/varlink-test-idle.{fifo,replies}
     systemctl daemon-reload
 }
@@ -67,6 +68,34 @@ UNIT
     # Error cases
     (! varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Unit.EnqueueJob '{"names": ["invalid-unit-name"], "jobType": "start"}')
     (! varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Unit.EnqueueJob '{"names": [], "jobType": "start"}')
+}
+
+testcase_stop_removed_unit() {
+    trap at_exit EXIT
+
+    cat >/run/systemd/system/varlink-test-removed.service <<UNIT
+[Service]
+Type=oneshot
+ExecStart=true
+RemainAfterExit=yes
+UNIT
+    systemctl daemon-reload
+    systemctl start varlink-test-removed.service
+
+    rm /run/systemd/system/varlink-test-removed.service
+    systemctl daemon-reload
+    [[ "$(systemctl show -P LoadState varlink-test-removed.service)" == "not-found" ]]
+    [[ "$(systemctl show -P ActiveState varlink-test-removed.service)" == "active" ]]
+
+    # A unit that is still running can be stopped after its unit file was removed, but not started.
+    (! varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Unit.EnqueueJob '{"names": ["varlink-test-removed.service"], "jobType": "restart"}')
+    varlinkctl call --more /run/systemd/io.systemd.Manager io.systemd.Unit.EnqueueJob \
+        '{"names": ["varlink-test-removed.service"], "jobType": "stop", "notifyJobChanges": true}' >/dev/null
+    [[ "$(systemctl show -P ActiveState varlink-test-removed.service)" == "inactive" ]]
+
+    # The unit is not running anymore, hence there is nothing to stop.
+    varlinkctl call --graceful=io.systemd.Unit.NoSuchUnit /run/systemd/io.systemd.Manager io.systemd.Unit.EnqueueJob \
+        '{"names": ["varlink-test-removed.service"], "jobType": "stop"}'
 }
 
 testcase_coalesced_watcher() {

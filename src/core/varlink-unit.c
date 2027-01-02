@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fnmatch.h>
+
 #include "sd-bus.h"
 #include "sd-json.h"
 
@@ -400,18 +402,9 @@ static int lookup_unit_by_pidref(sd_varlink *link, Manager *manager, PidRef *pid
         return 0;
 }
 
-static int load_unit_and_check(sd_varlink *link, Manager *manager, const char *name, Unit **ret_unit) {
-        Unit *unit;
-        int r;
-
+static int unit_check_load_state(sd_varlink *link, Unit *unit) {
         assert(link);
-        assert(manager);
-        assert(name);
-        assert(ret_unit);
-
-        r = manager_load_unit(manager, name, /* path= */ NULL, /* e= */ NULL, &unit);
-        if (r < 0)
-                return r;
+        assert(unit);
 
         /* manager_load_unit() will create an object regardless of whether the unit actually exists, so
          * check the state and refuse if it's not in a good state. */
@@ -430,6 +423,52 @@ static int load_unit_and_check(sd_varlink *link, Manager *manager, const char *n
                 return sd_varlink_error(link, "io.systemd.Unit.UnitMasked", /* parameters= */ NULL);
         assert(UNIT_IS_LOAD_COMPLETE(unit->load_state));
 
+        return 0;
+}
+
+static int load_unit_and_check(sd_varlink *link, Manager *manager, const char *name, Unit **ret_unit) {
+        Unit *unit;
+        int r;
+
+        assert(link);
+        assert(manager);
+        assert(name);
+        assert(ret_unit);
+
+        r = manager_load_unit(manager, name, /* path= */ NULL, /* e= */ NULL, &unit);
+        if (r < 0)
+                return r;
+
+        r = unit_check_load_state(link, unit);
+        if (r < 0)
+                return r;
+
+        *ret_unit = unit;
+        return 0;
+}
+
+static int load_unit_for_job(sd_varlink *link, Manager *manager, const char *name, JobType type, Unit **ret_unit) {
+        Unit *unit;
+        int r;
+
+        assert(link);
+        assert(manager);
+        assert(name);
+        assert(ret_unit);
+
+        r = manager_load_unit(manager, name, /* path= */ NULL, /* e= */ NULL, &unit);
+        if (r < 0)
+                return r;
+
+        /* The transaction logic allows to stop a unit that is not properly loaded, for example a running
+         * unit whose unit file was removed. unit_queue_job_check_and_mangle_type() refuses the job if such a
+         * unit is inactive. */
+        if (!(type == JOB_STOP && UNIT_IS_LOAD_ERROR(unit->load_state))) {
+                r = unit_check_load_state(link, unit);
+                if (r < 0)
+                        return r;
+        }
+
         *ret_unit = unit;
         return 0;
 }
@@ -438,11 +477,13 @@ typedef struct UnitLookupParameters {
         const char *name, *cgroup;
         PidRef pidref;
         sd_id128_t invocation_id;
+        char **name_patterns;
 } UnitLookupParameters;
 
 static void unit_lookup_parameters_done(UnitLookupParameters *p) {
         assert(p);
         pidref_done(&p->pidref);
+        strv_free(p->name_patterns);
 }
 
 static int varlink_error_conflict_lookup_parameters(sd_varlink *v, const UnitLookupParameters *p) {
@@ -525,6 +566,7 @@ int vl_method_list_units(sd_varlink *link, sd_json_variant *parameters, sd_varli
                 { "pid",          _SD_JSON_VARIANT_TYPE_INVALID, json_dispatch_pidref,          offsetof(UnitLookupParameters, pidref),        SD_JSON_RELAX /* allows PID_AUTOMATIC */            },
                 { "cgroup",       SD_JSON_VARIANT_STRING,        json_dispatch_const_path,      offsetof(UnitLookupParameters, cgroup),        SD_JSON_STRICT /* require normalized path */        },
                 { "invocationID", SD_JSON_VARIANT_STRING,        sd_json_dispatch_id128,        offsetof(UnitLookupParameters, invocation_id), 0                                                   },
+                { "namePatterns", SD_JSON_VARIANT_ARRAY,         sd_json_dispatch_strv,         offsetof(UnitLookupParameters, name_patterns), SD_JSON_NULLABLE                                    },
                 {}
         };
 
@@ -548,8 +590,13 @@ int vl_method_list_units(sd_varlink *link, sd_json_variant *parameters, sd_varli
         r = lookup_unit_by_parameters(link, manager, &p, &unit);
         if (r < 0)
                 return r;
-        if (r > 0)
+        if (r > 0) {
+                /* The other parameters select a single unit, there is nothing to filter. */
+                if (!strv_isempty(p.name_patterns))
+                        return sd_varlink_error_invalid_parameter_name(link, "namePatterns");
+
                 return list_unit_one_with_selinux_access_check(link, unit);
+        }
 
         if (!FLAGS_SET(flags, SD_VARLINK_METHOD_MORE))
                 return sd_varlink_error(link, SD_VARLINK_ERROR_EXPECTED_MORE, /* parameters= */ NULL);
@@ -569,6 +616,9 @@ int vl_method_list_units(sd_varlink *link, sd_json_variant *parameters, sd_varli
         HASHMAP_FOREACH_KEY(unit, k, manager->units) {
                 /* ignore aliases */
                 if (k != unit->id)
+                        continue;
+
+                if (!strv_fnmatch_or_empty(p.name_patterns, unit->id, FNM_NOESCAPE))
                         continue;
 
                 if (selinux_context_initialized) {
@@ -1262,7 +1312,7 @@ int vl_method_enqueue_unit_job(sd_varlink *link, sd_json_variant *parameters, sd
         STRV_FOREACH(name, p.names) {
                 Unit *u;
 
-                r = load_unit_and_check(link, manager, *name, &u);
+                r = load_unit_for_job(link, manager, *name, p.job_type, &u);
                 if (r < 0)
                         return r;
 
@@ -1288,7 +1338,7 @@ int vl_method_enqueue_unit_job(sd_varlink *link, sd_json_variant *parameters, sd
         STRV_FOREACH(name, p.names) {
                 Unit *u;
 
-                r = load_unit_and_check(link, manager, *name, &u);
+                r = load_unit_for_job(link, manager, *name, p.job_type, &u);
                 if (r < 0)
                         return r;
 

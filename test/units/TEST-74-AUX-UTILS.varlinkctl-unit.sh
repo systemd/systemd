@@ -36,6 +36,16 @@ testcase_list() {
     varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Unit.List '{"cgroup": "/init.scope"}'
     invocation_id="$(systemctl show -P InvocationID systemd-journald.service)"
     varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Unit.List "{\"invocationID\": \"$invocation_id\"}"
+
+    local units
+    units="$(varlinkctl call --collect /run/systemd/io.systemd.Manager io.systemd.Unit.List '{"namePatterns": ["init.sc*", "multi-user.target"]}' | jq -r '[.[].context.ID] | sort | join(" ")')"
+    [[ "$units" == "init.scope multi-user.target" ]]
+    units="$(varlinkctl call --collect /run/systemd/io.systemd.Manager io.systemd.Unit.List '{"namePatterns": ["init.scope"]}' | jq -r '[.[].context.ID] | join(" ")')"
+    [[ "$units" == "init.scope" ]]
+    varlinkctl call --collect --graceful=io.systemd.Unit.NoSuchUnit /run/systemd/io.systemd.Manager io.systemd.Unit.List '{"namePatterns": ["non-existent-*.service"]}'
+    (! varlinkctl call --collect /run/systemd/io.systemd.Manager io.systemd.Unit.List '{"namePatterns": ["non-existent-*.service"]}')
+    (! varlinkctl call --collect /run/systemd/io.systemd.Manager io.systemd.Unit.List '{"name": "init.scope", "namePatterns": ["init.*"]}')
+    varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Unit.List '{"name": "init.scope", "namePatterns": []}'
 }
 
 testcase_set_properties() {

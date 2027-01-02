@@ -59,6 +59,19 @@ done
 portablectl detach --now --runtime /tmp/refuse-manual-start minimal-app0
 rm -rf /tmp/refuse-manual-start
 
+# A template unit cannot be restarted or stopped, but its running instances can.
+cp -a /tmp/minimal_0 /tmp/template
+cp /tmp/template/usr/lib/systemd/system/minimal-app0.service /tmp/template/usr/lib/systemd/system/minimal-app0@.service
+portablectl "${ARGS[@]}" attach --copy=symlink --now --runtime /tmp/template minimal-app0
+systemctl start minimal-app0@instance.service
+invocation_before="$(systemctl show -P InvocationID minimal-app0@instance.service)"
+portablectl "${ARGS[@]}" reattach --copy=symlink --now --runtime /tmp/template minimal-app0
+systemctl is-active minimal-app0@instance.service
+[[ "$(systemctl show -P InvocationID minimal-app0@instance.service)" != "$invocation_before" ]]
+portablectl detach --now --runtime /tmp/template minimal-app0
+(! systemctl is-active minimal-app0@instance.service)
+rm -rf /tmp/template
+
 portablectl "${ARGS[@]}" attach --copy=symlink --now --runtime /tmp/minimal_0 minimal-app0
 
 systemctl is-active minimal-app0.service
