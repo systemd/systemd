@@ -51,6 +51,7 @@ Login.IdleActionSec,                config_parse_sec,                   0, offse
 Login.RuntimeDirectorySize,         config_parse_tmpfs_size,            0, offsetof(Manager, runtime_dir_size)
 Login.RuntimeDirectoryInodesMax,    config_parse_runtime_dir_inodes,    0, offsetof(Manager, runtime_dir_inodes)
 Login.RemoveIPC,                    config_parse_bool,                  0, offsetof(Manager, remove_ipc)
+Login.RemoveKeyring,                config_parse_bool,                  0, offsetof(Manager, remove_keyring)
 Login.InhibitorsMax,                config_parse_uint64,                0, offsetof(Manager, inhibitors_max)
 Login.SessionsMax,                  config_parse_uint64,                0, offsetof(Manager, sessions_max)
 Login.DesignatedMaintenanceTime,    config_parse_calendar,              0, offsetof(Manager, maintenance_time)

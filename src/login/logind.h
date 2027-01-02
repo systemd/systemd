@@ -115,6 +115,7 @@ typedef struct Manager {
         bool reboot_key_ignore_inhibited;
 
         bool remove_ipc;
+        bool remove_keyring;
 
         Hashmap *polkit_registry;
 

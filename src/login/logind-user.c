@@ -10,8 +10,10 @@
 #include "bus-locator.h"
 #include "bus-util.h"
 #include "clean-ipc.h"
+#include "clean-keyring.h"
 #include "efi-loader.h"
 #include "env-file.h"
+#include "env-util.h"
 #include "errno-util.h"
 #include "escape.h"
 #include "fd-util.h"
@@ -668,6 +670,16 @@ int user_finalize(User *u) {
          * and do it only for normal users. */
         if (u->manager->remove_ipc && !uid_is_system(u->user_record->uid))
                 RET_GATHER(r, clean_ipc_by_uid(u->user_record->uid));
+
+        /* Similar for the kernel keyrings of the user, for the same reasons only for normal users. By default this
+         * includes the persistent keyring, even though it was originally introduced to outlive the user's sessions,
+         * so that secrets can be passed to cronjobs: nowadays lingering should be used for that, which pins the
+         * user, so that we don't get here in the first place. */
+        if (u->manager->remove_keyring && !uid_is_system(u->user_record->uid))
+                RET_GATHER(r, clean_keyring_by_uid(
+                                           u->user_record->uid,
+                                           secure_getenv_bool_default("SYSTEMD_LOGIND_CLEAR_PERSISTENT_KEYRING", /* default_value= */ true) ?
+                                           CLEAN_KEYRING_PERSISTENT : 0));
 
         (void) unlink(u->state_file);
         user_add_to_gc_queue(u);

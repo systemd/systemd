@@ -380,9 +380,9 @@ We try to reduce the problem:
 
 * We try to limit the places regular users can write to, and mount some of them with `nosuid`.
 * `systemd-logind.service` cleans up runtime objects when a user logs out fully: it removes the user's
-  `$XDG_RUNTIME_DIR`, and, unless turned off via `RemoveIPC=` in
+  `$XDG_RUNTIME_DIR`, and, unless turned off via `RemoveIPC=` and `RemoveKeyring=` in
   [logind.conf(5)](https://www.freedesktop.org/software/systemd/man/latest/logind.conf.html), System V and POSIX
-  IPC objects.
+  IPC objects, and the contents of the user's kernel keyrings.
 
 This is best effort only, and we do not consider it a security boundary: there might always be a place we do not
 know about. That an object owned by a user survives logout or removal of the user is hence not a vulnerability.
