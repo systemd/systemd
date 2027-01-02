@@ -535,7 +535,6 @@ int find_tpm2_auto_data(
                 struct crypt_device *cd,
                 uint32_t search_pcr_mask,
                 int start_token,
-                int log_level,
                 uint32_t *ret_hash_pcr_mask,
                 uint16_t *ret_pcr_bank,
                 struct iovec *ret_pubkey,
@@ -603,7 +602,7 @@ int find_tpm2_auto_data(
                 if (ERRNO_IS_NEG_CRYPTSETUP_TOKEN_SKIP(r))
                         continue;
                 if (r < 0)
-                        return log_full_errno(log_level, r, "Failed to read JSON token data off disk: %m");
+                        return log_error_errno(r, "Failed to read JSON token data off disk: %m");
 
                 r = tpm2_parse_luks2_json(
                                 v,
@@ -630,11 +629,11 @@ int find_tpm2_auto_data(
                                 &fido2_public_key_tag,
                                 &fido2_flags);
                 if (r == -ENOMEM)
-                        return log_full_errno(log_level, r, "Failed to parse TPM2 JSON data: %m");
+                        return log_error_errno(r, "Failed to parse TPM2 JSON data: %m");
                 if (r < 0) {
                         /* A token written by a newer version might use values we don't know, or it might be
                          * broken otherwise. Another token might still work. */
-                        log_full_errno(MAX(log_level, LOG_WARNING), r, "Failed to parse TPM2 JSON data of token %i, skipping: %m", token);
+                        log_warning_errno(r, "Failed to parse TPM2 JSON data of token %i, skipping: %m", token);
                         continue;
                 }
 
@@ -642,10 +641,7 @@ int find_tpm2_auto_data(
                     search_pcr_mask == hash_pcr_mask) {
 
                         if (start_token <= 0)
-                                /* Syslog priorities count the other way round: the higher the number, the
-                                 * less severe. Hence MAX() keeps this at LOG_INFO for callers passing
-                                 * LOG_ERR, and lowers it to LOG_DEBUG for callers requesting quiet operation. */
-                                log_full(MAX(log_level, LOG_INFO), "Automatically discovered security TPM2 token unlocks volume.");
+                                log_info("Automatically discovered security TPM2 token unlocks volume.");
 
                         *ret_hash_pcr_mask = hash_pcr_mask;
                         *ret_pcr_bank = pcr_bank;
@@ -683,9 +679,9 @@ int find_tpm2_auto_data(
                 /* PCR mask doesn't match what is configured, ignore this entry, let's see next */
         }
 
-        return log_full_errno(log_level, SYNTHETIC_ERRNO(ENXIO), "No valid TPM2 token data found.");
+        return log_error_errno(SYNTHETIC_ERRNO(ENXIO), "No valid TPM2 token data found.");
 #else
-        return log_full_errno(log_level, SYNTHETIC_ERRNO(EOPNOTSUPP), "TPM2 support not available.");
+        return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "TPM2 support not available.");
 #endif
 }
 
@@ -708,9 +704,10 @@ int cryptsetup_tpm2_unlock_auto(
          * "systemd-tpm2" tokens in the LUKS2 header and returns the first one that unseals against the
          * local TPM2 (auto-detected), as the base64-encoded keyslot passphrase (which is how
          * systemd-cryptenroll and systemd-repart enroll the sealed secret) plus the keyslot it belongs to.
-         * PIN-protected and FIDO2-bound tokens are skipped, we never prompt. Logs at debug level only,
-         * except that the pcrlock policy helpers log on their own for pcrlock-bound tokens. Returns -ENXIO
-         * if no token could be used. */
+         * PIN-protected and FIDO2-bound tokens are skipped, we never prompt. Logs at debug level only. Returns
+         * -ENXIO if no token could be used. */
+
+        BLOCK_LOG_CLAMP(LOG_DEBUG);
 
         for (int token = 0;; token++) {
                 _cleanup_(iovec_done) struct iovec pubkey = {}, salt = {}, srk = {}, pcrlock_nv = {};
@@ -732,7 +729,6 @@ int cryptsetup_tpm2_unlock_auto(
                                 cd,
                                 /* search_pcr_mask= */ UINT32_MAX,
                                 token,
-                                LOG_DEBUG,
                                 &hash_pcr_mask,
                                 &pcr_bank,
                                 &pubkey,
