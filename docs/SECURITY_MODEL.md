@@ -1578,19 +1578,23 @@ Many clouds provide an Instance Metadata Service (IMDS) to the virtual machines 
 * **The exceptions are [confidential virtual machines](#confidential-computing)**, where the host is *not*
   trusted. There, we do not use IMDS by default. If you turn it on explicitly with `systemd.imds=1` on the
   kernel command line you declare that you trust it.
-* **Locking the rest of userspace out of IMDS is hardening only.** IMDS often contains secrets, for example
-  access tokens for cloud APIs, but the traditional protocol has no concept of local users: everything on the
-  system that can connect to the endpoint gets access. With `systemd.imds.network=locked` direct access is
-  blocked by a routing rule, so that clients have to go through `systemd-imdsd`. This is useful, and we
-  recommend it, but it is not a strict security boundary: it is not enabled by default (unless the
-  distribution changed this with the `imds-network` build option), depends on the network configuration, does
-  not apply to sufficiently privileged processes, and cannot prevent that a service which may access IMDS is
-  tricked into doing so on behalf of others. If you do not trust all local code, do not place secrets in IMDS
-  that it must not see.
-* **The access checks of `systemd-imdsd` are a boundary.** It uses
-  [polkit](#privileged-operations-and-polkit) to authorize its clients. If one can get around this check, and
-  thus acquire data via `systemd-imdsd` it is not authorized for, this is a vulnerability. That it might be
-  able to acquire the same data by contacting IMDS directly is not.
+* **Protecting IMDS data from local users is hardening, never a security boundary.** IMDS often contains
+  secrets, for example access tokens for cloud APIs, but the traditional protocol has no concept of local
+  users: everything on the system that can connect to the endpoint gets access. We consider it worthwhile to
+  restrict this, and welcome reports and patches, but **we do not consider it a vulnerability if local users
+  or programs can acquire IMDS data** in transport, or from the copies of it we keep on disk:
+  * *In transport:* with `systemd.imds.network=locked` direct access is blocked by a routing rule, so that
+    clients have to go through `systemd-imdsd`, which uses [polkit](#privileged-operations-and-polkit) to
+    authorize them. We recommend this, but it is not enabled by default (unless the distribution changed this
+    with the `imds-network` build option), depends on the network configuration, does not apply to
+    sufficiently privileged processes, and cannot prevent that a service which may access IMDS is tricked
+    into doing so on behalf of others. Getting around the routing rule or the access checks of
+    `systemd-imdsd` is hence not a vulnerability.
+  * *On disk:* `systemd-imdsd` caches the data it acquires, and `systemd-imds --import` keeps a copy of the
+    user data below `/run/systemd/imds/`. We restrict access to these files, but if they are accessible to
+    others nonetheless this is not a vulnerability either.
+
+  If you do not trust all local code, do not place secrets in IMDS that it must not see.
 
 ## Denial of Service
 
