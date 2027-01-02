@@ -15,6 +15,7 @@ typedef struct Writer {
         char *hashmap_key;
 
         uint64_t seqnum;
+        usec_t file_rotation_usec;
 
         unsigned n_ref;
 } Writer;
@@ -25,6 +26,9 @@ DECLARE_TRIVIAL_REF_UNREF_FUNC(Writer, writer);
 DEFINE_TRIVIAL_CLEANUP_FUNC(Writer*, writer_unref);
 
 int writer_open_journal(Writer *w);
+int writer_maintain(Writer *w, bool archive);
+int writer_maintain_directory(RemoteServer *s);
+
 int writer_write(Writer *w,
                  const struct iovec_wrapper *iovw,
                  const triple_timestamp *ts,
