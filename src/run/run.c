@@ -2211,6 +2211,7 @@ static int start_transient_service(sd_bus *bus) {
         _cleanup_free_ char *pty_path = NULL;
         _cleanup_close_ int peer_fd = -EBADF;
         int r;
+        struct winsize ws;
 
         assert(bus);
 
@@ -2232,6 +2233,9 @@ static int start_transient_service(sd_bus *bus) {
                         peer_fd = pty_open_peer(c.pty_fd, O_RDWR|O_NOCTTY);
                         if (peer_fd < 0)
                                 return log_error_errno(peer_fd, "Failed to open pty peer: %m");
+
+                        if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0)
+                                (void) ioctl(c.pty_fd, TIOCSWINSZ, &ws);
 
                         if (arg_transport == BUS_TRANSPORT_CAPSULE) {
                                 /* If we are in capsule mode, we must give the capsule UID/GID access to the PTY we just allocated first. */
