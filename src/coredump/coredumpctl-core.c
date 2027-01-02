@@ -105,6 +105,14 @@ int acquire_core(sd_journal *j, int fd, char **ret_tmpfile, char **ret_path) {
                 return r;
         assert(r > 0);
 
+        /* Validate the path before we resolve it, i.e. before we follow any symlinks */
+        if (!coredump_path_is_valid(filename)) {
+                _cleanup_free_ char *escaped = escape_field(filename);
+                return log_error_errno(SYNTHETIC_ERRNO(EPERM),
+                                       "Path '%s' does not refer to a core file in /var/lib/systemd/coredump/, refusing.",
+                                       strna(escaped));
+        }
+
         _cleanup_free_ char *path = NULL;
         _cleanup_close_ int fdf_opath = -EBADF;
         r = chase(filename, arg_root, CHASE_PREFIX_ROOT | CHASE_MUST_BE_REGULAR, &path, &fdf_opath);

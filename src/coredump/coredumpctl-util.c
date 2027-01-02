@@ -3,7 +3,33 @@
 #include "chase.h"
 #include "coredumpctl-util.h"
 #include "log.h"
+#include "path-util.h"
 #include "string-util.h"
+#include "utf8.h"
+
+bool coredump_path_is_valid(const char *path) {
+        assert(path);
+
+        /* Checks whether the specified path (as stored in the COREDUMP_FILENAME= journal field) refers to a file
+         * systemd-coredump could have written, i.e. one placed directly inside /var/lib/systemd/coredump/. This
+         * is a purely textual check, supposed to be done before the path is resolved in any way. */
+
+        const char *e = path_startswith(path, "/var/lib/systemd/coredump/");
+        if (!e)
+                return false;
+
+        /* Refuses empty names, "..", and anything in subdirectories */
+        if (!filename_is_valid(e))
+                return false;
+
+        /* systemd-coredump escapes all special characters when generating the file name */
+        return utf8_is_printable_newline(path, strlen(path), /* allow_newline= */ false);
+}
+
+char* escape_field(const char *value) {
+        /* Escapes a journal field we expect to be a single line, for output on a terminal. */
+        return utf8_escape_non_printable_full(strempty(value), SIZE_MAX, UTF8_ESCAPE_TAB_NEWLINE);
+}
 
 int resolve_filename(const char *root, char **p) {
         char *resolved = NULL;
@@ -15,8 +41,10 @@ int resolve_filename(const char *root, char **p) {
                 return 0;
 
         r = chase(*p, root, CHASE_PREFIX_ROOT|CHASE_NONEXISTENT, &resolved, /* ret_fd= */ NULL);
-        if (r < 0)
-                return log_error_errno(r, "Failed to resolve \"%s%s\": %m", strempty(root), *p);
+        if (r < 0) {
+                _cleanup_free_ char *escaped = escape_field(*p);
+                return log_error_errno(r, "Failed to resolve \"%s%s\": %m", strempty(root), strna(escaped));
+        }
 
         free_and_replace(*p, resolved);
 

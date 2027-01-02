@@ -292,6 +292,64 @@ test -s /tmp/core.output
 rm -f /tmp/core.{output,redirected}
 (! "${UNPRIV_CMD[@]}" coredumpctl dump "$CORE_TEST_BIN" >/dev/null)
 
+# Entries referencing files outside of /var/lib/systemd/coredump/ must still be listed, but not be operated on
+echo "not a core file" >/tmp/outside-core
+ln -s /tmp/outside-core /tmp/outside-core-symlink
+i=0
+for path in \
+    /tmp/outside-core \
+    /tmp/outside-core-symlink \
+    /var/lib/systemd/coredump/../../../../tmp/outside-core \
+    /var/lib/systemd/coredump/ \
+    var/lib/systemd/coredump/core.foo; do
+
+    i=$((i + 1))
+    "${UNPRIV_CMD[@]}" logger --journald <<EOF
+MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1
+MESSAGE=Process 4711 (test-path-$i) dumped core.
+COREDUMP_PID=4711
+COREDUMP_UID=$(id -u testuser)
+COREDUMP_GID=$(id -g testuser)
+COREDUMP_SIGNAL=11
+COREDUMP_COMM=test-path-$i
+COREDUMP_EXE=/tmp/test-dump
+COREDUMP_FILENAME=$path
+EOF
+    timeout 30 bash -c "until coredumpctl list -q --no-legend COREDUMP_COMM=test-path-$i; do sleep .5; done"
+    coredumpctl list --json=short "COREDUMP_COMM=test-path-$i" | jq -e '.[0].corefile == "error"'
+    coredumpctl info --json=short "COREDUMP_COMM=test-path-$i" | jq -e '.Storage == "error" and (has("DiskSize") | not)'
+    coredumpctl info "COREDUMP_COMM=test-path-$i"
+    (! coredumpctl dump "COREDUMP_COMM=test-path-$i" >/tmp/core.redirected)
+    (! grep "not a core file" /tmp/core.redirected)
+    (! coredumpctl debug --debugger=/bin/true "COREDUMP_COMM=test-path-$i")
+done
+rm -f /tmp/outside-core /tmp/outside-core-symlink /tmp/core.redirected
+
+# Control characters in journal fields must be escaped on output
+ESC=$'\x1b'
+"${UNPRIV_CMD[@]}" logger --journald <<EOF
+MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1
+MESSAGE=Process 4712 (test-escape) ${ESC}[31mdumped${ESC}[0m core.
+COREDUMP_PID=4712
+COREDUMP_UID=$(id -u testuser)
+COREDUMP_GID=$(id -g testuser)
+COREDUMP_SIGNAL=11
+COREDUMP_COMM=test-escape${ESC}[31mred
+COREDUMP_EXE=/tmp/${ESC}[31mred/test-dump
+COREDUMP_HOSTNAME=host${ESC}[31mred
+EOF
+timeout 30 bash -c "until coredumpctl list -q --no-legend COREDUMP_PID=4712; do sleep .5; done"
+for args in "list" "info" "list --field=COREDUMP_COMM" "list --field=MESSAGE"; do
+    # shellcheck disable=SC2086
+    SYSTEMD_COLORS=0 coredumpctl $args COREDUMP_PID=4712 >/tmp/coredumpctl.out
+    grep --fixed-strings '\x1b[31m' /tmp/coredumpctl.out
+    (! grep --fixed-strings "$ESC" /tmp/coredumpctl.out)
+done
+# In JSON mode the original value must be retained
+coredumpctl list --json=short COREDUMP_PID=4712 | jq -e '.[0].exe == "/tmp/\u001b[31mred/test-dump"'
+coredumpctl info --json=short COREDUMP_PID=4712 | jq -e '.Command == "test-escape\u001b[31mred"'
+rm -f /tmp/coredumpctl.out
+
 # A root process that only changes its real UID to an unprivileged user remains dumpable, but its core dump
 # must not be made accessible to that user, neither via the core file nor via the journal.
 TESTUSER_UID="$(id -u testuser)"
