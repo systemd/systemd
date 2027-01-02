@@ -16,8 +16,6 @@ static inline int label_fix(const char *path, LabelFixFlags flags) {
         return label_fix_full(AT_FDCWD, path, path, flags, /* label_context= */ NULL);
 }
 
-int btrfs_subvol_make_label(const char *path, LabelContext *label_context);
-
 int mac_init(void);
 int mac_init_lazy(void);
 

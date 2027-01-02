@@ -3,12 +3,14 @@
 #include <linux/btrfs.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "alloc-util.h"
 #include "btrfs-util.h"
 #include "errno-util.h"
 #include "fd-util.h"
 #include "fs-util.h"
+#include "label-util.h"
 #include "path-util.h"
 #include "string-util.h"
 
@@ -42,11 +44,11 @@ static int extract_subvolume_name(const char *path, char **ret) {
         return 0;
 }
 
-int btrfs_subvol_make(int dir_fd, const char *path) {
+int btrfs_subvol_make_full_label(int dir_fd, const char *path, BtrfsSubvolMakeFlags flags, LabelContext *label_context) {
         struct btrfs_ioctl_vol_args args = {};
         _cleanup_free_ char *subvolume = NULL, *parent = NULL;
         _cleanup_close_ int fd = -EBADF;
-        int r;
+        int r, q;
 
         assert(wildcard_fd_is_valid(dir_fd));
         assert(!isempty(path));
@@ -65,7 +67,29 @@ int btrfs_subvol_make(int dir_fd, const char *path) {
 
         strncpy(args.name, subvolume, sizeof(args.name)-1);
 
-        return RET_NERRNO(ioctl(fd, BTRFS_IOC_SUBVOL_CREATE, &args));
+        if (!FLAGS_SET(flags, BTRFS_SUBVOL_MAKE_LABEL))
+                return RET_NERRNO(ioctl(fd, BTRFS_IOC_SUBVOL_CREATE, &args));
+
+        /* Look up the label by the full path if we have it, like for the other inode types */
+        r = label_ops_pre(path_is_absolute(path) ? AT_FDCWD : fd,
+                          path_is_absolute(path) ? path : subvolume,
+                          S_IFDIR,
+                          label_context);
+        if (r < 0)
+                return r;
+
+        r = RET_NERRNO(ioctl(fd, BTRFS_IOC_SUBVOL_CREATE, &args));
+        q = label_ops_post(fd, subvolume, /* created= */ r >= 0, label_context);
+        if (r < 0)
+                return r;
+        if (q < 0) {
+                /* The subvolume is still empty, hence a simple rmdir() suffices to delete it (since kernel
+                 * 4.18), and unlike BTRFS_IOC_SNAP_DESTROY it doesn't require privileges. */
+                (void) unlinkat(fd, subvolume, AT_REMOVEDIR);
+                return q;
+        }
+
+        return 0;
 }
 
 int btrfs_subvol_make_fallback(int dir_fd, const char *path, mode_t mode) {

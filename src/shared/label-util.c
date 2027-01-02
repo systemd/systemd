@@ -1,10 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
-#include <sys/stat.h>
-#include <unistd.h>
+#include <fcntl.h>
 
-#include "btrfs-util.h"
-#include "errno-util.h"
 #include "label-util.h"
 #include "path-util.h"
 #include "selinux-util.h"
@@ -40,24 +37,6 @@ int label_fix_full(
                 return q;
 
         return 0;
-}
-
-int btrfs_subvol_make_label(const char *path, LabelContext *label_context) {
-        int r;
-
-        assert(path);
-
-        r = mac_selinux_create_file_prepare(path, S_IFDIR, label_context);
-        if (r < 0)
-                return r;
-
-        r = btrfs_subvol_make(AT_FDCWD, path);
-        mac_selinux_create_file_clear();
-
-        if (r < 0)
-                return r;
-
-        return mac_smack_fix(path, /* flags= */ 0);
 }
 
 int mac_label_context_new(const char *root, LabelContext **ret) {
