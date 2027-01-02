@@ -13,7 +13,6 @@ executables += [
                             offline_passwd_c,
                 'dependencies' : [
                         libacl_cflags,
-                        libselinux_cflags,
                 ],
         },
         test_template + {

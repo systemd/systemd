@@ -86,8 +86,6 @@ static inline int mknodat_atomic(int atfd, const char *path, mode_t mode, dev_t 
         return mknodat_atomic_full(atfd, path, mode, dev, /* flags= */ 0);
 }
 
-int mkfifoat_atomic(int dir_fd, const char *path, mode_t mode);
-
 int get_files_in_directory(const char *path, char ***list);
 
 int tmp_dir(const char **ret);
