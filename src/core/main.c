@@ -106,6 +106,7 @@
 #include "set.h"
 #include "signal-util.h"
 #include "smack-setup.h"
+#include "smack-util.h"
 #include "special.h"
 #include "stat-util.h"
 #include "stdio-util.h"
@@ -3721,6 +3722,14 @@ static int run_systemd(int argc, char *argv[]) {
                 } else {
                         /* Running inside a container, as PID 1 */
                         log_set_target_and_open(LOG_TARGET_CONSOLE);
+
+                        /* We leave SELinux to the host, but still want SMACK labels on the inodes we create
+                         * in /dev/. */
+                        r = mac_smack_init();
+                        if (r < 0) {
+                                error_message = "Failed to initialize SMACK support";
+                                goto finish;
+                        }
 
                         /* For later on, see above... */
                         log_set_target(LOG_TARGET_JOURNAL);

@@ -16,8 +16,6 @@ static inline int label_fix(const char *path, LabelFixFlags flags) {
         return label_fix_full(AT_FDCWD, path, path, flags, /* label_context= */ NULL);
 }
 
-int symlink_label(const char *old_path, const char *new_path, LabelContext *label_context);
-
 int mknodat_label(int dirfd, const char *pathname, mode_t mode, dev_t dev, LabelContext *label_context);
 
 int btrfs_subvol_make_label(const char *path, LabelContext *label_context);

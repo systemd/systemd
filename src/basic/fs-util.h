@@ -58,6 +58,10 @@ typedef enum SymlinkFlags {
         SYMLINK_LABEL         = 1 << 1,
 } SymlinkFlags;
 
+int symlinkat_full_label(const char *target, int atfd, const char *linkpath, SymlinkFlags flags, LabelContext *label_context);
+static inline int symlinkat_full(const char *target, int atfd, const char *linkpath, SymlinkFlags flags) {
+        return symlinkat_full_label(target, atfd, linkpath, flags, /* label_context= */ NULL);
+}
 int symlinkat_atomic_full_label(const char *target, int atfd, const char *linkpath, SymlinkFlags flags, LabelContext *label_context);
 static inline int symlinkat_atomic_full(const char *target, int atfd, const char *linkpath, SymlinkFlags flags) {
         return symlinkat_atomic_full_label(target, atfd, linkpath, flags, /* label_context= */ NULL);
