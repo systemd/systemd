@@ -19,3 +19,6 @@
 #define DECLARE_STRING_TABLE_LOOKUP_WITH_FALLBACK(name, type) \
         DECLARE_STRING_TABLE_LOOKUP_TO_STRING_FALLBACK(name, type); \
         DECLARE_STRING_TABLE_LOOKUP_FROM_STRING(name, type)
+
+#define DECLARE_STRING_TABLE_MASK_FROM_STRING(name, type) \
+        int name##_mask_from_string(const char *s, type *mask)

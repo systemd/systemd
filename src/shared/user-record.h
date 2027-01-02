@@ -542,5 +542,6 @@ int json_dispatch_dispositions_mask(const char *name, sd_json_variant *variant, 
 DECLARE_STRING_TABLE_LOOKUP(user_storage, UserStorage);
 
 DECLARE_STRING_TABLE_LOOKUP(user_disposition, UserDisposition);
+DECLARE_STRING_TABLE_MASK_FROM_STRING(user_disposition, uint64_t);
 
 DECLARE_STRING_TABLE_LOOKUP(auto_resize_mode, AutoResizeMode);
