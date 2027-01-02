@@ -237,7 +237,9 @@ All tools:
   e.g. `SYSTEMD_VMSPAWN_NETWORK_MAC=12:34:56:78:90:AB`
 
 * `$SYSTEMD_VMSPAWN_QEMU_EXTRA=…` – may contain additional command line
-  arguments to append the qemu command line.
+  arguments to append the qemu command line. Note that with `--userns=` QEMU
+  runs under a transient UID, i.e. any files referenced here must be accessible
+  to it.
 
 `systemd-logind`:
 

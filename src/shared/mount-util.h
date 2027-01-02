@@ -3,6 +3,12 @@
 
 #include "forward.h"
 
+/* A generic place where programs can mount a root file system (or any other directory tree) they want to
+ * prepare or operate on, after detaching into a private mount namespace. This is shared by all our components,
+ * which is safe, since the mounts are only visible in the mount namespace they are established in. PID 1
+ * creates the directory early at boot. */
+#define COMMON_PREPARE_ROOTFS_MOUNT_PATH "/run/systemd/mount-rootfs"
+
 typedef struct SubMount {
         char *path;
         int mount_fd;
@@ -11,6 +17,7 @@ typedef struct SubMount {
 void sub_mount_array_free(SubMount *array, size_t n);
 
 int get_sub_mounts(const char *prefix, SubMount **ret_mounts, size_t *ret_n_mounts);
+int fd_has_submounts(int directory_fd);
 int bind_mount_submounts(
                 const char *source,
                 const char *target);

@@ -182,7 +182,6 @@ void drive_infos_done(DriveInfos *infos) {
 
 void network_info_done(NetworkInfo *info) {
         assert(info);
-        info->ifname = mfree(info->ifname);
         info->pcie_port = mfree(info->pcie_port);
         info->fd = safe_close(info->fd);
 }
@@ -1567,7 +1566,7 @@ rollback_sync:
 
 int vmspawn_qmp_setup_network(VmspawnQmpBridge *bridge, NetworkInfo *network) {
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *netdev_args = NULL, *device_args = NULL;
-        bool tap_by_fd;
+        bool is_tap;
         int r;
 
         assert(bridge);
@@ -1576,11 +1575,12 @@ int vmspawn_qmp_setup_network(VmspawnQmpBridge *bridge, NetworkInfo *network) {
         assert(network);
         assert(network->type);
 
-        tap_by_fd = streq(network->type, "tap") && network->fd >= 0;
+        is_tap = streq(network->type, "tap");
+        assert(!is_tap || network->fd >= 0);
 
-        /* For TAP-by-fd: pass the TAP fd to QEMU via getfd + SCM_RIGHTS, then reference it by name
+        /* For TAP: pass the TAP fd to QEMU via getfd + SCM_RIGHTS, then reference it by name
          * in netdev_add. QEMU stores the received fd under the given fdname and closes it on removal. */
-        if (tap_by_fd) {
+        if (is_tap) {
                 _cleanup_(sd_json_variant_unrefp) sd_json_variant *getfd_args = NULL;
 
                 r = sd_json_buildo(
@@ -1600,14 +1600,8 @@ int vmspawn_qmp_setup_network(VmspawnQmpBridge *bridge, NetworkInfo *network) {
                         &netdev_args,
                         SD_JSON_BUILD_PAIR_STRING("type", network->type),
                         SD_JSON_BUILD_PAIR_STRING("id", "net0"),
-                        SD_JSON_BUILD_PAIR_CONDITION(tap_by_fd,
-                                                     "fd", JSON_BUILD_CONST_STRING("vmspawn_tap")),
-                        SD_JSON_BUILD_PAIR_CONDITION(!tap_by_fd && !!network->ifname,
-                                                     "ifname", SD_JSON_BUILD_STRING(network->ifname)),
-                        SD_JSON_BUILD_PAIR_CONDITION(!tap_by_fd && streq(network->type, "tap"),
-                                                     "script", JSON_BUILD_CONST_STRING("no")),
-                        SD_JSON_BUILD_PAIR_CONDITION(!tap_by_fd && streq(network->type, "tap"),
-                                                     "downscript", JSON_BUILD_CONST_STRING("no")));
+                        SD_JSON_BUILD_PAIR_CONDITION(is_tap,
+                                                     "fd", JSON_BUILD_CONST_STRING("vmspawn_tap")));
         if (r < 0)
                 return log_error_errno(r, "Failed to build netdev_add JSON: %m");
 
@@ -1632,7 +1626,7 @@ int vmspawn_qmp_setup_network(VmspawnQmpBridge *bridge, NetworkInfo *network) {
         if (r < 0)
                 return log_error_errno(r, "Failed to send NIC device_add: %m");
 
-        log_debug("Queued %s network setup%s", network->type, tap_by_fd ? " (fd via getfd)" : "");
+        log_debug("Queued %s network setup%s", network->type, is_tap ? " (fd via getfd)" : "");
         return 0;
 }
 

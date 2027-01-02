@@ -2,6 +2,8 @@
 
 #include <linux/if.h>
 #include <linux/if_arp.h>
+#include <linux/if_tun.h>
+#include <sys/ioctl.h>
 
 #include "sd-device.h"
 #include "sd-id128.h"
@@ -10,12 +12,15 @@
 #include "arphrd-util.h"
 #include "device-util.h"
 #include "ether-addr-util.h"
+#include "fd-util.h"
+#include "fs-util.h"
 #include "hexdecoct.h"
 #include "log-link.h"
 #include "memory-util.h"
 #include "netif-naming-scheme.h"
 #include "netif-util.h"
 #include "siphash24.h"
+#include "socket-util.h"
 #include "sparse-endian.h"
 #include "string-util.h"
 #include "strv.h"
@@ -284,4 +289,30 @@ int net_shorten_ifname(char *ifname, bool check_naming_scheme) {
 
         strcpy(ifname, new_ifname);
         return 1;
+}
+
+int net_open_tap(const char *ifname) {
+        /* Creates a tap network interface with the specified name (or attaches to it, if it exists already),
+         * and returns the fd for it, in the configuration that VMMs expect. */
+
+        if (!ifname_valid(ifname))
+                return -EINVAL;
+
+        struct ifreq ifr = {
+                .ifr_flags = IFF_TAP | IFF_NO_PI | IFF_VNET_HDR,
+        };
+
+        assert(strlen(ifname) < sizeof(ifr.ifr_name));
+        strcpy(ifr.ifr_name, ifname);
+
+        _cleanup_close_ int fd = xopenat(AT_FDCWD, "/dev/net/tun", O_RDWR);
+        if (fd == -ENOENT) /* Turn ENOENT → EOPNOTSUPP */
+                return log_debug_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "Network tap device node /dev/net/tun not found, cannot create network interface.");
+        if (fd < 0)
+                return log_debug_errno(fd, "Failed to open /dev/net/tun: %m");
+
+        if (ioctl(fd, TUNSETIFF, &ifr) < 0)
+                return log_debug_errno(errno, "TUNSETIFF failed: %m");
+
+        return TAKE_FD(fd);
 }

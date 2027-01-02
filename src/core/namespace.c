@@ -2759,7 +2759,7 @@ int setup_namespace(const NamespaceParameters *p, char **reterr_path) {
          * for all images, which is safe, since they all live in their own namespaces after all, and
          * hence won't see each other. (Note: this directory is also created by PID 1 early on, we
          * create it here for similar reasons as /run/systemd/ first.) */
-        root = "/run/systemd/mount-rootfs";
+        root = COMMON_PREPARE_ROOTFS_MOUNT_PATH;
         (void) mkdir_label(root, 0555);
 
         if (p->n_extension_images > 0 || !strv_isempty(p->extension_directories)) {
@@ -3933,7 +3933,7 @@ int refresh_extensions_in_namespace(
                 const NamespaceParameters *p) {
 
         _cleanup_close_ int mntns_fd = -EBADF, root_fd = -EBADF, pidns_fd = -EBADF;
-        const char *overlay_prefix = "/run/systemd/mount-rootfs";
+        const char *overlay_prefix = COMMON_PREPARE_ROOTFS_MOUNT_PATH;
         _cleanup_(mount_list_done) MountList ml = {};
         _cleanup_free_ char *extension_dir = NULL;
         _cleanup_strv_free_ char **hierarchies = NULL;

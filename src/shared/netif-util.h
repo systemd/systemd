@@ -20,3 +20,4 @@ int net_generate_mac(
                 sd_id128_t hash_key,
                 uint64_t idx);
 int net_shorten_ifname(char *ifname, bool check_naming_scheme);
+int net_open_tap(const char *ifname);

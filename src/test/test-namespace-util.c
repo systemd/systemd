@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <signal.h>
 #include <stdio.h>
+#include <sys/prctl.h>
 #include <unistd.h>
 
 #include "alloc-util.h"
@@ -9,6 +11,7 @@
 #include "fd-util.h"
 #include "format-util.h"
 #include "fs-util.h"
+#include "io-util.h"
 #include "namespace-util.h"
 #include "pidref.h"
 #include "process-util.h"
@@ -161,6 +164,7 @@ TEST(namespace_enter_mapped) {
 
                 r = namespace_fork_full(
                                 "test-ns-mapped", "test-ns-mapped-inner",
+                                /* stdio_fds= */ NULL,
                                 /* except_fds= */ NULL, /* n_except_fds= */ 0,
                                 FORK_LOG|FORK_WAIT|FORK_DEATHSIG_SIGKILL,
                                 /* pidns_fd= */ -EBADF, /* mntns_fd= */ -EBADF, /* netns_fd= */ -EBADF,
@@ -187,6 +191,56 @@ TEST(namespace_enter_mapped) {
                 else
                         ASSERT_OK(r);
         }
+}
+
+TEST(namespace_fork_once) {
+        _cleanup_(pidref_done_sigkill_wait) PidRef child = PIDREF_NULL;
+        _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
+        _cleanup_free_ char *uid_map = NULL, *gid_map = NULL;
+        _cleanup_close_ int userns_fd = -EBADF;
+        int r;
+
+        ASSERT_OK(asprintf(&uid_map, "0 " UID_FMT " 1", getuid()));
+        ASSERT_OK(asprintf(&gid_map, "0 " GID_FMT " 1", getgid()));
+
+        userns_fd = userns_acquire(uid_map, gid_map, /* setgroups_deny= */ true);
+        if (ERRNO_IS_NEG_PRIVILEGE(userns_fd) || ERRNO_IS_NEG_NOT_SUPPORTED(userns_fd))
+                return (void) log_tests_skipped_errno(userns_fd, "Unable to acquire user namespace");
+        ASSERT_OK(userns_fd);
+
+        ASSERT_OK_ERRNO(pipe2(pair, O_CLOEXEC));
+
+        /* If no PID namespace is joined, we should get a reference to the actual child, without any middle
+         * process, and the flags should be applied after joining the namespace. */
+        pid_t parent = getpid();
+        r = ASSERT_OK(namespace_fork_full(
+                        "test-ns-once", "test-ns-once-inner",
+                        (const int[3]) { -EBADF, pair[1], STDERR_FILENO },
+                        /* except_fds= */ NULL, /* n_except_fds= */ 0,
+                        FORK_LOG|FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_CLOSE_ALL_FDS|FORK_REARRANGE_STDIO|FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE|FORK_PRIVATE_TMP,
+                        /* pidns_fd= */ -EBADF, /* mntns_fd= */ -EBADF, /* netns_fd= */ -EBADF,
+                        userns_fd, /* root_fd= */ -EBADF, /* namespace_flags= */ 0, &child));
+        if (r == 0) {
+                int sig = 0;
+
+                ASSERT_EQ(getppid(), parent);
+                ASSERT_EQ(child.pid, getpid());
+                ASSERT_EQ(getuid(), 0U);
+                ASSERT_OK_ERRNO(prctl(PR_GET_PDEATHSIG, &sig));
+                ASSERT_EQ(sig, SIGTERM);
+                ASSERT_OK_ERRNO(access("/tmp/", W_OK));
+
+                pid_t pid = getpid();
+                ASSERT_OK(loop_write(STDOUT_FILENO, &pid, sizeof(pid)));
+                _exit(EXIT_SUCCESS);
+        }
+
+        pair[1] = safe_close(pair[1]);
+
+        pid_t pid;
+        ASSERT_EQ(loop_read(pair[0], &pid, sizeof(pid), /* do_poll= */ false), (ssize_t) sizeof(pid));
+        ASSERT_EQ(pid, child.pid);
+        ASSERT_OK_ZERO(pidref_wait_for_terminate_and_check("test-ns-once", &child, WAIT_LOG));
 }
 
 TEST(namespace_enter_peercred) {

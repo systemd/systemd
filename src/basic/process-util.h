@@ -194,6 +194,7 @@ static inline int pidref_safe_fork(const char *name, ForkFlags flags, PidRef *re
 int namespace_fork_full(
                 const char *outer_name,
                 const char *inner_name,
+                const int stdio_fds[3],
                 int except_fds[],
                 size_t n_except_fds,
                 ForkFlags flags,

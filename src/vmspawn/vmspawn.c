@@ -1,11 +1,9 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <poll.h>
-#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -29,6 +27,7 @@
 #include "chattr-util.h"
 #include "common-signal.h"
 #include "copy.h"
+#include "data-fd-util.h"
 #include "discover-image.h"
 #include "dissect-image.h"
 #include "dlopen-note.h"
@@ -37,6 +36,7 @@
 #include "event-util.h"
 #include "extract-word.h"
 #include "fd-util.h"
+#include "fdset.h"
 #include "fileio.h"
 #include "fork-notify.h"
 #include "format-util.h"
@@ -57,7 +57,9 @@
 #include "machine-credential.h"
 #include "machine-register.h"
 #include "main-func.h"
+#include "memfd-util.h"
 #include "mkdir.h"
+#include "mount-util.h"
 #include "namespace-util.h"
 #include "netif-util.h"
 #include "nsresource.h"
@@ -105,6 +107,7 @@
 #include "vmspawn-qmp.h"
 #include "vmspawn-scope.h"
 #include "vmspawn-settings.h"
+#include "vmspawn-userns.h"
 #include "vmspawn-util.h"
 #include "vmspawn-varlink.h"
 
@@ -192,6 +195,7 @@ static uint64_t arg_forward_journal_max_file_size = UINT64_MAX;
 static uint64_t arg_forward_journal_max_files = UINT64_MAX;
 static int arg_register = -1;
 static bool arg_keep_unit = false;
+static int arg_userns = -1;
 static sd_id128_t arg_uuid = {};
 static char **arg_kernel_cmdline_extra = NULL;
 static ExtraDriveContext arg_extra_drives = {};
@@ -748,6 +752,12 @@ static int parse_argv(int argc, char *argv[]) {
                         break;
 
                 OPTION_GROUP("User Namespacing"): {}
+
+                OPTION_LONG("userns", "BOOL", "Run the VM and its helper processes in user namespaces"):
+                        r = parse_tristate_argument_with_auto("--userns=", opts.arg, &arg_userns);
+                        if (r < 0)
+                                return r;
+                        break;
 
                 OPTION_LONG("private-users", "UIDBASE[:NUIDS]",
                             "Configure the UID/GID range to map into the virtiofsd namespace"):
@@ -1467,12 +1477,104 @@ static int append_credential(const char *id, const char *data) {
         return 0;
 }
 
-static int cmdline_add_kernel_cmdline(char ***cmdline, int smbios_dir_fd, const char *smbios_dir) {
+/* Passes an fd to QEMU that QEMU shall access via a regular path, for all the options that don't understand
+ * fdsets. Takes possession of the fd, and places it in owned_fds.
+ *
+ * Opening the returned /proc/self/fd/ path reopens the inode, i.e. is subject to the usual access checks.
+ * QEMU possibly runs under a different UID than we do, hence if the inode isn't accessible to everyone pass a
+ * copy in a memfd instead. */
+static int pass_file(FDSet *owned_fds, int **pass_fds, size_t *n_pass_fds, int _fd, const char *name, char **ret_path) {
+        _cleanup_close_ int fd = TAKE_FD(_fd);
+        int r;
+
+        assert(owned_fds);
+        assert(pass_fds);
+        assert(n_pass_fds);
+        assert(fd >= 0);
+        assert(name);
+        assert(ret_path);
+
+        struct stat st;
+        if (fstat(fd, &st) < 0)
+                return log_error_errno(errno, "Failed to stat '%s': %m", name);
+
+        if (!S_ISREG(st.st_mode) || !FLAGS_SET(st.st_mode, S_IROTH)) {
+                _cleanup_close_ int copy_fd = memfd_clone_fd(fd, "vmspawn-file", O_RDONLY|O_CLOEXEC);
+                if (copy_fd < 0)
+                        return log_error_errno(copy_fd, "Failed to copy '%s' into memory: %m", name);
+
+                close_and_replace(fd, copy_fd);
+        }
+
+        _cleanup_free_ char *path = strdup(FORMAT_PROC_FD_PATH(fd));
+        if (!path)
+                return log_oom();
+
+        if (!GREEDY_REALLOC(*pass_fds, *n_pass_fds + 1))
+                return log_oom();
+
+        int fd_nr = fd;
+        r = fdset_consume(owned_fds, TAKE_FD(fd));
+        if (r < 0)
+                return log_oom();
+
+        (*pass_fds)[(*n_pass_fds)++] = fd_nr;
+
+        *ret_path = TAKE_PTR(path);
+        return 0;
+}
+
+static int pass_path(FDSet *owned_fds, int **pass_fds, size_t *n_pass_fds, const char *path, char **ret_path) {
+        assert(path);
+
+        int fd = xopenat(AT_FDCWD, path, O_RDONLY);
+        if (fd < 0)
+                return log_error_errno(fd, "Failed to open '%s': %m", path);
+
+        return pass_file(owned_fds, pass_fds, n_pass_fds, fd, path, ret_path);
+}
+
+static int pass_data(FDSet *owned_fds, int **pass_fds, size_t *n_pass_fds, const struct iovec *data, const char *name, char **ret_path) {
+        assert(data);
+        assert(name);
+
+        int fd = data_fd_from_iovec("vmspawn-data", data);
+        if (fd < 0)
+                return log_error_errno(fd, "Failed to allocate memfd for '%s': %m", name);
+
+        return pass_file(owned_fds, pass_fds, n_pass_fds, fd, name, ret_path);
+}
+
+static int cmdline_add_smbios11_string(
+                char ***cmdline,
+                FDSet *owned_fds,
+                int **pass_fds,
+                size_t *n_pass_fds,
+                const char *content,
+                const char *name) {
         int r;
 
         assert(cmdline);
-        assert(smbios_dir_fd >= 0);
-        assert(smbios_dir);
+        assert(content);
+
+        _cleanup_free_ char *p = NULL;
+        r = pass_data(owned_fds, pass_fds, n_pass_fds, &IOVEC_MAKE_STRING(content), name, &p);
+        if (r < 0)
+                return r;
+
+        if (strv_extend(cmdline, "-smbios") < 0)
+                return log_oom();
+
+        if (strv_extend_joined(cmdline, "type=11,path=", p) < 0)
+                return log_oom();
+
+        return 0;
+}
+
+static int cmdline_add_kernel_cmdline(char ***cmdline, FDSet *owned_fds, int **pass_fds, size_t *n_pass_fds) {
+        int r;
+
+        assert(cmdline);
 
         if (strv_isempty(arg_kernel_cmdline_extra))
                 return 0;
@@ -1501,33 +1603,19 @@ static int cmdline_add_kernel_cmdline(char ***cmdline, int smbios_dir_fd, const 
                         if (!content)
                                 return log_oom();
 
-                        r = write_string_file_at(
-                                        smbios_dir_fd, id, content,
-                                        WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_AVOID_NEWLINE|WRITE_STRING_FILE_MODE_0600);
+                        r = cmdline_add_smbios11_string(cmdline, owned_fds, pass_fds, n_pass_fds, content, id);
                         if (r < 0)
-                                return log_error_errno(r, "Failed to write smbios kernel command line to file: %m");
-
-                        _cleanup_free_ char *p = path_join(smbios_dir, id);
-                        if (!p)
-                                return log_oom();
-
-                        if (strv_extend(cmdline, "-smbios") < 0)
-                                return log_oom();
-
-                        if (strv_extend_joined(cmdline, "type=11,path=", p) < 0)
-                                return log_oom();
+                                return r;
                 }
         }
 
         return 0;
 }
 
-static int cmdline_add_credentials(char ***cmdline, int smbios_dir_fd, const char *smbios_dir) {
+static int cmdline_add_credentials(char ***cmdline, FDSet *owned_fds, int **pass_fds, size_t *n_pass_fds) {
         int r;
 
         assert(cmdline);
-        assert(smbios_dir_fd >= 0);
-        assert(smbios_dir);
 
         FOREACH_ARRAY(cred, arg_credentials.credentials, arg_credentials.n_credentials) {
                 _cleanup_free_ char *cred_data_b64 = NULL;
@@ -1538,25 +1626,13 @@ static int cmdline_add_credentials(char ***cmdline, int smbios_dir_fd, const cha
                         return log_oom();
 
                 if (smbios_supported()) {
-                        _cleanup_free_ char *content = NULL;
+                        _cleanup_(erase_and_freep) char *content = NULL;
                         if (asprintf(&content, "io.systemd.credential.binary:%s=%s", cred->id, cred_data_b64) < 0)
                                 return log_oom();
 
-                        r = write_string_file_at(
-                                        smbios_dir_fd, cred->id, content,
-                                        WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_AVOID_NEWLINE|WRITE_STRING_FILE_MODE_0600);
+                        r = cmdline_add_smbios11_string(cmdline, owned_fds, pass_fds, n_pass_fds, content, cred->id);
                         if (r < 0)
-                                return log_error_errno(r, "Failed to write smbios credential file: %m");
-
-                        _cleanup_free_ char *p = path_join(smbios_dir, cred->id);
-                        if (!p)
-                                return log_oom();
-
-                        if (strv_extend(cmdline, "-smbios") < 0)
-                                return log_oom();
-
-                        if (strv_extend_joined(cmdline, "type=11,path=", p) < 0)
-                                return log_oom();
+                                return r;
 
                 } else if (ARCHITECTURE_SUPPORTS_FW_CFG) {
                         /* fw_cfg keys are limited to 55 characters */
@@ -1565,16 +1641,10 @@ static int cmdline_add_credentials(char ***cmdline, int smbios_dir_fd, const cha
                                 return log_oom();
 
                         if (strlen(key) <= QEMU_FW_CFG_MAX_KEY_LEN) {
-                                r = write_data_file_atomic_at(
-                                                smbios_dir_fd, cred->id,
-                                                &IOVEC_MAKE(cred->data, cred->size),
-                                                WRITE_DATA_FILE_MODE_0400);
+                                _cleanup_free_ char *p = NULL;
+                                r = pass_data(owned_fds, pass_fds, n_pass_fds, &IOVEC_MAKE(cred->data, cred->size), cred->id, &p);
                                 if (r < 0)
-                                        return log_error_errno(r, "Failed to write fw_cfg credential file: %m");
-
-                                _cleanup_free_ char *p = path_join(smbios_dir, cred->id);
-                                if (!p)
-                                        return log_oom();
+                                        return r;
 
                                 if (strv_extend(cmdline, "-fw_cfg") < 0)
                                         return log_oom();
@@ -1617,12 +1687,10 @@ static int cmdline_add_credentials(char ***cmdline, int smbios_dir_fd, const cha
         return 0;
 }
 
-static int cmdline_add_smbios11(char ***cmdline, int smbios_dir_fd, const char *smbios_dir) {
+static int cmdline_add_smbios11(char ***cmdline, FDSet *owned_fds, int **pass_fds, size_t *n_pass_fds) {
         int r;
 
         assert(cmdline);
-        assert(smbios_dir_fd >= 0);
-        assert(smbios_dir);
 
         if (strv_isempty(arg_smbios11))
                 return 0;
@@ -1633,30 +1701,9 @@ static int cmdline_add_smbios11(char ***cmdline, int smbios_dir_fd, const char *
         }
 
         STRV_FOREACH(i, arg_smbios11) {
-                _cleanup_(unlink_and_freep) char *p = NULL;
-
-                r = tempfn_random_child(smbios_dir, "smbios11", &p);
+                r = cmdline_add_smbios11_string(cmdline, owned_fds, pass_fds, n_pass_fds, *i, "smbios11");
                 if (r < 0)
                         return r;
-
-                _cleanup_free_ char *fn = NULL;
-                r = path_extract_filename(p, &fn);
-                if (r < 0)
-                        return r;
-
-                r = write_string_file_at(
-                                smbios_dir_fd, fn, *i,
-                                WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_AVOID_NEWLINE|WRITE_STRING_FILE_MODE_0600);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to write smbios data to smbios file %s: %m", p);
-
-                if (strv_extend(cmdline, "-smbios") < 0)
-                        return log_oom();
-
-                if (strv_extend_joined(cmdline, "type=11,path=", p) < 0)
-                        return log_oom();
-
-                p = mfree(p);
         }
 
         return 0;
@@ -1677,6 +1724,50 @@ static int cmdline_add_smbios1(char ***cmdline) {
         if (strv_extend_many(cmdline, "-smbios", "type=1,family=systemd-vmspawn") < 0)
                 return log_oom();
 
+        return 0;
+}
+
+static int handle_userns_error(int error, const char *what) {
+        assert(error < 0);
+        assert(what);
+
+        /* Unless user namespaces were explicitly requested, continue without if we cannot have them. Returns
+         * zero in that case. */
+
+        if (arg_userns > 0)
+                return log_error_errno(error, "Failed to set up user namespace for %s: %m", what);
+
+        log_notice_errno(error, "Failed to set up user namespace for %s, continuing without: %m", what);
+        return 0;
+}
+
+static int acquire_tpm_userns(const char *state_dir, int *ret_userns_fd, int ret_mount_fds[static 2]) {
+        int r;
+
+        assert(state_dir);
+        assert(ret_userns_fd);
+        assert(ret_mount_fds);
+
+        _cleanup_close_ int userns_fd = nsresource_allocate_userns(/* vl= */ NULL, /* name= */ NULL, NSRESOURCE_UIDS_1);
+        if (userns_fd < 0)
+                return userns_fd;
+
+        _cleanup_close_ int state_dir_fd = xopenat(AT_FDCWD, state_dir, O_DIRECTORY|O_PATH);
+        if (state_dir_fd < 0)
+                return log_debug_errno(state_dir_fd, "Failed to open TPM state directory '%s': %m", state_dir);
+
+        /* We run two processes one after the other, each in its own mount namespace. The mount goes away
+         * along with the mount namespace, hence acquire it twice. */
+        _cleanup_close_pair_ int mount_fds[2] = EBADF_PAIR;
+        FOREACH_ELEMENT(fd, mount_fds) {
+                r = vmspawn_userns_mount_directory(userns_fd, state_dir_fd, geteuid(), /* uid_range= */ 1, fd);
+                if (r < 0)
+                        return r;
+        }
+
+        *ret_userns_fd = TAKE_FD(userns_fd);
+        ret_mount_fds[0] = TAKE_FD(mount_fds[0]);
+        ret_mount_fds[1] = TAKE_FD(mount_fds[1]);
         return 0;
 }
 
@@ -1709,9 +1800,68 @@ static int start_tpm(
         if (r < 0)
                 return log_error_errno(r, "Failed to create TPM state directory '%s': %m", state_dir);
 
-        r = manufacture_swtpm(state_dir, /* secret= */ NULL);
-        if (r < 0)
-                return r;
+        _cleanup_close_ int userns_fd = -EBADF;
+        _cleanup_close_pair_ int mount_fds[2] = EBADF_PAIR;
+        if (arg_userns != 0) {
+                r = acquire_tpm_userns(state_dir, &userns_fd, mount_fds);
+                if (r < 0) {
+                        r = handle_userns_error(r, "swtpm");
+                        if (r < 0)
+                                return r;
+                }
+        }
+
+        if (userns_fd >= 0) {
+                /* nsresourced prohibits creating files on the mounts of the host, hence provide a private /tmp/,
+                 * which swtpm_setup needs. */
+                r = namespace_fork_full(
+                                "(swtpm-manufacture-ns)",
+                                "(swtpm-manufacture)",
+                                /* stdio_fds= */ NULL,
+                                &mount_fds[0], 1,
+                                FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_CLOSE_ALL_FDS|FORK_REOPEN_LOG|FORK_LOG|FORK_WAIT|
+                                FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE|FORK_PRIVATE_TMP,
+                                /* pidns_fd= */ -EBADF,
+                                /* mntns_fd= */ -EBADF,
+                                /* netns_fd= */ -EBADF,
+                                userns_fd,
+                                /* root_fd= */ -EBADF,
+                                /* namespace_flags= */ 0,
+                                /* ret= */ NULL);
+                if (r < 0)
+                        return r;
+                if (r == 0) {
+                        /* Child */
+
+                        r = vmspawn_userns_attach_mount(mount_fds[0]);
+                        if (r < 0)
+                                _exit(EXIT_FAILURE);
+
+                        /* swtpm_setup calls initgroups(), even if it doesn't change UID */
+                        r = capability_bounding_set_drop(
+                                        (UINT64_C(1) << CAP_SETUID)|(UINT64_C(1) << CAP_SETGID),
+                                        /* right_now= */ true);
+                        if (r < 0) {
+                                log_error_errno(r, "Failed to drop capabilities for swtpm_setup: %m");
+                                _exit(EXIT_FAILURE);
+                        }
+
+                        /* swtpm_setup needs a place for temporary files, make sure it uses the private /tmp/ */
+                        if (unsetenv("TMPDIR") < 0) {
+                                log_error_errno(errno, "Failed to unset $TMPDIR: %m");
+                                _exit(EXIT_FAILURE);
+                        }
+
+                        r = manufacture_swtpm(COMMON_PREPARE_ROOTFS_MOUNT_PATH, /* secret= */ NULL);
+                        _exit(r < 0 ? EXIT_FAILURE : EXIT_SUCCESS);
+                }
+
+                state_dir = COMMON_PREPARE_ROOTFS_MOUNT_PATH;
+        } else {
+                r = manufacture_swtpm(state_dir, /* secret= */ NULL);
+                if (r < 0)
+                        return r;
+        }
 
         _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
         r = xsocketpair_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, pair);
@@ -1731,16 +1881,42 @@ static int start_tpm(
         if (r < 0)
                 return log_oom();
 
-        r = pidref_safe_fork_full(
+        /* The control socket must come first, so that it ends up as fd 3 */
+        int fds[] = { pair[0], mount_fds[1] };
+        r = namespace_fork_full(
+                        "(swtpm-ns)",
                         "(swtpm)",
                         (const int[3]) { -EBADF, STDOUT_FILENO, STDERR_FILENO },
-                        (int[]) { pair[0] }, 1,
-                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_CLOSE_ALL_FDS|FORK_REOPEN_LOG|FORK_REARRANGE_STDIO|FORK_PACK_FDS|FORK_CLOEXEC_OFF,
+                        fds, userns_fd >= 0 ? 2 : 1,
+                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_CLOSE_ALL_FDS|FORK_REOPEN_LOG|FORK_REARRANGE_STDIO|FORK_PACK_FDS|FORK_CLOEXEC_OFF|FORK_LOG|
+                        (userns_fd >= 0 ? FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE|FORK_PRIVATE_TMP : 0),
+                        /* pidns_fd= */ -EBADF,
+                        /* mntns_fd= */ -EBADF,
+                        /* netns_fd= */ -EBADF,
+                        userns_fd,
+                        /* root_fd= */ -EBADF,
+                        /* namespace_flags= */ 0,
                         ret_pidref);
         if (r < 0)
                 return r;
         if (r == 0) {
                 /* Child */
+
+                if (userns_fd >= 0) {
+                        /* Note that FORK_PACK_FDS updated the array with the new fd numbers */
+                        r = vmspawn_userns_attach_mount(fds[1]);
+                        if (r < 0)
+                                _exit(EXIT_FAILURE);
+
+                        safe_close(fds[1]);
+
+                        r = capability_bounding_set_drop(/* keep= */ 0, /* right_now= */ true);
+                        if (r < 0) {
+                                log_error_errno(r, "Failed to drop capabilities for swtpm: %m");
+                                _exit(EXIT_FAILURE);
+                        }
+                }
+
                 execv(argv[0], argv);
                 log_error_errno(errno, "Failed to execute '%s': %m", argv[0]);
                 _exit(EXIT_FAILURE);
@@ -1811,6 +1987,67 @@ static int find_virtiofsd(char **ret) {
         return log_error_errno(SYNTHETIC_ERRNO(ENOENT), "Failed to find virtiofsd binary.");
 }
 
+static int acquire_virtiofsd_userns(
+                const char *directory,
+                uid_t source_uid,
+                uid_t uid_range,
+                int *ret_userns_fd,
+                int *ret_mount_fd) {
+
+        int r;
+
+        assert(directory);
+        assert(ret_userns_fd);
+        assert(ret_mount_fd);
+
+        _cleanup_close_ int directory_fd = xopenat(AT_FDCWD, directory, O_DIRECTORY|O_PATH);
+        if (directory_fd < 0)
+                return log_debug_errno(directory_fd, "Failed to open '%s': %m", directory);
+
+        /* The ID mapped mount only covers the directory itself, but not any mounts below it. */
+        r = fd_has_submounts(directory_fd);
+        if (r < 0)
+                return r;
+        if (r > 0)
+                return log_debug_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "Directory '%s' contains further mounts, cannot map it into user namespace.", directory);
+
+        _cleanup_close_ int userns_fd = nsresource_allocate_userns(/* vl= */ NULL, /* name= */ NULL, NSRESOURCE_UIDS_64K);
+        if (userns_fd < 0)
+                return userns_fd;
+
+        r = vmspawn_userns_mount_directory(userns_fd, directory_fd, source_uid, uid_range, ret_mount_fd);
+        if (r < 0)
+                return r;
+
+        *ret_userns_fd = TAKE_FD(userns_fd);
+        return 0;
+}
+
+static int virtiofsd_translate_ids(
+                char ***argv,
+                uid_t guest_uid,
+                gid_t guest_gid,
+                uid_t host_uid,
+                gid_t host_gid,
+                uid_t range) {
+
+        assert(argv);
+
+        if (strv_extend(argv, "--translate-uid") < 0)
+                return log_oom();
+
+        if (strv_extendf(argv, "map:" UID_FMT ":" UID_FMT ":" UID_FMT, guest_uid, host_uid, range) < 0)
+                return log_oom();
+
+        if (strv_extend(argv, "--translate-gid") < 0)
+                return log_oom();
+
+        if (strv_extendf(argv, "map:" GID_FMT ":" GID_FMT ":" GID_FMT, guest_gid, host_gid, range) < 0)
+                return log_oom();
+
+        return 0;
+}
+
 static int start_virtiofsd(
                 const char *directory,
                 uid_t source_uid,
@@ -1863,10 +2100,28 @@ static int start_virtiofsd(
         if (asprintf(&sockstr, "%i", sock) < 0)
                 return log_oom();
 
+        _cleanup_close_ int userns_fd = -EBADF, mapped_fd = -EBADF;
+
+        /* If no UID is specified the IDs are supposed to be passed through as they are. For root we then map
+         * the whole system/regular user range, otherwise we can only map our own user. */
+        bool foreign = source_uid == FOREIGN_UID_MIN;
+        uid_t map_uid = uid_is_valid(source_uid) ? source_uid : geteuid(),
+                map_range = uid_is_valid(source_uid) ? MIN(uid_range, NSRESOURCE_UIDS_64K) :
+                            geteuid() == 0 ? NSRESOURCE_UIDS_64K : 1;
+
+        if (!foreign && arg_userns != 0) {
+                r = acquire_virtiofsd_userns(directory, map_uid, map_range, &userns_fd, &mapped_fd);
+                if (r < 0) {
+                        r = handle_userns_error(r, "virtiofsd");
+                        if (r < 0)
+                                return r;
+                }
+        }
+
         /* QEMU doesn't support submounts so don't announce them */
         _cleanup_strv_free_ char **argv = strv_new(
                         virtiofsd,
-                        "--shared-dir", source_uid == FOREIGN_UID_MIN ? "/run/systemd/mount-rootfs" : directory,
+                        "--shared-dir", foreign || userns_fd >= 0 ? COMMON_PREPARE_ROOTFS_MOUNT_PATH : directory,
                         "--xattr",
                         "--fd", sockstr,
                         "--no-announce-submounts",
@@ -1875,9 +2130,7 @@ static int start_virtiofsd(
         if (!argv)
                 return log_oom();
 
-        _cleanup_close_ int userns_fd = -EBADF, mapped_fd = -EBADF;
-
-        if (source_uid == FOREIGN_UID_MIN) {
+        if (foreign) {
                 assert(target_uid == 0);
                 assert(uid_range == USERNS_RANGE_SIZE);
 
@@ -1893,56 +2146,49 @@ static int start_virtiofsd(
                 if (r < 0)
                         return r;
 
-        } else if (!IN_SET(source_uid, FOREIGN_UID_MIN, UID_INVALID) && target_uid != UID_INVALID && uid_range != UID_INVALID &&
+        } else if (userns_fd >= 0) {
+                /* The mount maps the source range to the range starting at 0 in the user namespace. Translate
+                 * this to what the guest shall see. */
+                uid_t guest_uid = uid_is_valid(target_uid) ? target_uid : map_uid;
+                gid_t guest_gid = uid_is_valid(target_uid) ? (gid_t) target_uid :
+                                  uid_is_valid(source_uid) ? (gid_t) source_uid : getegid();
+
+                if (guest_uid != 0 || guest_gid != 0) {
+                        r = virtiofsd_translate_ids(&argv, guest_uid, guest_gid, /* host_uid= */ 0, /* host_gid= */ 0, map_range);
+                        if (r < 0)
+                                return r;
+                }
+
+        } else if (source_uid != UID_INVALID && target_uid != UID_INVALID && uid_range != UID_INVALID &&
                    source_uid != target_uid) {
-                r = strv_extend(&argv, "--translate-uid");
+                r = virtiofsd_translate_ids(&argv, target_uid, target_uid, source_uid, source_uid, uid_range);
                 if (r < 0)
-                        return log_oom();
-
-                r = strv_extendf(&argv, "map:" UID_FMT ":" UID_FMT ":" UID_FMT, target_uid, source_uid, uid_range);
-                if (r < 0)
-                        return log_oom();
-
-                r = strv_extend(&argv, "--translate-gid");
-                if (r < 0)
-                        return log_oom();
-
-                r = strv_extendf(&argv, "map:" GID_FMT ":" GID_FMT ":" GID_FMT, target_uid, source_uid, uid_range);
-                if (r < 0)
-                        return log_oom();
+                        return r;
         }
 
-        r = pidref_safe_fork_full(
+        r = namespace_fork_full(
+                        "(virtiofsd-ns)",
                         "(virtiofsd)",
                         (const int[3]) { -EBADF, STDOUT_FILENO, STDERR_FILENO },
-                        (int[]) { sock, userns_fd, mapped_fd },
-                        source_uid == FOREIGN_UID_MIN ? 3 : 1,
-                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_CLOSE_ALL_FDS|FORK_REOPEN_LOG|FORK_REARRANGE_STDIO,
+                        (int[]) { sock, mapped_fd }, mapped_fd >= 0 ? 2 : 1,
+                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_CLOSE_ALL_FDS|FORK_REOPEN_LOG|FORK_REARRANGE_STDIO|FORK_LOG|
+                        (mapped_fd >= 0 ? FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE : 0),
+                        /* pidns_fd= */ -EBADF,
+                        /* mntns_fd= */ -EBADF,
+                        /* netns_fd= */ -EBADF,
+                        userns_fd,
+                        /* root_fd= */ -EBADF,
+                        /* namespace_flags= */ 0,
                         ret_pidref);
         if (r < 0)
                 return r;
         if (r == 0) {
                 /* Child */
 
-                r = namespace_enter(
-                                /* pidns_fd= */ -EBADF,
-                                /* mntns_fd= */ -EBADF,
-                                /* netns_fd= */ -EBADF,
-                                userns_fd,
-                                /* root_fd= */ -EBADF);
-                if (r < 0) {
-                        log_error_errno(r, "Failed to enter user namespace for virtiofsd: %m");
-                        _exit(EXIT_FAILURE);
-                }
-
-                if (userns_fd >= 0 && unshare(CLONE_NEWNS) < 0) {
-                        log_error_errno(errno, "Failed to unshare mount namespace %m");
-                        _exit(EXIT_FAILURE);
-                }
-
-                if (mapped_fd >= 0 && move_mount(mapped_fd, "", AT_FDCWD, "/run/systemd/mount-rootfs", MOVE_MOUNT_F_EMPTY_PATH) < 0) {
-                        log_error_errno(errno, "Failed to move mount file descriptor to '/run/systemd/mount-rootfs': %m");
-                        _exit(EXIT_FAILURE);
+                if (mapped_fd >= 0) {
+                        r = vmspawn_userns_attach_mount(mapped_fd);
+                        if (r < 0)
+                                _exit(EXIT_FAILURE);
                 }
 
                 r = fd_cloexec(sock, /* cloexec= */ false);
@@ -2136,27 +2382,18 @@ static int discover_boot_entry(const char *root, char **ret_linux, char ***ret_i
         return 0;
 }
 
-static int merge_initrds(char **ret) {
-        _cleanup_(rm_rf_physical_and_freep) char *merged_initrd = NULL;
-        _cleanup_close_ int ofd = -EBADF;
+static int merge_initrds(void) {
         int r;
 
-        assert(ret);
+        _cleanup_close_ int fd = memfd_new("vmspawn-initrd");
+        if (fd < 0)
+                return log_error_errno(fd, "Failed to allocate memfd for merged initrd: %m");
 
-        r = tempfn_random_child(NULL, "vmspawn-initrd-", &merged_initrd);
+        r = initrd_concatenate(arg_initrds, fd);
         if (r < 0)
-                return log_error_errno(r, "Failed to create temporary file: %m");
+                return log_error_errno(r, "Failed to merge initrds: %m");
 
-        ofd = xopenat_full(AT_FDCWD, merged_initrd, O_WRONLY|O_CREAT|O_EXCL, /* xopen_flags= */ 0, 0600);
-        if (ofd < 0)
-                return log_error_errno(ofd, "Failed to create regular file %s: %m", merged_initrd);
-
-        r = initrd_concatenate(arg_initrds, ofd);
-        if (r < 0)
-                return log_error_errno(r, "Failed to merge initrds into %s: %m", merged_initrd);
-
-        *ret = TAKE_PTR(merged_initrd);
-        return 0;
+        return TAKE_FD(fd);
 }
 
 static int grow_image(const char *path, uint64_t size) {
@@ -2346,6 +2583,7 @@ static int cmdline_add_fdset(char ***cmdline, int **pass_fds, size_t *n_pass_fds
 static int cmdline_add_ovmf(
                 FILE *config_file,
                 char ***cmdline,
+                FDSet *owned_fds,
                 int **pass_fds,
                 size_t *n_pass_fds,
                 const OvmfConfig *ovmf_config,
@@ -2360,11 +2598,23 @@ static int cmdline_add_ovmf(
                 return 0;
         }
 
+        int code_fd = xopenat(AT_FDCWD, ovmf_config->path, O_RDONLY);
+        if (code_fd < 0)
+                return log_error_errno(code_fd, "Failed to open firmware '%s': %m", ovmf_config->path);
+
+        r = fdset_consume(owned_fds, code_fd);
+        if (r < 0)
+                return log_oom();
+
+        r = cmdline_add_fdset(cmdline, pass_fds, n_pass_fds, QEMU_FDSET_FIRMWARE, code_fd, "ovmf-code");
+        if (r < 0)
+                return r;
+
         r = qemu_config_section(config_file, "drive", "ovmf-code",
                                 "if", "pflash",
                                 "format", ovmf_config_format(ovmf_config),
                                 "readonly", "on",
-                                "file", ovmf_config->path);
+                                "file", FORMAT_QEMU_FDSET_PATH(QEMU_FDSET_FIRMWARE));
         if (r < 0)
                 return r;
 
@@ -2866,13 +3116,14 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         _cleanup_close_ int notify_sock_fd = -EBADF;
         _cleanup_strv_free_ char **cmdline = NULL;
         _cleanup_free_ int *pass_fds = NULL;
+        _cleanup_fdset_free_ FDSet *owned_fds = NULL; /* fds passed to QEMU that we have no other use for */
         _cleanup_(machine_config_done) MachineConfig config = {
                 .network = { .fd = -EBADF },
                 .vsock   = { .fd = -EBADF },
         };
         /* Declared before the CLEANUP_ARRAY() below, so that cleanup order (reverse of declaration) lets
-         * fork_notify_terminate_many() reap the helpers before this directory goes away: their sockets,
-         * state, and the QEMU config file all live below it, and pulling it out from under them gives
+         * fork_notify_terminate_many() reap the helpers before this directory goes away: their sockets
+         * and state all live below it, and pulling it out from under them gives
          * spurious errors and can leave the directory behind. */
         _cleanup_(rm_rf_physical_and_freep) char *runtime_dir = NULL;
         sd_event_source **children = NULL;
@@ -2882,6 +3133,10 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         int r;
 
         CLEANUP_ARRAY(children, n_children, fork_notify_terminate_many);
+
+        owned_fds = fdset_new();
+        if (!owned_fds)
+                return log_oom();
 
         polkit_agent_open();
 
@@ -2915,6 +3170,19 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                                 return log_error_errno(r, "Failed to disable close-on-exit behaviour: %m");
 
                         runtime_bus = sd_bus_ref(user_bus);
+                }
+        }
+
+        /* QEMU gets all resources it needs passed as file descriptors, hence a single UID is sufficient. */
+        _cleanup_close_ int qemu_userns_fd = -EBADF;
+        if (arg_userns != 0) {
+                qemu_userns_fd = nsresource_allocate_userns(/* vl= */ NULL, /* name= */ NULL, NSRESOURCE_UIDS_1);
+                if (qemu_userns_fd < 0) {
+                        r = handle_userns_error(qemu_userns_fd, "QEMU");
+                        if (r < 0)
+                                return r;
+
+                        arg_userns = false; /* Don't bother with the helper processes then */
                 }
         }
 
@@ -3074,15 +3342,15 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         if (asprintf(&mem, "%" PRIu64 "M", ram / U64_MB) < 0)
                 return log_oom();
 
-        /* Create our runtime directory. We need this for the QMP varlink control socket, the QEMU
-         * config file, TPM state, virtiofsd sockets, runtime mounts, and SSH key material. */
+        /* Create our runtime directory. We need this for the QMP varlink control socket, TPM state,
+         * virtiofsd sockets, runtime mounts, and SSH key material. */
         r = runtime_directory_make(arg_runtime_scope, "systemd/vmspawn", arg_machine, &runtime_dir);
         if (r < 0)
                 return log_error_errno(r, "Failed to create runtime directory: %m");
 
         /* If a previous vmspawn instance was killed without cleanup (e.g. SIGKILL), the directory may
          * already exist with stale contents. This is harmless: varlink's sockaddr_un_unlink() removes stale
-         * sockets before bind(), and other files (QEMU config, SSH keys) are created fresh. This matches
+         * sockets before bind(), and other files (SSH keys) are created fresh. This matches
          * nspawn's approach of not proactively cleaning stale runtime directories. */
 
         log_debug("Using runtime directory: %s", runtime_dir);
@@ -3091,10 +3359,13 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
          * here; things that require cmdline-only switches (e.g. -kernel, -smbios, -nographic, --add-fd)
          * are added to the cmdline strv below. */
         _cleanup_fclose_ FILE *config_file = NULL;
-        _cleanup_(unlink_and_freep) char *config_path = NULL;
-        r = fopen_temporary_child(runtime_dir, &config_file, &config_path);
+        _cleanup_close_ int config_fd = memfd_new("vmspawn-qemu-config");
+        if (config_fd < 0)
+                return log_error_errno(config_fd, "Failed to allocate memfd for QEMU config file: %m");
+
+        r = fdopen_independent(config_fd, "we", &config_file);
         if (r < 0)
-                return log_error_errno(r, "Failed to create QEMU config file: %m");
+                return log_error_errno(r, "Failed to open QEMU config file: %m");
 
         r = qemu_config_section(config_file, "machine", /* id= */ NULL,
                                 "type", QEMU_MACHINE_TYPE);
@@ -3263,8 +3534,8 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                                 .fd   = TAKE_FD(tap_fd),
                         };
                 } else {
-                        /* With CAP_NET_ADMIN we create the TAP interface by name.
-                         * Configure via QMP after QEMU starts. */
+                        /* With CAP_NET_ADMIN we create the TAP interface ourselves, under a predictable
+                         * name, and pass the fd to QEMU, like above. */
                         tap_name = strjoin("vt-", arg_machine);
                         if (!tap_name)
                                 return log_oom();
@@ -3278,12 +3549,15 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                         } else
                                 mac_vm = arg_network_provided_mac;
 
+                        tap_fd = net_open_tap(tap_name);
+                        if (tap_fd < 0)
+                                return log_error_errno(tap_fd, "Failed to create network tap device '%s': %m", tap_name);
+
                         config.network = (NetworkInfo) {
                                 .type    = "tap",
-                                .ifname  = TAKE_PTR(tap_name),
                                 .mac     = mac_vm,
                                 .mac_set = true,
-                                .fd      = -EBADF,
+                                .fd      = TAKE_FD(tap_fd),
                         };
                 }
         } else if (arg_network_stack == NETWORK_STACK_USER) {
@@ -3321,7 +3595,16 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                 kvm_device_fd = safe_close(kvm_device_fd);
         }
 
-        if (use_kvm && kvm_device_fd >= 0) {
+        _cleanup_close_ int opened_kvm_device_fd = -EBADF;
+        if (use_kvm && kvm_device_fd < 0) {
+                opened_kvm_device_fd = xopenat(AT_FDCWD, "/dev/kvm", O_RDWR);
+                if (opened_kvm_device_fd < 0)
+                        return log_error_errno(opened_kvm_device_fd, "Failed to open /dev/kvm: %m");
+
+                kvm_device_fd = opened_kvm_device_fd;
+        }
+
+        if (use_kvm) {
                 r = cmdline_add_fdset(&cmdline, &pass_fds, &n_pass_fds, QEMU_FDSET_KVM, kvm_device_fd, "/dev/kvm");
                 if (r < 0)
                         return r;
@@ -3333,7 +3616,7 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                         return r;
         } else {
                 r = qemu_config_section(config_file, "accel", /* id= */ NULL,
-                                        "accel", use_kvm ? "kvm" : "tcg");
+                                        "accel", "tcg");
                 if (r < 0)
                         return r;
         }
@@ -3449,11 +3732,17 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                 _fallthrough_;
 
         case CONSOLE_INTERACTIVE: {
-                _cleanup_free_ char *pty_path = NULL;
-
-                master = openpt_allocate(O_RDWR|O_NONBLOCK, &pty_path);
+                master = openpt_allocate(O_RDWR|O_NONBLOCK, /* ret_peer_path= */ NULL);
                 if (master < 0)
                         return log_error_errno(master, "Failed to setup pty: %m");
+
+                console_backend_fd = pty_open_peer(master, O_RDWR|O_NOCTTY);
+                if (console_backend_fd < 0)
+                        return log_error_errno(console_backend_fd, "Failed to open PTY slave: %m");
+
+                r = cmdline_add_fdset(&cmdline, &pass_fds, &n_pass_fds, QEMU_FDSET_CONSOLE, console_backend_fd, "/dev/console");
+                if (r < 0)
+                        return r;
 
                 r = strv_extend_many(&cmdline, "-nographic", "-nodefaults");
                 if (r < 0)
@@ -3462,7 +3751,7 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                 /* Enable mux for native console so the QEMU monitor is accessible via Ctrl-a c */
                 r = qemu_config_section(config_file, "chardev", "console",
                                         "backend", "serial",
-                                        "path", pty_path,
+                                        "path", FORMAT_QEMU_FDSET_PATH(QEMU_FDSET_CONSOLE),
                                         "mux", on_off(arg_console_mode == CONSOLE_NATIVE));
                 if (r < 0)
                         return r;
@@ -3612,17 +3901,27 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
          * IGVM firmware is passed via object. */
         _cleanup_close_pair_ int ovmf_vars_fds[2] = EBADF_PAIR;
         if (ovmf_config_is_igvm(ovmf_config)) {
+                _cleanup_free_ char *firmware_path = NULL;
+                r = pass_path(owned_fds, &pass_fds, &n_pass_fds, ovmf_config->path, &firmware_path);
+                if (r < 0)
+                        return r;
+
                 r = qemu_config_section(config_file, "object", "igvm0",
                                         "qom-type", "igvm-cfg",
-                                        "file", ovmf_config->path);
+                                        "file", firmware_path);
                 if (r < 0)
                         return r;
         } else if (ovmf_config && (arg_confidential_computing != COCO_NO || streq_ptr(ovmf_config->device, "memory"))) {
-                r = strv_extend_many(&cmdline, "-bios", ovmf_config->path);
+                _cleanup_free_ char *firmware_path = NULL;
+                r = pass_path(owned_fds, &pass_fds, &n_pass_fds, ovmf_config->path, &firmware_path);
                 if (r < 0)
                         return r;
+
+                r = strv_extend_many(&cmdline, "-bios", firmware_path);
+                if (r < 0)
+                        return log_oom();
         } else {
-                r = cmdline_add_ovmf(config_file, &cmdline, &pass_fds, &n_pass_fds, ovmf_config, ovmf_vars_fds);
+                r = cmdline_add_ovmf(config_file, &cmdline, owned_fds, &pass_fds, &n_pass_fds, ovmf_config, ovmf_vars_fds);
                 if (r < 0)
                         return r;
         }
@@ -3633,7 +3932,12 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                 return r;
 
         if (arg_linux) {
-                r = strv_extend_many(&cmdline, "-kernel", arg_linux);
+                _cleanup_free_ char *linux_path = NULL;
+                r = pass_path(owned_fds, &pass_fds, &n_pass_fds, arg_linux, &linux_path);
+                if (r < 0)
+                        return r;
+
+                r = strv_extend_many(&cmdline, "-kernel", linux_path);
                 if (r < 0)
                         return log_oom();
 
@@ -3879,16 +4183,11 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                         return r;
         }
 
-        _cleanup_(rm_rf_physical_and_freep) char *smbios_dir = NULL;
-        _cleanup_close_ int smbios_dir_fd = mkdtemp_open("/var/tmp/vmspawn-smbios-XXXXXX", /* flags= */ 0, &smbios_dir);
-        if (smbios_dir_fd < 0)
-                return log_error_errno(smbios_dir_fd, "Failed to create temporary directory: %m");
-
         r = cmdline_add_smbios1(&cmdline);
         if (r < 0)
                 return r;
 
-        r = cmdline_add_smbios11(&cmdline, smbios_dir_fd, smbios_dir);
+        r = cmdline_add_smbios11(&cmdline, owned_fds, &pass_fds, &n_pass_fds);
         if (r < 0)
                 return r;
 
@@ -4110,18 +4409,21 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                         return log_oom();
         }
 
-        char *initrd = NULL;
-        _cleanup_(rm_rf_physical_and_freep) char *merged_initrd = NULL;
+        _cleanup_free_ char *initrd = NULL;
         size_t n_initrds = strv_length(arg_initrds);
 
-        if (n_initrds == 1)
-                initrd = arg_initrds[0];
-        else if (n_initrds > 1) {
-                r = merge_initrds(&merged_initrd);
+        if (n_initrds == 1) {
+                r = pass_path(owned_fds, &pass_fds, &n_pass_fds, arg_initrds[0], &initrd);
                 if (r < 0)
                         return r;
+        } else if (n_initrds > 1) {
+                int initrd_fd = merge_initrds();
+                if (initrd_fd < 0)
+                        return initrd_fd;
 
-                initrd = merged_initrd;
+                r = pass_file(owned_fds, &pass_fds, &n_pass_fds, initrd_fd, "merged initrd", &initrd);
+                if (r < 0)
+                        return r;
         }
 
         if (initrd) {
@@ -4133,12 +4435,12 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         /* Where the initrd cpio carries the credentials (see above), skip the host channels. For
          * everyone else, use the SMBIOS/fw_cfg/cmdline path. */
         if (!use_initrd_cpio) {
-                r = cmdline_add_credentials(&cmdline, smbios_dir_fd, smbios_dir);
+                r = cmdline_add_credentials(&cmdline, owned_fds, &pass_fds, &n_pass_fds);
                 if (r < 0)
                         return r;
         }
 
-        r = cmdline_add_kernel_cmdline(&cmdline, smbios_dir_fd, smbios_dir);
+        r = cmdline_add_kernel_cmdline(&cmdline, owned_fds, &pass_fds, &n_pass_fds);
         if (r < 0)
                 return r;
 
@@ -4239,6 +4541,11 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                 return log_error_errno(r, "Failed to write QEMU config file: %m");
         config_file = safe_fclose(config_file);
 
+        _cleanup_free_ char *config_path = NULL;
+        r = pass_file(owned_fds, &pass_fds, &n_pass_fds, TAKE_FD(config_fd), "QEMU config file", &config_path);
+        if (r < 0)
+                return r;
+
         r = strv_extend_many(&cmdline, "-readconfig", config_path);
         if (r < 0)
                 return log_oom();
@@ -4270,31 +4577,43 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
 
         _cleanup_close_ int child_pty = -EBADF;
         if (console_backend_fd >= 0) {
-                /* Broker mode: QEMU's stdio should be the broker-provided backend (slave), not derived from
-                 * the monitor connection (which is 'master' here). Reopen it to get an independent open file
-                 * description, so FORK_REARRANGE_STDIO can move it onto stdin/stdout/stderr without disturbing
-                 * the fd we hand QEMU's console chardev via the fd set. */
+                /* Reopen the backend (slave) side of the console, to get an independent open file
+                 * description for QEMU's stdio, so FORK_REARRANGE_STDIO can move it onto
+                 * stdin/stdout/stderr without disturbing the fd we hand QEMU's console chardev via the fd
+                 * set. Note that in broker mode 'master' is the monitor connection, and the backend cannot
+                 * be derived from it. */
                 child_pty = fd_reopen(console_backend_fd, O_RDWR|O_NOCTTY);
                 if (child_pty < 0)
                         return log_error_errno(child_pty, "Failed to reopen PTY backend: %m");
-        } else if (master >= 0) {
-                child_pty = pty_open_peer(master, O_RDWR|O_NOCTTY);
-                if (child_pty < 0)
-                        return log_error_errno(child_pty, "Failed to open PTY slave: %m");
         }
 
         /* SIGTERM, not SIGKILL — let QEMU flush state on error-path early exits. */
         _cleanup_(pidref_done_sigterm_wait) PidRef child_pidref = PIDREF_NULL;
-        r = pidref_safe_fork_full(
+        r = namespace_fork_full(
+                        "(qemu-ns)",
                         qemu_binary,
                         child_pty >= 0 ? (const int[]) { child_pty, child_pty, child_pty } : NULL,
                         pass_fds, n_pass_fds,
                         FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_CLOEXEC_OFF|FORK_RLIMIT_NOFILE_SAFE|
                         (child_pty >= 0 ? FORK_REARRANGE_STDIO : 0),
+                        /* pidns_fd= */ -EBADF,
+                        /* mntns_fd= */ -EBADF,
+                        /* netns_fd= */ -EBADF,
+                        qemu_userns_fd,
+                        /* root_fd= */ -EBADF,
+                        /* namespace_flags= */ 0,
                         &child_pidref);
         if (r < 0)
                 return r;
         if (r == 0) {
+                if (qemu_userns_fd >= 0) {
+                        r = capability_bounding_set_drop(/* keep= */ 0, /* right_now= */ true);
+                        if (r < 0) {
+                                log_error_errno(r, "Failed to drop capabilities for QEMU: %m");
+                                goto fail;
+                        }
+                }
+
                 if (setenv("LANG", "C.UTF-8", 0) < 0) {
                         log_oom();
                         goto fail;
@@ -4312,6 +4631,9 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         _cleanup_(flush_console_to_stderrp) int early_console =
                 IN_SET(arg_console_mode, CONSOLE_BROKER, CONSOLE_BROKER_LOG) ? -EBADF : master;
 
+        /* QEMU keeps the user namespace pinned now. */
+        qemu_userns_fd = safe_close(qemu_userns_fd);
+
         /* Close QEMU's end of the QMP socketpair in the parent. We don't need it anymore. */
         child_pty = safe_close(child_pty);
         bridge_fds[1] = safe_close(bridge_fds[1]);
@@ -4320,9 +4642,12 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
          * swtpm exits when QEMU exits. */
         tpm_fd = safe_close(tpm_fd);
 
-        /* In broker mode QEMU has inherited the console backend (slave) fd via the fd set; release our copy
-         * so we don't keep the pseudo TTY's backend side pinned open for the VM's entire lifetime. */
+        /* QEMU has inherited the console backend (slave) fd via the fd set; release our copy so we don't keep
+         * the pseudo TTY's backend side pinned open for the VM's entire lifetime. */
         console_backend_fd = safe_close(console_backend_fd);
+
+        /* Similar, release the files and memfds we passed to QEMU. */
+        owned_fds = fdset_free(owned_fds);
 
         r = prepare_device_info(&config);
         if (r < 0)
@@ -4700,6 +5025,21 @@ static int determine_kernel(void) {
 }
 
 static int verify_arguments(void) {
+        if (arg_userns != 0) {
+                /* In GUI mode QEMU needs access to the graphical session of the user, and for confidential
+                 * computing to device nodes that it only opens by path. */
+                const char *reason =
+                        arg_console_mode == CONSOLE_GUI ? "--console=gui" :
+                        arg_confidential_computing != COCO_NO ? "--coco=" : NULL;
+                if (reason) {
+                        if (arg_userns > 0)
+                                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "--userns=yes cannot be combined with %s.", reason);
+
+                        log_debug("Not using user namespaces, because of %s.", reason);
+                        arg_userns = false;
+                }
+        }
+
         if (!strv_isempty(arg_initrds) && !arg_linux)
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Option --initrd= cannot be used without --linux=.");
 

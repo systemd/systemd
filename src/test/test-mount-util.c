@@ -650,7 +650,20 @@ TEST(get_sub_mounts) {
                 ASSERT_STREQ(mounts[0].path, outer);
                 ASSERT_OK(mounts[0].mount_fd);
 
+                _cleanup_close_ int a_fd = ASSERT_OK(xopenat(AT_FDCWD, a, O_DIRECTORY|O_PATH));
+                ASSERT_OK_POSITIVE(fd_has_submounts(a_fd));
+
+                _cleanup_close_ int outer_fd = ASSERT_OK(xopenat(AT_FDCWD, outer, O_DIRECTORY|O_PATH));
+                ASSERT_OK_POSITIVE(fd_has_submounts(outer_fd));
+
+                _cleanup_close_ int inner_fd = ASSERT_OK(xopenat(AT_FDCWD, inner, O_DIRECTORY|O_PATH));
+                ASSERT_OK_ZERO(fd_has_submounts(inner_fd));
+
+                outer_fd = safe_close(outer_fd);
+                inner_fd = safe_close(inner_fd);
+
                 ASSERT_OK(umount_recursive(a, /* flags= */ 0));
+                ASSERT_OK_ZERO(fd_has_submounts(a_fd));
 
                 _exit(EXIT_SUCCESS);
         }
