@@ -64,9 +64,7 @@ static void selinux_policy_root_reset_and_freep(char **s) {
         *s = mfree(*s);
 }
 
-static int mac_selinux_label_pre(int dir_fd, const char *path, mode_t mode, LabelContext *label_context) {
-        return mac_selinux_create_file_prepare_at(dir_fd, path, mode, label_context);
-}
+static int mac_selinux_label_pre(int dir_fd, const char *path, mode_t mode, LabelContext *label_context);
 
 static int mac_selinux_label_post(int dir_fd, const char *path, bool created, LabelContext *label_context) {
         if (label_context) {
@@ -872,15 +870,13 @@ static int selinux_create_file_prepare_context(int dir_fd, const char *path, mod
 
         return 0;
 }
-#endif
 
-int mac_selinux_create_file_prepare_at(
+static int mac_selinux_label_pre(
                 int dir_fd,
                 const char *path,
                 mode_t mode,
                 LabelContext *label_context) {
 
-#if HAVE_SELINUX
         _cleanup_free_ char *abspath = NULL;
         int r;
 
@@ -908,10 +904,8 @@ int mac_selinux_create_file_prepare_at(
         }
 
         return selinux_create_file_prepare_abspath(path, mode);
-#else
-        return 0;
-#endif
 }
+#endif
 
 int mac_selinux_create_file_prepare_label(const char *path, const char *label) {
 #if HAVE_SELINUX
