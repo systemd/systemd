@@ -127,7 +127,7 @@ static int run(int argc, char *argv[]) {
         if (r <= 0)
                 return r;
 
-        int priority = arg_quiet ? LOG_DEBUG : LOG_ERR;
+        BLOCK_LOG_CLAMP(arg_quiet ? LOG_DEBUG : LOG_ERR);
 
         r = sd_listen_fds(/* unset_environment= */ 0);
         if (r == 0) {
@@ -137,8 +137,8 @@ static int run(int argc, char *argv[]) {
                 in_fd = SD_LISTEN_FDS_START;
                 out_fd = SD_LISTEN_FDS_START;
         } else
-                return log_full_errno(priority, SYNTHETIC_ERRNO(EINVAL),
-                                      "More than one file descriptor was passed.");
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                       "More than one file descriptor was passed.");
 
         is_unix =
                 sd_is_socket(in_fd, AF_UNIX, /* type= */ 0, /* listening= */ 0) > 0 &&
@@ -146,47 +146,47 @@ static int run(int argc, char *argv[]) {
 
         r = sd_bus_new(&a);
         if (r < 0)
-                return log_full_errno(priority, r, "Failed to allocate bus: %m");
+                return log_error_errno(r, "Failed to allocate bus: %m");
 
         r = bus_set_address(a, arg_transport, arg_bus_path, arg_runtime_scope);
         if (r < 0)
-                return log_full_errno(priority, r, "Failed to set address to connect to: %m");
+                return log_error_errno(r, "Failed to set address to connect to: %m");
 
         r = sd_bus_negotiate_fds(a, is_unix);
         if (r < 0)
-                return log_full_errno(priority, r, "Failed to set FD negotiation: %m");
+                return log_error_errno(r, "Failed to set FD negotiation: %m");
 
         r = sd_bus_start(a);
         if (r < 0)
-                return bus_log_connect_full(priority, r, arg_transport, arg_runtime_scope);
+                return bus_log_connect_error(r, arg_transport, arg_runtime_scope);
 
         r = sd_bus_get_bus_id(a, &server_id);
         if (r < 0)
-                return log_full_errno(priority, r, "Failed to get server ID: %m");
+                return log_error_errno(r, "Failed to get server ID: %m");
 
         r = sd_bus_new(&b);
         if (r < 0)
-                return log_full_errno(priority, r, "Failed to allocate bus: %m");
+                return log_error_errno(r, "Failed to allocate bus: %m");
 
         r = sd_bus_set_fd(b, in_fd, out_fd);
         if (r < 0)
-                return log_full_errno(priority, r, "Failed to set fds: %m");
+                return log_error_errno(r, "Failed to set fds: %m");
 
         r = sd_bus_set_server(b, 1, server_id);
         if (r < 0)
-                return log_full_errno(priority, r, "Failed to set server mode: %m");
+                return log_error_errno(r, "Failed to set server mode: %m");
 
         r = sd_bus_negotiate_fds(b, is_unix);
         if (r < 0)
-                return log_full_errno(priority, r, "Failed to set FD negotiation: %m");
+                return log_error_errno(r, "Failed to set FD negotiation: %m");
 
         r = sd_bus_set_anonymous(b, true);
         if (r < 0)
-                return log_full_errno(priority, r, "Failed to set anonymous authentication: %m");
+                return log_error_errno(r, "Failed to set anonymous authentication: %m");
 
         r = sd_bus_start(b);
         if (r < 0)
-                return log_full_errno(priority, r, "Failed to start bus forwarding server: %m");
+                return log_error_errno(r, "Failed to start bus forwarding server: %m");
 
         for (;;) {
                 _cleanup_(sd_bus_message_unrefp) sd_bus_message *m = NULL;
@@ -199,14 +199,14 @@ static int run(int argc, char *argv[]) {
                 if (ERRNO_IS_NEG_DISCONNECT(r)) /* Treat 'connection reset by peer' as clean exit condition */
                         return 0;
                 if (r < 0)
-                        return log_full_errno(priority, r, "Failed to process bus a: %m");
+                        return log_error_errno(r, "Failed to process bus a: %m");
                 if (m) {
                         if (sd_bus_message_is_signal(m, "org.freedesktop.DBus.Local", "Disconnected"))
                                 return 0;
 
                         r = sd_bus_send(b, m, /* ret_cookie= */ NULL);
                         if (r < 0)
-                                return log_full_errno(priority, r, "Failed to send message: %m");
+                                return log_error_errno(r, "Failed to send message: %m");
                 }
 
                 if (r > 0)
@@ -216,14 +216,14 @@ static int run(int argc, char *argv[]) {
                 if (ERRNO_IS_NEG_DISCONNECT(r)) /* Treat 'connection reset by peer' as clean exit condition */
                         return 0;
                 if (r < 0)
-                        return log_full_errno(priority, r, "Failed to process bus: %m");
+                        return log_error_errno(r, "Failed to process bus: %m");
                 if (m) {
                         if (sd_bus_message_is_signal(m, "org.freedesktop.DBus.Local", "Disconnected"))
                                 return 0;
 
                         r = sd_bus_send(a, m, /* ret_cookie= */ NULL);
                         if (r < 0)
-                                return log_full_errno(priority, r, "Failed to send message: %m");
+                                return log_error_errno(r, "Failed to send message: %m");
                 }
 
                 if (r > 0)
@@ -231,23 +231,23 @@ static int run(int argc, char *argv[]) {
 
                 fd = sd_bus_get_fd(a);
                 if (fd < 0)
-                        return log_full_errno(priority, fd, "Failed to get fd: %m");
+                        return log_error_errno(fd, "Failed to get fd: %m");
 
                 events_a = sd_bus_get_events(a);
                 if (events_a < 0)
-                        return log_full_errno(priority, events_a, "Failed to get events mask: %m");
+                        return log_error_errno(events_a, "Failed to get events mask: %m");
 
                 r = sd_bus_get_timeout(a, &timeout_a);
                 if (r < 0)
-                        return log_full_errno(priority, r, "Failed to get timeout: %m");
+                        return log_error_errno(r, "Failed to get timeout: %m");
 
                 events_b = sd_bus_get_events(b);
                 if (events_b < 0)
-                        return log_full_errno(priority, events_b, "Failed to get events mask: %m");
+                        return log_error_errno(events_b, "Failed to get events mask: %m");
 
                 r = sd_bus_get_timeout(b, &timeout_b);
                 if (r < 0)
-                        return log_full_errno(priority, r, "Failed to get timeout: %m");
+                        return log_error_errno(r, "Failed to get timeout: %m");
 
                 t = usec_sub_unsigned(MIN(timeout_a, timeout_b), now(CLOCK_MONOTONIC));
 
@@ -259,7 +259,7 @@ static int run(int argc, char *argv[]) {
 
                 r = ppoll_usec(p, ELEMENTSOF(p), t);
                 if (r < 0 && !ERRNO_IS_TRANSIENT(r))  /* don't be bothered by signals, i.e. EINTR */
-                        return log_full_errno(priority, r, "ppoll() failed: %m");
+                        return log_error_errno(r, "ppoll() failed: %m");
         }
 }
 
