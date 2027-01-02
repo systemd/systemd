@@ -1247,7 +1247,7 @@ static int property_get_os_support_end(
         context_read_os_release(c);
 
         if (c->data[PROP_OS_SUPPORT_END])
-                (void) os_release_support_ended(c->data[PROP_OS_SUPPORT_END], /* quiet= */ false, &eol);
+                (void) os_release_support_ended(c->data[PROP_OS_SUPPORT_END], &eol);
 
         return sd_bus_message_append(reply, "t", eol);
 }
@@ -2006,7 +2006,7 @@ static int build_describe_response(Context *c, bool privileged, sd_json_variant 
         (void) get_chassis_asset_tag(c, &chassis_asset_tag);
 
         if (c->data[PROP_OS_SUPPORT_END])
-                (void) os_release_support_ended(c->data[PROP_OS_SUPPORT_END], /* quiet= */ false, &eol);
+                (void) os_release_support_ended(c->data[PROP_OS_SUPPORT_END], &eol);
 
         r = sd_id128_get_machine(&machine_id);
         if (r < 0)

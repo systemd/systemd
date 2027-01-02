@@ -123,16 +123,17 @@ TEST(load_os_release_pairs) {
 TEST(os_release_support_ended) {
         int r;
 
-        ASSERT_TRUE(os_release_support_ended("1999-01-01", /* quiet= */ false, /* ret_eol= */ NULL));
+        ASSERT_TRUE(os_release_support_ended("1999-01-01", /* ret_eol= */ NULL));
 #if SIZEOF_TIME_T == 4
         /* Dates past 2038 overflow time_t on 32-bit systems, so keep a safe date here. */
-        ASSERT_FALSE(os_release_support_ended("2037-12-31", false, NULL));
+        ASSERT_FALSE(os_release_support_ended("2037-12-31", /* ret_eol= */ NULL));
 #else
-        ASSERT_FALSE(os_release_support_ended("9999-12-30", /* quiet= */ false, /* ret_eol= */ NULL));
+        ASSERT_FALSE(os_release_support_ended("9999-12-30", /* ret_eol= */ NULL));
 #endif
-        ASSERT_ERROR(os_release_support_ended("1-1-1", /* quiet= */ true, /* ret_eol= */ NULL), ERANGE);
+        LOG_CLAMP(LOG_DEBUG)
+                ASSERT_ERROR(os_release_support_ended("1-1-1", /* ret_eol= */ NULL), ERANGE);
 
-        r = os_release_support_ended(/* support_end= */ NULL, /* quiet= */ false, /* ret_eol= */ NULL);
+        r = os_release_support_ended(/* support_end= */ NULL, /* ret_eol= */ NULL);
         if (r < 0)
                 log_info_errno(r, "Failed to check host: %m");
         else
