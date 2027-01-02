@@ -101,8 +101,7 @@ int seccomp_load_syscall_filter_set_raw(uint32_t default_action, Hashmap *filter
 typedef enum SeccompParseFlags {
         SECCOMP_PARSE_INVERT     = 1 << 0,
         SECCOMP_PARSE_ALLOW_LIST = 1 << 1,
-        SECCOMP_PARSE_LOG        = 1 << 2,
-        SECCOMP_PARSE_PERMISSIVE = 1 << 3,
+        SECCOMP_PARSE_PERMISSIVE = 1 << 2,
 } SeccompParseFlags;
 
 int seccomp_parse_syscall_filter(

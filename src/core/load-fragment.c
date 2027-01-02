@@ -3432,7 +3432,7 @@ int config_parse_syscall_filter(
 
                 r = seccomp_parse_syscall_filter(
                                 name, num, c->syscall_filter,
-                                SECCOMP_PARSE_LOG|SECCOMP_PARSE_PERMISSIVE|
+                                SECCOMP_PARSE_PERMISSIVE|
                                 (invert ? SECCOMP_PARSE_INVERT : 0)|
                                 (c->syscall_allow_list ? SECCOMP_PARSE_ALLOW_LIST : 0),
                                 unit, filename, line);
@@ -3500,7 +3500,7 @@ int config_parse_syscall_log(
 
                 r = seccomp_parse_syscall_filter(
                                 word, -1, c->syscall_log,
-                                SECCOMP_PARSE_LOG|SECCOMP_PARSE_PERMISSIVE|
+                                SECCOMP_PARSE_PERMISSIVE|
                                 (invert ? SECCOMP_PARSE_INVERT : 0)|
                                 (c->syscall_log_allow_list ? SECCOMP_PARSE_ALLOW_LIST : 0),
                                 unit, filename, line);
@@ -3805,7 +3805,6 @@ int config_parse_restrict_filesystems(
                 r = bpf_restrict_fs_parse_filesystem(
                               word,
                               &c->restrict_filesystems,
-                              FILESYSTEM_PARSE_LOG|
                               (invert ? FILESYSTEM_PARSE_INVERT : 0)|
                               (c->restrict_filesystems_allow_list ? FILESYSTEM_PARSE_ALLOW_LIST : 0),
                               unit, filename, line);
