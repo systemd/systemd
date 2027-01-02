@@ -731,7 +731,7 @@ int dissected_image_name_from_path(const char *path, char **ret) {
 }
 
 #if HAVE_BLKID
-static int dissected_image_new(const char *path, DissectedImage **ret) {
+int dissected_image_new(const char *path, DissectedImage **ret) {
         _cleanup_(dissected_image_unrefp) DissectedImage *m = NULL;
         _cleanup_free_ char *name = NULL;
         int r;
