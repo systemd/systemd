@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <poll.h>
+#include <signal.h>
 #include <sys/socket.h>
 
 #include "sd-bus.h"
@@ -8,6 +10,7 @@
 
 #include "bus-future.h"
 #include "bus-internal.h"
+#include "pidref.h"
 #include "socket-util.h"
 #include "tests.h"
 #include "time-util.h"
@@ -419,6 +422,63 @@ TEST(signal_channel) {
         ASSERT_OK(sd_fiber_new(e, "signal-channel", signal_channel_fiber, &s, &f));
         ASSERT_OK(sd_event_loop(e));
         ASSERT_OK_ZERO(sd_future_result(f));
+}
+
+/* Kill the fake ssh after ensuring the event loop is still functional. If it is jammed, the fake ssh exits
+ * by itself before we get here, and we fail with -ESRCH. */
+static int check_event_loop_fiber(void *userdata) {
+        PidRef *fake_ssh = ASSERT_PTR(userdata);
+
+        /* This should be enough time to let the event loop move along and potentially get jammed */
+        ASSERT_OK(sd_fiber_sleep(100 * USEC_PER_MSEC));
+
+        return pidref_kill(fake_ssh, SIGKILL);
+}
+
+static int close_bus_fiber(void *userdata) {
+        sd_bus* (*close_func)(sd_bus *bus) = ASSERT_PTR(userdata);
+        _cleanup_(sd_bus_close_unrefp) sd_bus *bus = NULL;
+        _cleanup_(pidref_done) PidRef fake_ssh = PIDREF_NULL;
+        _cleanup_(sd_future_unrefp) sd_future *check = NULL;
+
+        /* A fake ssh that ignores SIGTERM, drops the connection by redirecting its stdin and stdout, and
+         * keeps running. It reads a line first, since sd_bus_start() fails if the connection is gone too
+         * early. */
+        ASSERT_OK(sd_bus_new(&bus));
+        ASSERT_OK(sd_bus_set_address(
+                                  bus,
+                                  "unixexec:path=sh,argv1=-c,"
+                                  "argv2=trap '' TERM%3b read _%3b exec sleep 60 </dev/null >/dev/null"));
+        ASSERT_OK(sd_bus_start(bus));
+        ASSERT_OK(pidref_copy(&bus->busexec_pidref, &fake_ssh));
+
+        /* Wait until the fake ssh has dropped the connection. By then it also ignores SIGTERM. */
+        ASSERT_OK_EQ_ERRNO(poll(&(struct pollfd) { .fd = sd_bus_get_fd(bus), .events = POLLIN }, 1, -1), 1);
+        ASSERT_OK(sd_bus_attach_event(bus, sd_fiber_get_event(), /* priority= */ 0));
+
+        ASSERT_OK(sd_fiber_new(sd_fiber_get_event(), "check-event-loop", check_event_loop_fiber,
+                               &fake_ssh, &check));
+
+        /* This waits for the fake ssh to exit, so check_event_loop_fiber() has to kill it meanwhile */
+        close_func(TAKE_PTR(bus));
+
+        ASSERT_OK(sd_fiber_await(check));
+        return sd_future_result(check);
+}
+
+TEST(close_does_not_block_event_loop) {
+        sd_bus* (*close_funcs[])(sd_bus *bus) = { sd_bus_close_unref, sd_bus_flush_close_unref };
+
+        FOREACH_ELEMENT(close_func, close_funcs) {
+                _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+                _cleanup_(sd_future_unrefp) sd_future *f = NULL;
+
+                ASSERT_OK(sd_event_new(&e));
+                ASSERT_OK(sd_event_set_exit_on_idle(e, true));
+                ASSERT_OK(sd_fiber_new(e, "close-bus", close_bus_fiber, *close_func, &f));
+                ASSERT_OK(sd_event_loop(e));
+                ASSERT_OK(sd_future_result(f));
+        }
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
