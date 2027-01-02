@@ -60,6 +60,19 @@
     <para><function>sd_bus_get_owner_creds()</function> queries the credentials of the creator of the given
     bus. The <parameter>mask</parameter> and <parameter>creds</parameter> parameters behave the same as in
     <function>sd_bus_get_name_creds()</function>.</para>
+
+    <para>The credentials are those in effect when the connection was established, except for fields added
+    via <constant>SD_BUS_CREDS_AUGMENT</constant>. Specifically, <function>sd_bus_get_owner_creds()</function>
+    returns the credentials the peer had when it invoked <citerefentry
+    project='man-pages'><refentrytitle>connect</refentrytitle><manvolnum>2</manvolnum></citerefentry> or
+    <citerefentry
+    project='man-pages'><refentrytitle>socketpair</refentrytitle><manvolnum>2</manvolnum></citerefentry>, or,
+    when called on the client side of a connection, those of the process that invoked <citerefentry
+    project='man-pages'><refentrytitle>listen</refentrytitle><manvolnum>2</manvolnum></citerefentry> on the
+    socket. If socket activation is used the latter is typically the service manager, not the service
+    itself. See
+    <citerefentry><refentrytitle>sd_bus_creds_get_pid</refentrytitle><manvolnum>3</manvolnum></citerefentry>
+    for details on which UIDs and GIDs are available.</para>
   </refsect1>
 
   <refsect1>

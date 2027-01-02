@@ -70,7 +70,8 @@
     <citerefentry project='man-pages'><refentrytitle>capabilities</refentrytitle><manvolnum>7</manvolnum></citerefentry>
     for a list of capabilities. If <parameter>capability</parameter> is a negative integer, this function
     returns whether the sender of the message runs as the same user as the receiver of the message, or if the
-    sender of the message runs as root and the receiver of the message does not run as root. On success and
+    sender of the message runs as root and the receiver of the message does not run as root. The effective
+    UIDs of sender and receiver are used for this check. On success and
     if the message has the requested privileges, this function returns a positive integer. If the message
     does not have the requested privileges, this function returns zero.</para>
   </refsect1>
