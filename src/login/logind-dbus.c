@@ -1376,9 +1376,11 @@ static int method_create_session_pidfd(sd_bus_message *message, void *userdata, 
 }
 
 static int method_release_session(sd_bus_message *message, void *userdata, sd_bus_error *error) {
+        _cleanup_(sd_bus_creds_unrefp) sd_bus_creds *creds = NULL;
         Manager *m = ASSERT_PTR(userdata);
         Session *session, *sender_session;
         const char *name;
+        uid_t uid;
         int r;
 
         assert(message);
@@ -1398,6 +1400,20 @@ static int method_release_session(sd_bus_message *message, void *userdata, sd_bu
         if (session != sender_session)
                 return sd_bus_error_set(error, SD_BUS_ERROR_ACCESS_DENIED,
                                         "Refused to release session, since it doesn't match the one of the client");
+
+        /* The sender's session is determined from augmented credentials, which are not suitable for
+         * authorization. Hence also check the EUID, as reported by the bus broker. */
+        r = sd_bus_query_sender_creds(message, SD_BUS_CREDS_EUID, &creds);
+        if (r < 0)
+                return r;
+
+        r = sd_bus_creds_get_euid(creds, &uid);
+        if (r < 0)
+                return r;
+
+        if (uid != 0 && uid != session->user->user_record->uid)
+                return sd_bus_error_set(error, SD_BUS_ERROR_ACCESS_DENIED,
+                                        "Refused to release session, since it is not owned by the client's user");
 
         r = session_release(session);
         if (r < 0)
