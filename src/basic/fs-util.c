@@ -653,6 +653,43 @@ int symlinkat_atomic_full_label(const char *target, int atfd, const char *linkpa
         return 0;
 }
 
+static int mknodat_internal(
+                int atfd,
+                const char *path,
+                const char *label_path, /* path relative to atfd to look up the label for */
+                mode_t mode,
+                dev_t dev,
+                MknodFlags flags,
+                LabelContext *label_context) {
+
+        int r, q;
+
+        assert(path);
+        assert(label_path);
+
+        if (!FLAGS_SET(flags, MKNOD_LABEL))
+                return RET_NERRNO(mknodat(atfd, path, mode, dev));
+
+        r = label_ops_pre(atfd, label_path, mode & S_IFMT, label_context);
+        if (r < 0)
+                return r;
+
+        r = RET_NERRNO(mknodat(atfd, path, mode, dev));
+        q = label_ops_post(atfd, path, /* created= */ r >= 0, label_context);
+        if (r < 0)
+                return r;
+        if (q < 0) {
+                (void) unlinkat(atfd, path, /* flags= */ 0);
+                return q;
+        }
+
+        return 0;
+}
+
+int mknodat_full_label(int atfd, const char *path, mode_t mode, dev_t dev, MknodFlags flags, LabelContext *label_context) {
+        return mknodat_internal(atfd, path, /* label_path= */ path, mode, dev, flags, label_context);
+}
+
 int mknodat_atomic(int atfd, const char *path, mode_t mode, dev_t dev) {
         _cleanup_free_ char *t = NULL;
         int r;

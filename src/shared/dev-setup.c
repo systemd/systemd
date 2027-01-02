@@ -7,7 +7,6 @@
 #include "dev-setup.h"
 #include "fd-util.h"
 #include "fs-util.h"
-#include "label-util.h"
 #include "log.h"
 #include "mkdir.h"
 #include "nulstr-util.h"
@@ -115,7 +114,7 @@ int make_inaccessible_nodes(
                 if (S_ISDIR(inode_type))
                         r = mkdirat_label(inaccessible_fd, fn, 0000, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, /* label_context= */ NULL);
                 else
-                        r = mknodat_label(inaccessible_fd, fn, inode_type | 0000, makedev(0, 0), /* label_context= */ NULL);
+                        r = mknodat_full(inaccessible_fd, fn, inode_type | 0000, makedev(0, 0), MKNOD_LABEL);
                 if (r == -EEXIST) {
                         if (fchmodat(inaccessible_fd, fn, 0000, AT_SYMLINK_NOFOLLOW) < 0)
                                 log_debug_errno(errno, "Failed to adjust access mode of existing inode '%s', ignoring: %m", path);

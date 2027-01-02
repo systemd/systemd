@@ -70,6 +70,14 @@ static inline int symlink_atomic(const char *target, const char *linkpath) {
         return symlinkat_atomic_full(target, AT_FDCWD, linkpath, /* flags= */ 0);
 }
 
+typedef enum MknodFlags {
+        MKNOD_LABEL = 1 << 0,
+} MknodFlags;
+
+int mknodat_full_label(int atfd, const char *path, mode_t mode, dev_t dev, MknodFlags flags, LabelContext *label_context);
+static inline int mknodat_full(int atfd, const char *path, mode_t mode, dev_t dev, MknodFlags flags) {
+        return mknodat_full_label(atfd, path, mode, dev, flags, /* label_context= */ NULL);
+}
 int mknodat_atomic(int atfd, const char *path, mode_t mode, dev_t dev);
 
 int mkfifoat_atomic(int dir_fd, const char *path, mode_t mode);
