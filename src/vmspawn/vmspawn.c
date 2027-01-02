@@ -29,6 +29,7 @@
 #include "chattr-util.h"
 #include "common-signal.h"
 #include "copy.h"
+#include "data-fd-util.h"
 #include "discover-image.h"
 #include "dissect-image.h"
 #include "dlopen-note.h"
@@ -37,6 +38,7 @@
 #include "event-util.h"
 #include "extract-word.h"
 #include "fd-util.h"
+#include "fdset.h"
 #include "fileio.h"
 #include "fork-notify.h"
 #include "format-util.h"
@@ -1468,6 +1470,63 @@ static int append_credential(const char *id, const char *data) {
         return 0;
 }
 
+/* Passes an fd to QEMU that QEMU shall access via a regular path, for all the options that don't understand
+ * fdsets. Takes possession of the fd, and places it in owned_fds.
+ *
+ * Opening the returned /proc/self/fd/ path reopens the inode, i.e. is subject to the usual access checks.
+ * QEMU possibly runs under a different UID than we do, hence if the inode isn't accessible to everyone pass a
+ * copy in a memfd instead. */
+static int pass_file(FDSet *owned_fds, int **pass_fds, size_t *n_pass_fds, int _fd, const char *name, char **ret_path) {
+        _cleanup_close_ int fd = TAKE_FD(_fd);
+        int r;
+
+        assert(owned_fds);
+        assert(pass_fds);
+        assert(n_pass_fds);
+        assert(fd >= 0);
+        assert(name);
+        assert(ret_path);
+
+        struct stat st;
+        if (fstat(fd, &st) < 0)
+                return log_error_errno(errno, "Failed to stat '%s': %m", name);
+
+        if (!S_ISREG(st.st_mode) || !FLAGS_SET(st.st_mode, S_IROTH)) {
+                _cleanup_close_ int copy_fd = memfd_clone_fd(fd, "vmspawn-file", O_RDONLY|O_CLOEXEC);
+                if (copy_fd < 0)
+                        return log_error_errno(copy_fd, "Failed to copy '%s' into memory: %m", name);
+
+                close_and_replace(fd, copy_fd);
+        }
+
+        _cleanup_free_ char *path = strdup(FORMAT_PROC_FD_PATH(fd));
+        if (!path)
+                return log_oom();
+
+        if (!GREEDY_REALLOC(*pass_fds, *n_pass_fds + 1))
+                return log_oom();
+
+        int fd_nr = fd;
+        r = fdset_consume(owned_fds, TAKE_FD(fd));
+        if (r < 0)
+                return log_oom();
+
+        (*pass_fds)[(*n_pass_fds)++] = fd_nr;
+
+        *ret_path = TAKE_PTR(path);
+        return 0;
+}
+
+static int pass_path(FDSet *owned_fds, int **pass_fds, size_t *n_pass_fds, const char *path, char **ret_path) {
+        assert(path);
+
+        int fd = xopenat(AT_FDCWD, path, O_RDONLY);
+        if (fd < 0)
+                return log_error_errno(fd, "Failed to open '%s': %m", path);
+
+        return pass_file(owned_fds, pass_fds, n_pass_fds, fd, path, ret_path);
+}
+
 static int cmdline_add_kernel_cmdline(char ***cmdline, int smbios_dir_fd, const char *smbios_dir) {
         int r;
 
@@ -2347,6 +2406,7 @@ static int cmdline_add_fdset(char ***cmdline, int **pass_fds, size_t *n_pass_fds
 static int cmdline_add_ovmf(
                 FILE *config_file,
                 char ***cmdline,
+                FDSet *owned_fds,
                 int **pass_fds,
                 size_t *n_pass_fds,
                 const OvmfConfig *ovmf_config,
@@ -2361,11 +2421,23 @@ static int cmdline_add_ovmf(
                 return 0;
         }
 
+        int code_fd = xopenat(AT_FDCWD, ovmf_config->path, O_RDONLY);
+        if (code_fd < 0)
+                return log_error_errno(code_fd, "Failed to open firmware '%s': %m", ovmf_config->path);
+
+        r = fdset_consume(owned_fds, code_fd);
+        if (r < 0)
+                return log_oom();
+
+        r = cmdline_add_fdset(cmdline, pass_fds, n_pass_fds, QEMU_FDSET_FIRMWARE, code_fd, "ovmf-code");
+        if (r < 0)
+                return r;
+
         r = qemu_config_section(config_file, "drive", "ovmf-code",
                                 "if", "pflash",
                                 "format", ovmf_config_format(ovmf_config),
                                 "readonly", "on",
-                                "file", ovmf_config->path);
+                                "file", FORMAT_QEMU_FDSET_PATH(QEMU_FDSET_FIRMWARE));
         if (r < 0)
                 return r;
 
@@ -2867,6 +2939,7 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         _cleanup_close_ int notify_sock_fd = -EBADF;
         _cleanup_strv_free_ char **cmdline = NULL;
         _cleanup_free_ int *pass_fds = NULL;
+        _cleanup_fdset_free_ FDSet *owned_fds = NULL; /* fds passed to QEMU that we have no other use for */
         _cleanup_(machine_config_done) MachineConfig config = {
                 .network = { .fd = -EBADF },
                 .vsock   = { .fd = -EBADF },
@@ -2883,6 +2956,10 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         int r;
 
         CLEANUP_ARRAY(children, n_children, fork_notify_terminate_many);
+
+        owned_fds = fdset_new();
+        if (!owned_fds)
+                return log_oom();
 
         polkit_agent_open();
 
@@ -3628,17 +3705,27 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
          * IGVM firmware is passed via object. */
         _cleanup_close_pair_ int ovmf_vars_fds[2] = EBADF_PAIR;
         if (ovmf_config_is_igvm(ovmf_config)) {
+                _cleanup_free_ char *firmware_path = NULL;
+                r = pass_path(owned_fds, &pass_fds, &n_pass_fds, ovmf_config->path, &firmware_path);
+                if (r < 0)
+                        return r;
+
                 r = qemu_config_section(config_file, "object", "igvm0",
                                         "qom-type", "igvm-cfg",
-                                        "file", ovmf_config->path);
+                                        "file", firmware_path);
                 if (r < 0)
                         return r;
         } else if (ovmf_config && (arg_confidential_computing != COCO_NO || streq_ptr(ovmf_config->device, "memory"))) {
-                r = strv_extend_many(&cmdline, "-bios", ovmf_config->path);
+                _cleanup_free_ char *firmware_path = NULL;
+                r = pass_path(owned_fds, &pass_fds, &n_pass_fds, ovmf_config->path, &firmware_path);
                 if (r < 0)
                         return r;
+
+                r = strv_extend_many(&cmdline, "-bios", firmware_path);
+                if (r < 0)
+                        return log_oom();
         } else {
-                r = cmdline_add_ovmf(config_file, &cmdline, &pass_fds, &n_pass_fds, ovmf_config, ovmf_vars_fds);
+                r = cmdline_add_ovmf(config_file, &cmdline, owned_fds, &pass_fds, &n_pass_fds, ovmf_config, ovmf_vars_fds);
                 if (r < 0)
                         return r;
         }
@@ -4336,6 +4423,9 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         /* QEMU has inherited the console backend (slave) fd via the fd set; release our copy so we don't keep
          * the pseudo TTY's backend side pinned open for the VM's entire lifetime. */
         console_backend_fd = safe_close(console_backend_fd);
+
+        /* Similar, release the files and memfds we passed to QEMU. */
+        owned_fds = fdset_free(owned_fds);
 
         r = prepare_device_info(&config);
         if (r < 0)
